@@ -26,6 +26,7 @@ You need this only when you modify the C++ code.
 - `pixi run build-native` to build the native extension.
 - `pixi run test-native-release` and `pixi run test-native-debug` to run native tests in both release and debug modes. `pixi run lint-native` to do clang-tidy check. These checks are time-consuming, so run them only when you're ready to commit.
 - `pixi run format-native` to format the C++ code using clang-format. This is fast.
+- Regression tests must reproduce the observed behavior through the relevant runtime path; do not add tests that merely restate the edited file contents or assert the planned fix.
 
 ## Coding Style
 These rules are non-negotiable. Enforce them strictly and always check for violations after writing code.
@@ -52,10 +53,11 @@ These rules are non-negotiable. Enforce them strictly and always check for viola
    - Define clear scope and abstraction for the helper function.
    - Write clear documentation for it.
    - Put it in existing utils module (preferred) or a new utils module (you MUST provide convincing justification), unless it is absolutely limited to current file.
+- Do not refer to host paths, including in code, comments, and documentation. Use relative paths within the repository to ensure portability, or clearly indicate that a path is an example and should be replaced.
 - Do not mention word `BrickSim` in any documentation unless absolutely needed. Documentations must be kept concise and should NOT contain ANY redundant wording.
 
 ### Python Specific Rules
-- Do not use `typing.Any` or `typing.cast` to bypass type checking. Add precise types, protocols, or local stubs instead. However, do not over-engineer types in sacrifice of performance.
+- Do not use `typing.Any`, `typing.cast`, or `getattr` to bypass type checking. Add precise types, protocols, or local stubs instead. However, do not over-engineer types in sacrifice of performance.
 - Do not use:
    - `from __future__ import annotations`
    - `TYPE_CHECKING` blocks
@@ -106,6 +108,11 @@ Non modular 3rd-party dependencies are wrapped in a single `bricksim.vendor` (`v
 
 #### Non-modules
 - `.cpp` is allowed only for tests and the final entrypoint translation unit.
+
+#### CMake
+- Do not use `FetchContent` for native source dependencies.
+  - Use `native/source_deps.toml` and `isaac_deps.toml` together with `bricksim_fetch_source_deps()` and `native/cmake/PrepareArtifacts.cmake`.
+- When adding native targets, use `bricksim_add_abi_check(...)` for built modules and executables that should enforce the ABI floor.
 
 ## Inspecting Isaac Sim dependencies
 - Isaac Sim 5.1 is partially open‑sourced.
