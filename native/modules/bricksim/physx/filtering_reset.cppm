@@ -38,11 +38,10 @@ export template <class G> class FilteringResetAggregator {
 				                "filtering reset commit",
 				                u));
 			}
-			for (PartId v : topology_.component_view(u).vertices()) {
+			for (auto entry : topology_.component_view(u).parts()) {
+				PartId v = entry.template key<PartId>();
 				q.erase(v);
-				auto actor =
-				    topology_.parts().template key_of<physx::PxRigidDynamic *>(
-				        v);
+				auto actor = entry.template key<physx::PxRigidDynamic *>();
 				actor->getScene()->resetFiltering(*actor);
 			}
 		}

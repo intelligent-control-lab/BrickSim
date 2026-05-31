@@ -264,17 +264,13 @@ compute_structure_transforms(const nlohmann::ordered_json &json,
 
 export std::tuple<std::vector<PathStr>, std::vector<PathStr>>
 compute_connected_component(const PathStr &part_path) {
-	const PartId *part_id_ptr =
-	    usd_topology().parts().template find_key<PartId>(
-	        pxr::SdfPath{part_path});
-	if (!part_id_ptr) {
+	pxr::SdfPath root_path{part_path};
+	if (!usd_topology().parts().contains(root_path)) {
 		return {{}, {}};
 	}
-	PartId part_id = *part_id_ptr;
 	std::vector<PathStr> part_paths;
 	std::vector<PathStr> conn_paths;
-	for (PartId pid : usd_topology().component_view(part_id).vertices()) {
-		auto entry = usd_topology().part_entry_at(pid);
+	for (auto entry : usd_topology().component_view(root_path).parts()) {
 		part_paths.emplace_back(entry.key<pxr::SdfPath>().GetAsString());
 		entry.visit([&](const auto &pw) {
 			for (ConnSegId csid : pw.incomings()) {
@@ -287,8 +283,8 @@ compute_connected_component(const PathStr &part_path) {
 
 export bool are_parts_connected(const PathStr &part_a_path,
                                 const PathStr &part_b_path) {
-	return usd_topology().is_connected(usd_part_id(part_a_path),
-	                                   usd_part_id(part_b_path));
+	return usd_topology().is_connected(pxr::SdfPath{part_a_path},
+	                                   pxr::SdfPath{part_b_path});
 }
 
 TableRect parse_table_rect(const BBox2dArray &table_xy, double table_z) {

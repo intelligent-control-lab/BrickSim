@@ -312,8 +312,15 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
   public:
 	class ComponentView {
 	  public:
-		[[nodiscard]] PartId root() const {
-			return root_;
+		template <class Id = PartId>
+		[[nodiscard]] Id root() const
+		    requires(PartKeys::template contains<Id>)
+		{
+			if constexpr (std::same_as<Id, PartId>) {
+				return root_;
+			} else {
+				return g_->parts_.template key_of<Id>(root_);
+			}
 		}
 
 		[[nodiscard]] std::size_t size() const {
@@ -321,22 +328,38 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 			return g_->dynamic_graph_.component_view(dgid.value()).size();
 		}
 
-		// Yields PartIds in the component
-		std::generator<PartId> vertices() const {
+		// Yields part keys in the component
+		template <class Id = PartId>
+		std::generator<Id> vertices() const
+		    requires(PartKeys::template contains<Id>)
+		{
 			DgVertexId root_dgid =
 			    g_->parts_.template key_of<DgVertexId>(root_);
 
 			for (vertex_id vid :
 			     g_->dynamic_graph_.component_view(root_dgid.value())
 			         .vertices()) {
-				co_yield g_->parts_.template key_of<PartId>(DgVertexId{vid});
+				co_yield g_->parts_.template key_of<Id>(DgVertexId{vid});
 			}
 		}
 
-		// Yields pairs of PartIds representing edges in the component
+		std::generator<PartConstEntry> parts() const {
+			DgVertexId root_dgid =
+			    g_->parts_.template key_of<DgVertexId>(root_);
+
+			for (vertex_id vid :
+			     g_->dynamic_graph_.component_view(root_dgid.value())
+			         .vertices()) {
+				co_yield g_->part_entry_at(DgVertexId{vid});
+			}
+		}
+
+		// Yields pairs of part keys representing edges in the component
 		// Optional boolean: tree_only (default false returns all edges, true returns spanning forest)
-		std::generator<std::pair<PartId, PartId>>
-		edges(bool tree_only = false) const {
+		template <class Id = PartId>
+		std::generator<std::pair<Id, Id>> edges(bool tree_only = false) const
+		    requires(PartKeys::template contains<Id>)
+		{
 			DgVertexId root_dgid =
 			    g_->parts_.template key_of<DgVertexId>(root_);
 
@@ -347,21 +370,28 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 
 			for (auto [u_vid, v_vid] : edge_gen) {
 				co_yield {
-				    g_->parts_.template key_of<PartId>(DgVertexId{u_vid}),
-				    g_->parts_.template key_of<PartId>(DgVertexId{v_vid}),
+				    g_->parts_.template key_of<Id>(DgVertexId{u_vid}),
+				    g_->parts_.template key_of<Id>(DgVertexId{v_vid}),
 				};
 			}
 		}
 
 		// Calculates transforms on the fly by traversing the HLT spanning tree.
 		// Complexity: O(N) where N is component size. No cycle checks needed.
-		aligned_generator<std::pair<PartId, Transformd>> transforms() const {
+		template <class Id = PartId>
+		aligned_generator<std::pair<Id, Transformd>> transforms() const
+		    requires(PartKeys::template contains<Id>)
+		{
 			DgVertexId root_dgid =
 			    g_->parts_.template key_of<DgVertexId>(root_);
 
 			// 1. Yield Identity for root
 			Transformd identity = SE3d{}.identity();
-			co_yield {root_, identity};
+			if constexpr (std::same_as<Id, PartId>) {
+				co_yield {root_, identity};
+			} else {
+				co_yield {g_->parts_.template key_of<Id>(root_), identity};
+			}
 
 			// 2. Cache for calculated transforms relative to root
 			std::unordered_map<PartId, Transformd> cache;
@@ -393,7 +423,12 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 
 				// Yield and Cache
 				cache.emplace(child_id, T_root_child);
-				co_yield {child_id, T_root_child};
+				if constexpr (std::same_as<Id, PartId>) {
+					co_yield {child_id, T_root_child};
+				} else {
+					co_yield {g_->parts_.template key_of<Id>(child_id),
+					          T_root_child};
+				}
 			}
 		}
 
@@ -460,7 +495,10 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 	}
 
 	// Requires u and v are valid
-	bool is_connected(PartId u, PartId v) const {
+	template <class Id = PartId>
+	bool is_connected(const Id &u, const Id &v) const
+	    requires(PartKeys::template contains<Id>)
+	{
 		DgVertexId u_dgid = parts_.template key_of<DgVertexId>(u);
 		DgVertexId v_dgid = parts_.template key_of<DgVertexId>(v);
 		return dynamic_graph_.connected(u_dgid.value(), v_dgid.value());
@@ -505,12 +543,16 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 	}
 
 	// Requires root is valid
-	ComponentView component_view(PartId root) const {
-		if (!parts_.template contains<PartId>(root)) {
+	template <class Id = PartId>
+	ComponentView component_view(const Id &root) const
+	    requires(PartKeys::template contains<Id>)
+	{
+		const PartId *pid = parts_.template find_key<PartId>(root);
+		if (!pid) {
 			throw std::out_of_range(
-			    "LegoGraph::component_view: root part id not found");
+			    "LegoGraph::component_view: root part key not found");
 		}
-		return ComponentView{*this, root};
+		return ComponentView{*this, *pid};
 	}
 
 	std::generator<ComponentView> components() const {

@@ -193,6 +193,28 @@ static void test_initial_sync_prepopulated_stage() {
 	assert(a_dg && b_dg);
 	assert(
 	    g.topology().dynamic_graph().connected(a_dg->value(), b_dg->value()));
+	assert(g.topology().is_connected(pathA, pathB));
+
+	auto cc = g.topology().component_view(pathA);
+	assert(cc.root() == *pidA);
+	assert(cc.root<pxr::SdfPath>() == pathA);
+
+	std::vector<pxr::SdfPath> paths;
+	for (pxr::SdfPath path : cc.vertices<pxr::SdfPath>()) {
+		paths.push_back(path);
+	}
+	assert(paths.size() == 2);
+	assert(std::ranges::find(paths, pathA) != paths.end());
+	assert(std::ranges::find(paths, pathB) != paths.end());
+
+	std::size_t transform_count = 0;
+	for (auto [path, T] : cc.transforms<pxr::SdfPath>()) {
+		auto expected = g.topology().lookup_transform(pathA, path);
+		assert(expected.has_value());
+		assert(SE3d{}.almost_equal(T, *expected));
+		++transform_count;
+	}
+	assert(transform_count == 2);
 }
 
 // UsdLegoGraph is constructed first on an empty stage; later authoring bricks

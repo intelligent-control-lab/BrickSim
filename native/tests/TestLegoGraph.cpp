@@ -231,6 +231,72 @@ static void test_part_bfs_matches_lookup_transform() {
 	check_from(PartId{2});
 }
 
+static void test_component_view_accepts_and_returns_part_keys() {
+	G g;
+	build_three_parts(g);
+
+	ConnectionSegment cs01{};
+	cs01.offset = Eigen::Vector2i{1, 0};
+	ConnectionSegment cs12{};
+	cs12.offset = Eigen::Vector2i{0, 1};
+
+	assert(g.connect(IR(0, 10), IR(1, 21), cs01));
+	assert(g.connect(IR(1, 11), IR(2, 31), cs12));
+
+	DgVertexId dg0 = g.parts().template key_of<DgVertexId>(PartId{0});
+	DgVertexId dg1 = g.parts().template key_of<DgVertexId>(PartId{1});
+	DgVertexId dg2 = g.parts().template key_of<DgVertexId>(PartId{2});
+
+	assert(g.is_connected(dg0, dg2));
+	assert(g.component_view(dg0).root() == PartId{0});
+	assert(g.component_view(dg0).root<DgVertexId>() == dg0);
+
+	std::vector<DgVertexId> vertices;
+	for (DgVertexId dgid : g.component_view(dg0).vertices<DgVertexId>()) {
+		vertices.push_back(dgid);
+	}
+	assert(vertices.size() == 3);
+	assert(std::ranges::find(vertices, dg0) != vertices.end());
+	assert(std::ranges::find(vertices, dg1) != vertices.end());
+	assert(std::ranges::find(vertices, dg2) != vertices.end());
+
+	std::vector<DgVertexId> entry_vertices;
+	for (auto entry : g.component_view(dg0).parts()) {
+		entry_vertices.push_back(entry.key<DgVertexId>());
+		entry.visit([](const auto &pw) { assert(pw.wrapped().mass() > 0.0); });
+	}
+
+	assert(entry_vertices.size() == 3);
+	assert(std::ranges::find(entry_vertices, dg0) != entry_vertices.end());
+	assert(std::ranges::find(entry_vertices, dg1) != entry_vertices.end());
+	assert(std::ranges::find(entry_vertices, dg2) != entry_vertices.end());
+
+	std::size_t tree_edge_count = 0;
+	for (auto [u, v] : g.component_view(dg0).edges<DgVertexId>(
+	         /*tree_only=*/true)) {
+		assert(g.is_connected(u, v));
+		++tree_edge_count;
+	}
+	assert(tree_edge_count == 2);
+
+	std::size_t transform_count = 0;
+	for (auto [dgid, T] : g.component_view(dg0).transforms<DgVertexId>()) {
+		auto expected = g.lookup_transform(dg0, dgid);
+		assert(expected.has_value());
+		assert(SE3d{}.almost_equal(T, *expected));
+		++transform_count;
+	}
+	assert(transform_count == 3);
+
+	bool ex_caught = false;
+	try {
+		(void)g.component_view(DgVertexId{999999});
+	} catch (const std::out_of_range &) {
+		ex_caught = true;
+	}
+	assert(ex_caught);
+}
+
 // components(): empty graph and graph with isolated parts
 static void test_components_empty_and_singletons() {
 	{
@@ -605,6 +671,7 @@ int main() {
 	test_find_interface_spec_and_lookup_visit();
 	test_part_bfs_invalid_and_isolated();
 	test_part_bfs_matches_lookup_transform();
+	test_component_view_accepts_and_returns_part_keys();
 	test_components_empty_and_singletons();
 	test_components_with_connections();
 	test_components_after_removals();
