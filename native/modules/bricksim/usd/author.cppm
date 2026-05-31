@@ -2,6 +2,7 @@ export module bricksim.usd.author;
 
 import std;
 import bricksim.core.specs;
+import bricksim.core.units;
 import bricksim.core.connections;
 import bricksim.usd.tokens;
 import bricksim.usd.interface_colliders;

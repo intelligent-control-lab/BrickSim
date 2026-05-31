@@ -1,5 +1,6 @@
 import std;
 import bricksim.core.specs;
+import bricksim.core.units;
 import bricksim.core.graph;
 import bricksim.core.connections;
 import bricksim.physx.assembly;

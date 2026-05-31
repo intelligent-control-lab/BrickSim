@@ -2,6 +2,7 @@ export module bricksim.core.specs;
 
 import std;
 import bricksim.core.mass;
+import bricksim.core.units;
 import bricksim.utils.type_list;
 import bricksim.utils.transforms;
 import bricksim.utils.concepts;
@@ -9,18 +10,6 @@ import bricksim.utils.bbox;
 import bricksim.vendor;
 
 namespace bricksim {
-
-// ==== General Lego Parts ====
-
-export using BrickUnit = int;
-export constexpr double BrickUnitLength = 0.008; // 8 mm per stud
-
-export using PlateUnit = int;
-export constexpr double PlateUnitHeight = 0.0032;   // 3.2 mm per plate
-export constexpr BrickUnit BrickHeightPerPlate = 3; // 1 brick height = 3 plates
-
-export constexpr double StudDiameter = 0.0048; // 4.8 mm stud diameter
-export constexpr double StudHeight = 0.0017;   // 1.7 mm stud height
 
 // ==== Definition of Interface ====
 
