@@ -274,7 +274,7 @@ compute_connected_component(const PathStr &part_path) {
 	std::vector<PathStr> part_paths;
 	std::vector<PathStr> conn_paths;
 	for (PartId pid : usd_topology().component_view(part_id).vertices()) {
-		auto entry = usd_topology().parts().entry_of(pid);
+		auto entry = usd_topology().part_entry_at(pid);
 		part_paths.emplace_back(entry.key<pxr::SdfPath>().GetAsString());
 		entry.visit([&](const auto &pw) {
 			for (ConnSegId csid : pw.incomings()) {

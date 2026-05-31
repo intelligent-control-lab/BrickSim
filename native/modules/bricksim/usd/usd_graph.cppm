@@ -1052,7 +1052,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 				    topology_.connection_segments().template key_of<ConnSegRef>(
 				        csid);
 				const SimpleWrapper<ConnectionSegment> &csw =
-				    topology_.connection_segments().value_of(csid);
+				    topology_.connection_segment_at(csid);
 				const auto &[stud_ifref, hole_ifref] = csref;
 				const auto &[stud_pid, stud_ifid] = stud_ifref;
 				const auto &[hole_pid, hole_ifid] = hole_ifref;

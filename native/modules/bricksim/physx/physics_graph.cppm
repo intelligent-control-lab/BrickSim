@@ -842,7 +842,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 
 	void validate_part_actor(PartId pid) {
 		typename TopologyGraph::PartConstEntry entry =
-		    topology_.parts().entry_of(pid);
+		    topology_.part_entry_at(pid);
 		physx::PxRigidDynamic *actor =
 		    entry.template key<physx::PxRigidDynamic *>();
 		auto [mass, com, inertia_tensor] = entry.visit([](const auto &pw) {

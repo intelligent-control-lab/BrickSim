@@ -340,11 +340,9 @@ void expect_connection(const PhysicsGraphScenarioFixture &fx,
 	const ConnSegId *csid =
 	    fx.graph.topology().connection_segments().find_key<ConnSegId>(csref);
 	assert(csid != nullptr);
-	const auto *csw =
-	    fx.graph.topology().connection_segments().find_value(*csid);
-	assert(csw != nullptr);
-	assert(csw->wrapped().offset == expected.offset);
-	assert(csw->wrapped().yaw == expected.yaw);
+	const auto &csw = fx.graph.topology().connection_segment_at(*csid);
+	assert(csw.wrapped().offset == expected.offset);
+	assert(csw.wrapped().yaw == expected.yaw);
 }
 
 std::size_t count_assembled_event(const PhysicsGraphScenarioFixture &fx,

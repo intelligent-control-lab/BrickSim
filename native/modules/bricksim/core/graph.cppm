@@ -382,7 +382,8 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 				const Transformd &T_root_parent = cache.at(parent_id);
 
 				// Retrieve connection transform T_parent_child
-				const auto &cbw = g_->conn_bundles_.at({parent_id, child_id});
+				const auto &cbw =
+				    g_->connection_bundle_at({parent_id, child_id});
 				const ConnectionBundle &bundle = cbw.wrapped();
 				const Transformd &T_parent_child =
 				    (parent_id < child_id) ? bundle.T_a_b : bundle.T_b_a;
@@ -427,11 +428,11 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		return parts_;
 	}
 
-	decltype(auto) part_at(this auto &&self, const auto &key)
+	decltype(auto) part_entry_at(this auto &&self, const auto &key)
 	    requires(
 	        PartKeys::template contains<std::remove_cvref_t<decltype(key)>>)
 	{
-		return self.parts_.value_of(key);
+		return self.parts_.entry_of(key);
 	}
 
 	const ConnSegStore &connection_segments() const noexcept {
@@ -491,7 +492,7 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		Transformd T = SE3d{}.identity();
 		bool has_path = false;
 		for (auto [a_pid, b_pid] : part_path<Id, PartId>(u, v)) {
-			const auto &cbw = conn_bundles_.at({a_pid, b_pid});
+			const auto &cbw = connection_bundle_at({a_pid, b_pid});
 			const auto &bundle = cbw.wrapped();
 			const auto &T_a_b = a_pid < b_pid ? bundle.T_a_b : bundle.T_b_a;
 			T = T * T_a_b;
@@ -565,7 +566,7 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 
 		if constexpr (HasOnPartAddedHook) {
 			if (hooks_) {
-				hooks_->on_part_added(parts_.entry_of(id));
+				hooks_->on_part_added(this->part_entry_at(id));
 			}
 		}
 
@@ -845,8 +846,8 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		const auto &[stud_if_ref, hole_if_ref] = csref;
 		const auto &[stud_pid, stud_ifid] = stud_if_ref;
 		const auto &[hole_pid, hole_ifid] = hole_if_ref;
-		PartEntry stud_entry = parts_.entry_of(stud_pid);
-		PartEntry hole_entry = parts_.entry_of(hole_pid);
+		PartEntry stud_entry = this->part_entry_at(stud_pid);
+		PartEntry hole_entry = this->part_entry_at(hole_pid);
 
 		ConnectionEndpoint conn_endpoint{stud_pid, hole_pid};
 		ConnBundleEntry cb_entry = *conn_bundles_.find(conn_endpoint);

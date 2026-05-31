@@ -165,7 +165,7 @@ class ComponentIndex<G, type_list<PKs...>, Data> {
 					*mapping_v = new_id;
 				} else {
 					// Insert new
-					auto entry_v = g_.parts().entry_of(v);
+					auto entry_v = g_.part_entry_at(v);
 					bool inserted =
 					    ids_.emplace(entry_v.template key<PKs>()..., new_id);
 					if (!inserted) {

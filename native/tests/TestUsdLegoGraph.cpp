@@ -512,11 +512,10 @@ static void test_resync_connection_modified_segment_updates_topology() {
 	    g.topology().connection_segments().find_key<bricksim::ConnSegId>(
 	        connPath);
 	assert(csid_after);
-	const SimpleWrapper<ConnectionSegment> *csw_after =
-	    g.topology().connection_segments().find_value(*csid_after);
-	assert(csw_after);
-	assert(csw_after->wrapped().offset == cs_modified.offset);
-	assert(csw_after->wrapped().yaw == cs_modified.yaw);
+	const SimpleWrapper<ConnectionSegment> &csw_after =
+	    g.topology().connection_segment_at(*csid_after);
+	assert(csw_after.wrapped().offset == cs_modified.offset);
+	assert(csw_after.wrapped().yaw == cs_modified.yaw);
 
 	assert(g.topology().connection_segments().size() == 1);
 	assert(g.topology().connection_bundles().size() == 1);

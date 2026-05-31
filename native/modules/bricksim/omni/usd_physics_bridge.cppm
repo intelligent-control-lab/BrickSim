@@ -556,7 +556,7 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		        .connection_segments()
 		        .template key_of<ConnSegRef>(usd_csid);
 		const SimpleWrapper<ConnectionSegment> &usd_csw =
-		    usd_graph_->topology().connection_segments().value_of(usd_csid);
+		    usd_graph_->topology().connection_segment_at(usd_csid);
 		return bind_connection(usd_csid, usd_csref, usd_csw);
 	}
 
