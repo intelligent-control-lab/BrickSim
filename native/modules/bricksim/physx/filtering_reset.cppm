@@ -2,7 +2,6 @@ export module bricksim.physx.filtering_reset;
 
 import std;
 import bricksim.core.topology;
-import bricksim.core.graph;
 import bricksim.vendor;
 
 namespace bricksim {

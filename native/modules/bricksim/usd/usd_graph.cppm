@@ -15,7 +15,6 @@ import bricksim.utils.conversions;
 import bricksim.utils.metric_system;
 import bricksim.utils.transforms;
 import bricksim.utils.type_list;
-import bricksim.utils.poly_store;
 import bricksim.utils.unique_set;
 import bricksim.utils.sdf_path_map;
 import bricksim.utils.usd_envs;

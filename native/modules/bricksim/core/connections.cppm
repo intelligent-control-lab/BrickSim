@@ -6,7 +6,6 @@ import bricksim.core.parts;
 import bricksim.core.units;
 import bricksim.utils.c4_rotation;
 import bricksim.utils.transforms;
-import bricksim.utils.unordered_pair;
 import bricksim.utils.memory;
 import bricksim.utils.math;
 import bricksim.vendor;

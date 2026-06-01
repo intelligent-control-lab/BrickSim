@@ -9,7 +9,6 @@ import bricksim.core.units;
 import bricksim.core.connections;
 import bricksim.utils.transforms;
 import bricksim.utils.type_list;
-import bricksim.utils.poly_store;
 
 #include <cassert>
 

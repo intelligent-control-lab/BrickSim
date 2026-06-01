@@ -3,11 +3,9 @@ export module bricksim.usd.allocator;
 import std;
 import bricksim.core.parts;
 import bricksim.core.connections;
-import bricksim.usd.tokens;
 import bricksim.usd.author;
 import bricksim.usd.interface_colliders;
 import bricksim.utils.usd_envs;
-import bricksim.utils.sdf;
 import bricksim.vendor;
 
 namespace bricksim {

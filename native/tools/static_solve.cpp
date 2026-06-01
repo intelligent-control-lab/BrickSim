@@ -7,9 +7,6 @@ import bricksim.core.graph;
 import bricksim.core.connections;
 import bricksim.io.topology;
 import bricksim.physx.breakage;
-import bricksim.usd.author;
-import bricksim.usd.parse;
-import bricksim.utils.type_list;
 import bricksim.utils.transforms;
 import bricksim.vendor;
 
@@ -21,8 +18,6 @@ static void eprintln(std::format_string<Args...> fmt, Args &&...args) {
 using namespace bricksim;
 
 using Parts = PartList<BrickPart>;
-using PartAuthors = type_list<PrototypeBrickAuthor>;
-using PartParsers = type_list<BrickParser>;
 using Serializer = TopologySerializer<BrickSerializer>;
 using Graph = LegoGraph<Parts>;
 

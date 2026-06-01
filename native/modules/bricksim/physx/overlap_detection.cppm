@@ -4,7 +4,6 @@ import std;
 import bricksim.utils.transforms;
 import bricksim.utils.hash;
 import bricksim.utils.bbox;
-import bricksim.utils.memory;
 import bricksim.utils.concepts;
 import bricksim.vendor;
 

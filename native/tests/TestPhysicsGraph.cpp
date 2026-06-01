@@ -4,15 +4,12 @@ import bricksim.core.brick_part;
 import bricksim.core.units;
 import bricksim.core.topology;
 import bricksim.core.connection_bundles;
-import bricksim.core.graph;
 import bricksim.core.connections;
-import bricksim.physx.assembly;
 import bricksim.physx.shape_mapping;
 import bricksim.physx.physics_graph;
 import bricksim.physx.patcher;
 import bricksim.utils.type_list;
 import bricksim.utils.metric_system;
-import bricksim.utils.transforms;
 import bricksim.utils.conversions;
 import bricksim.vendor;
 

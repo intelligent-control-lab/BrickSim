@@ -8,7 +8,6 @@ import bricksim.core.graph_storage;
 import bricksim.core.graph;
 import bricksim.io.topology;
 import bricksim.usd.usd_graph;
-import bricksim.usd.allocator;
 import bricksim.usd.author;
 import bricksim.usd.parse;
 import bricksim.utils.type_list;

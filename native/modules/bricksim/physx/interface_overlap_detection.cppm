@@ -4,7 +4,6 @@ import std;
 import bricksim.core.parts;
 import bricksim.core.units;
 import bricksim.core.topology;
-import bricksim.core.graph;
 import bricksim.core.connections;
 import bricksim.physx.overlap_detection;
 import bricksim.utils.c4_rotation;

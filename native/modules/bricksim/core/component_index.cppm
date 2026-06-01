@@ -2,7 +2,6 @@ export module bricksim.core.component_index;
 
 import std;
 import bricksim.core.topology;
-import bricksim.core.graph;
 import bricksim.utils.type_list;
 import bricksim.utils.multi_key_map;
 
