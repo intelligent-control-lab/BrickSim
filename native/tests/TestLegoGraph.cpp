@@ -1,4 +1,7 @@
 import std;
+import bricksim.core.topology;
+import bricksim.core.connection_bundles;
+import bricksim.core.graph_storage;
 import bricksim.core.graph;
 import bricksim.core.parts;
 import bricksim.core.custom_part;
@@ -408,8 +411,8 @@ static void test_connect_branches_and_bundle() {
 
 	// The single bundle should carry csid 0 and T_a_b/T_b_a as identity/inverse
 	const auto &bundles = g.connection_bundles();
-	ConnectionEndpoint ep{0u, 1u};
-	auto it = bundles.find(ep);
+	ConnectionBundleKey key{0u, 1u};
+	auto it = bundles.find(key);
 	assert(it != bundles.end());
 	const ConnectionBundle &bundle = it->second.wrapped();
 	assert(bundle.conn_seg_ids.size() == 1 && bundle.conn_seg_ids.contains(0));

@@ -1,6 +1,7 @@
 export module bricksim.physx.constraint_scheduler;
 
 import std;
+import bricksim.core.topology;
 import bricksim.core.graph;
 import bricksim.utils.transforms;
 import bricksim.utils.unordered_pair;

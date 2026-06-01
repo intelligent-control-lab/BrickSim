@@ -4,6 +4,7 @@ import std;
 import bricksim.core.parts;
 import bricksim.core.brick_part;
 import bricksim.core.units;
+import bricksim.core.topology;
 import bricksim.core.connections;
 import bricksim.core.graph;
 import bricksim.usd.usd_graph;

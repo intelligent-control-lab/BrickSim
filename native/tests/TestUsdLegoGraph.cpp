@@ -2,7 +2,10 @@ import std;
 import bricksim.core.parts;
 import bricksim.core.brick_part;
 import bricksim.core.units;
+import bricksim.core.topology;
 import bricksim.core.connections;
+import bricksim.core.connection_bundles;
+import bricksim.core.graph_storage;
 import bricksim.core.graph;
 import bricksim.usd.usd_graph;
 import bricksim.usd.author;
@@ -1523,8 +1526,8 @@ struct Hooks {
 	bool connect_bundle_has_csid = false;
 	bool disconnect_bundle_has_csid = false;
 
-	ConnectionEndpoint last_created_ep{0, 0};
-	ConnectionEndpoint last_removed_ep{0, 0};
+	ConnectionBundleKey last_created_key{0, 0};
+	ConnectionBundleKey last_removed_key{0, 0};
 	std::size_t created_bundle_size = 0;
 	std::size_t removing_bundle_size = 0;
 
@@ -1563,14 +1566,14 @@ struct Hooks {
 
 	void on_bundle_created(GHT::ConnBundleEntry cb_entry) {
 		++bundle_created_calls;
-		last_created_ep = cb_entry.first;
+		last_created_key = cb_entry.first;
 		auto &cbw = cb_entry.second;
 		created_bundle_size = cbw.wrapped().conn_seg_ids.size();
 	}
 
 	void on_bundle_removing(GHT::ConnBundleEntry cb_entry) {
 		++bundle_removing_calls;
-		last_removed_ep = cb_entry.first;
+		last_removed_key = cb_entry.first;
 		auto &cbw = cb_entry.second;
 		removing_bundle_size = cbw.wrapped().conn_seg_ids.size();
 	}
@@ -1667,7 +1670,7 @@ static void test_usd_lego_graph_hooks_connection_lifecycle() {
 	// First realized connection between this pair creates a bundle and a segment.
 	assert(hooks.bundle_created_calls == 1);
 	assert(hooks.connected_calls == 1);
-	assert((hooks.last_created_ep == ConnectionEndpoint{*pidA, *pidB}));
+	assert((hooks.last_created_key == ConnectionBundleKey{*pidA, *pidB}));
 	assert(hooks.created_bundle_size == 1);
 	assert(hooks.connect_bundle_has_csid);
 
@@ -1677,7 +1680,7 @@ static void test_usd_lego_graph_hooks_connection_lifecycle() {
 
 	assert(hooks.disconnecting_calls == 1);
 	assert(hooks.bundle_removing_calls == 1);
-	assert((hooks.last_removed_ep == ConnectionEndpoint{*pidA, *pidB}));
+	assert((hooks.last_removed_key == ConnectionBundleKey{*pidA, *pidB}));
 	// By convention, bundle_removing sees the bundle while it still contains
 	// the last connection segment.
 	assert(hooks.removing_bundle_size == 1);

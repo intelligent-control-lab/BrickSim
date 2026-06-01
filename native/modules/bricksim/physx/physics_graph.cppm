@@ -2,6 +2,9 @@ export module bricksim.physx.physics_graph;
 
 import std;
 import bricksim.core.parts;
+import bricksim.core.topology;
+import bricksim.core.connection_bundles;
+import bricksim.core.graph_storage;
 import bricksim.core.graph;
 import bricksim.core.connections;
 import bricksim.core.component_index;
@@ -269,8 +272,8 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 			filtering_reset_.mark_for_reset(pid_a);
 		}
 
-		void on_bundle_removed(const ConnectionEndpoint &ep) {
-			auto [pid_a, pid_b] = ep;
+		void on_bundle_removed(const ConnectionBundleKey &key) {
+			auto [pid_a, pid_b] = key;
 
 			// Mark both parts as dirty
 			cc_index_.mark_dirty_topological(pid_a);

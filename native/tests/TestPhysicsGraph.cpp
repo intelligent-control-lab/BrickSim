@@ -2,6 +2,8 @@ import std;
 import bricksim.core.parts;
 import bricksim.core.brick_part;
 import bricksim.core.units;
+import bricksim.core.topology;
+import bricksim.core.connection_bundles;
 import bricksim.core.graph;
 import bricksim.core.connections;
 import bricksim.physx.assembly;
@@ -213,8 +215,8 @@ struct PhysicsGraphFixture {
 
 			const auto &bundles = graph.topology().connection_bundles();
 			assert(bundles.size() == 1);
-			ConnectionEndpoint ep{pidA, pidB};
-			auto it = bundles.find(ep);
+			ConnectionBundleKey key{pidA, pidB};
+			auto it = bundles.find(key);
 			assert(it != bundles.end());
 		}
 	}
@@ -270,9 +272,9 @@ static void test_topology_and_constraints() {
 	assert(pB->neighbor_parts().contains(fx.pidA));
 
 	// Connection bundle stores the segment id
-	ConnectionEndpoint ep{fx.pidA, fx.pidB};
+	ConnectionBundleKey key{fx.pidA, fx.pidB};
 	const auto &bundles = fx.graph.topology().connection_bundles();
-	auto it = bundles.find(ep);
+	auto it = bundles.find(key);
 	assert(it != bundles.end());
 	const auto &cbw = it->second;
 	assert(cbw.wrapped().conn_seg_ids.contains(fx.csid));
@@ -323,8 +325,8 @@ static void test_filter_callback_pairFound() {
 
 		const auto &bundles = fx.graph.topology().connection_bundles();
 		assert(bundles.size() == 1);
-		ConnectionEndpoint ep{fx.pidA, fx.pidB};
-		auto it = bundles.find(ep);
+		ConnectionBundleKey key{fx.pidA, fx.pidB};
+		auto it = bundles.find(key);
 		assert(it != bundles.end());
 	}
 

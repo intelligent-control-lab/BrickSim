@@ -2,6 +2,8 @@ export module bricksim.physx.shape_mapping;
 
 import std;
 import bricksim.core.parts;
+import bricksim.core.topology;
+import bricksim.core.graph_storage;
 import bricksim.core.graph;
 import bricksim.utils.pair;
 import bricksim.utils.concepts;

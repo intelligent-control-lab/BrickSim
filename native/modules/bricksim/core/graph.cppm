@@ -3,131 +3,18 @@ export module bricksim.core.graph;
 import std;
 import bricksim.core.parts;
 import bricksim.core.connections;
+import bricksim.core.topology;
+import bricksim.core.connection_bundles;
+import bricksim.core.graph_storage;
 import bricksim.utils.type_list;
 import bricksim.utils.poly_store;
 import bricksim.utils.multi_key_map;
-import bricksim.utils.pair;
-import bricksim.utils.unordered_pair;
-import bricksim.utils.unique_set;
 import bricksim.utils.dynamic_graph;
 import bricksim.utils.typed_id;
 import bricksim.utils.transforms;
 import bricksim.utils.memory;
 
 namespace bricksim {
-
-export enum class ConnectError {
-	AlreadyConnected, // The two interfaces are already connected.
-	NoSuchInterface,  // One or both of the specified interfaces do not exist.
-	IncompatibleInterfaces, // The specified interfaces exist but are not compatible for connection (e.g., both are studs or both are holes).
-	SelfConnectionDisallowed, // Connecting a part to itself is not allowed.
-	NoOverlap, // The connection does not have positive overlap region.
-	InconsistentTransform, // Two parts are already in the same component, and the transform induced by this new connection doesn't agree with the existing transform.
-	KeyCollision,
-};
-
-export template <class T>
-concept WrapperLike = requires(T t) {
-	typename T::wrapped_type;
-	{ t.wrapped() } -> std::same_as<typename T::wrapped_type &>;
-} && requires(const T t) {
-	{ t.wrapped() } -> std::same_as<const typename T::wrapped_type &>;
-};
-
-export template <class T> struct SimpleWrapper {
-	using wrapped_type = T;
-	T wrapped_;
-
-	constexpr SimpleWrapper()
-	    requires std::default_initializable<T>
-	= default;
-	constexpr SimpleWrapper(const SimpleWrapper &) = default;
-	constexpr SimpleWrapper(SimpleWrapper &&) = default;
-	constexpr SimpleWrapper &operator=(const SimpleWrapper &) = default;
-	constexpr SimpleWrapper &operator=(SimpleWrapper &&) = default;
-
-	template <class... Args>
-	    requires(std::constructible_from<T, Args...> &&
-	             (!std::same_as<std::remove_cvref_t<Args>, SimpleWrapper<T>> &&
-	              ...))
-	explicit constexpr SimpleWrapper(Args &&...args)
-	    : wrapped_(std::forward<Args>(args)...) {}
-
-	template <class Self> constexpr auto &&wrapped(this Self &&self) noexcept {
-		return std::forward<Self>(self).wrapped_;
-	}
-};
-static_assert(WrapperLike<SimpleWrapper<int>>);
-
-export using PartId = std::uint64_t;
-export using ConnSegId = std::uint64_t;
-
-// An interface reference: (part id, interface id)
-export using InterfaceRef = std::pair<PartId, InterfaceId>;
-export using InterfaceRefHash =
-    PairHash<PartId, std::hash<PartId>, InterfaceId, std::hash<InterfaceId>>;
-
-// A connection segment reference: (stud interface ref, hole interface ref)
-export using ConnSegRef = std::pair<InterfaceRef, InterfaceRef>;
-export using ConnSegRefHash = PairHash<InterfaceRef, InterfaceRefHash>;
-
-export template <class T, class V>
-concept AdjacentContainerLike =
-    std::is_lvalue_reference_v<T> && !std::is_const_v<T> &&
-    UniqueSetLike<std::remove_reference_t<T>, V>;
-
-export template <class T>
-concept PartWrapperLike =
-    WrapperLike<T> && PartLike<typename T::wrapped_type> && requires(T t) {
-	    // this part is the hole
-	    { t.incomings() } -> AdjacentContainerLike<ConnSegId>;
-	    // this part is the stud
-	    { t.outgoings() } -> AdjacentContainerLike<ConnSegId>;
-	    // all connecting parts
-	    { t.neighbor_parts() } -> AdjacentContainerLike<PartId>;
-    };
-
-export template <class T>
-concept ConnSegWrapperLike =
-    WrapperLike<T> && std::same_as<typename T::wrapped_type, ConnectionSegment>;
-
-export template <PartLike T> struct SimplePartWrapper : SimpleWrapper<T> {
-	// We use vectors because usually the connections are few
-	// ids are sorted in ascending order so binary search can be used
-	OrderedVecSet<ConnSegId> incomings_;
-	OrderedVecSet<ConnSegId> outgoings_;
-	OrderedVecSet<PartId> neighbor_parts_;
-
-	template <class... Args>
-	explicit SimplePartWrapper(Args &&...args)
-	    : SimpleWrapper<T>(std::forward<Args>(args)...) {}
-
-	template <class Self>
-	constexpr auto &&incomings(this Self &&self) noexcept {
-		return std::forward<Self>(self).incomings_;
-	}
-
-	template <class Self>
-	constexpr auto &&outgoings(this Self &&self) noexcept {
-		return std::forward<Self>(self).outgoings_;
-	}
-
-	template <class Self>
-	constexpr auto &&neighbor_parts(this Self &&self) noexcept {
-		return std::forward<Self>(self).neighbor_parts_;
-	}
-};
-
-export using ConnectionEndpoint = UnorderedPair<PartId>;
-
-export struct ConnectionBundle {
-	OrderedVecSet<ConnSegId> conn_seg_ids;
-	Transformd T_a_b;
-	Transformd T_b_a;
-};
-template <class T>
-concept ConnBundleWrapperLike =
-    WrapperLike<T> && std::same_as<typename T::wrapped_type, ConnectionBundle>;
 
 // For indexing vertices in the dynamic graph
 export using DgVertexId = TypedId<struct DgVertexTag, std::uint32_t>;
@@ -198,7 +85,7 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 	                                 ConnSegKeysHash, ConnSegKeysEq>;
 	using WrappedConnBundle = ConnBundleWrapper;
 	using ConnBundleStore =
-	    std::unordered_map<ConnectionEndpoint, ConnBundleWrapper>;
+	    std::unordered_map<ConnectionBundleKey, ConnBundleWrapper>;
 	using PartEntry = PartStore::entry_reference;
 	using PartConstEntry = PartStore::const_entry_reference;
 	using ConnSegEntry = ConnSegStore::entry_type &;
@@ -298,14 +185,14 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 	    };
 
 	static constexpr bool HasOnBundleRemovedHook =
-	    requires(Hooks &hooks, const ConnectionEndpoint &ep) {
+	    requires(Hooks &hooks, const ConnectionBundleKey &key) {
 		    {
 			    // Called after a connection bundle is removed.
 			    // If this is caused by a single disconnection, that connection segment
 			    // is already gone from the graph and from cbw.
 			    // If this is caused by part removal, the part and all relevant
 			    // connection segments/bundles are already gone from the graph and from cbw.
-			    hooks.on_bundle_removed(ep)
+			    hooks.on_bundle_removed(key)
 		    } -> std::same_as<void>;
 	    };
 
@@ -486,8 +373,8 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 	}
 
 	decltype(auto) connection_bundle_at(this auto &&self,
-	                                    const ConnectionEndpoint &ep) {
-		return self.conn_bundles_.at(ep);
+	                                    const ConnectionBundleKey &key) {
+		return self.conn_bundles_.at(key);
 	}
 
 	const DynamicGraph &dynamic_graph() const noexcept {
@@ -634,7 +521,7 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 			}
 		}
 
-		std::optional<std::vector<ConnectionEndpoint>> removed_bundles;
+		std::optional<std::vector<ConnectionBundleKey>> removed_bundles;
 		if constexpr (HasOnBundleRemovedHook) {
 			if (hooks_) {
 				removed_bundles.emplace();
@@ -652,8 +539,8 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 						    cs_entry.template key<ConnSegRef>();
 						const auto &[stud_pid, stud_ifid] = stud_if_ref;
 						const auto &[hole_pid, hole_ifid] = hole_if_ref;
-						ConnectionEndpoint ep{stud_pid, hole_pid};
-						ConnBundleEntry cb_entry = *conn_bundles_.find(ep);
+						ConnectionBundleKey key{stud_pid, hole_pid};
+						ConnBundleEntry cb_entry = *conn_bundles_.find(key);
 						hooks_->on_disconnecting(cs_entry, cb_entry);
 					};
 					for (ConnSegId csid : pw.incomings()) {
@@ -669,8 +556,8 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 			if constexpr (HasOnBundleRemovingHook) {
 				if (hooks_) {
 					for (PartId npid : pw.neighbor_parts()) {
-						ConnectionEndpoint ep{pid, npid};
-						ConnBundleEntry cb_entry = *conn_bundles_.find(ep);
+						ConnectionBundleKey key{pid, npid};
+						ConnBundleEntry cb_entry = *conn_bundles_.find(key);
 						hooks_->on_bundle_removing(cb_entry);
 					}
 				}
@@ -799,8 +686,8 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		Transformd new_transform = SE3d{}.project(
 		    csw.wrapped().compute_transform(*stud_spec, *hole_spec));
 
-		ConnectionEndpoint conn_endpoint{stud_pid, hole_pid};
-		auto conn_bundle_it = conn_bundles_.find(conn_endpoint);
+		ConnectionBundleKey bundle_key{stud_pid, hole_pid};
+		auto conn_bundle_it = conn_bundles_.find(bundle_key);
 		bool bundle_exists = conn_bundle_it != conn_bundles_.end();
 		if (bundle_exists) {
 			auto &bundle = conn_bundle_it->second.wrapped();
@@ -831,7 +718,7 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 
 		if (!bundle_exists) {
 			auto [new_it, _] =
-			    conn_bundles_.emplace(conn_endpoint, ConnBundleWrapper{});
+			    conn_bundles_.emplace(bundle_key, ConnBundleWrapper{});
 			conn_bundle_it = new_it;
 			ConnectionBundle &bundle = conn_bundle_it->second.wrapped();
 			if (stud_pid < hole_pid) {
@@ -891,8 +778,8 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		PartEntry stud_entry = this->part_entry_at(stud_pid);
 		PartEntry hole_entry = this->part_entry_at(hole_pid);
 
-		ConnectionEndpoint conn_endpoint{stud_pid, hole_pid};
-		ConnBundleEntry cb_entry = *conn_bundles_.find(conn_endpoint);
+		ConnectionBundleKey bundle_key{stud_pid, hole_pid};
+		ConnBundleEntry cb_entry = *conn_bundles_.find(bundle_key);
 		ConnectionBundle &bundle = cb_entry.second.wrapped();
 
 		if constexpr (HasOnDisconnectingHook) {
@@ -913,7 +800,7 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		bundle.conn_seg_ids.remove(csid);
 
 		if (part_disconnected) {
-			conn_bundles_.erase(conn_endpoint);
+			conn_bundles_.erase(bundle_key);
 			auto stud_dgid = stud_entry.template key<DgVertexId>();
 			auto hole_dgid = hole_entry.template key<DgVertexId>();
 			dynamic_graph_.erase_edge(stud_dgid.value(), hole_dgid.value());
@@ -943,7 +830,7 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		}
 		if constexpr (HasOnBundleRemovedHook) {
 			if (hooks_ && part_disconnected) {
-				hooks_->on_bundle_removed(conn_endpoint);
+				hooks_->on_bundle_removed(bundle_key);
 			}
 		}
 		return csid;

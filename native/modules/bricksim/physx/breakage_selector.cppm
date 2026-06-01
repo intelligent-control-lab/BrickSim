@@ -1,6 +1,7 @@
 export module bricksim.physx.breakage_selector;
 
 import std;
+import bricksim.core.topology;
 import bricksim.core.graph;
 import bricksim.physx.breakage;
 import bricksim.utils.unordered_pair;

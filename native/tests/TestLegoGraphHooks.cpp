@@ -1,4 +1,7 @@
 import std;
+import bricksim.core.topology;
+import bricksim.core.connection_bundles;
+import bricksim.core.graph_storage;
 import bricksim.core.graph;
 import bricksim.core.parts;
 import bricksim.core.custom_part;
@@ -54,8 +57,8 @@ struct Hooks {
 	int bundle_created_calls = 0;
 	int bundle_removing_calls = 0;
 
-	ConnectionEndpoint last_created_ep{0, 0};
-	ConnectionEndpoint last_removed_ep{0, 0};
+	ConnectionBundleKey last_created_key{0, 0};
+	ConnectionBundleKey last_removed_key{0, 0};
 	std::size_t created_bundle_size = 0;
 	std::size_t removing_bundle_size = 0;
 
@@ -103,13 +106,13 @@ struct Hooks {
 
 	void on_bundle_created(G::ConnBundleEntry cb_entry) {
 		++bundle_created_calls;
-		last_created_ep = cb_entry.first;
+		last_created_key = cb_entry.first;
 		created_bundle_size = cb_entry.second.wrapped().conn_seg_ids.size();
 	}
 
 	void on_bundle_removing(G::ConnBundleEntry cb_entry) {
 		++bundle_removing_calls;
-		last_removed_ep = cb_entry.first;
+		last_removed_key = cb_entry.first;
 		removing_bundle_size = cb_entry.second.wrapped().conn_seg_ids.size();
 	}
 };
@@ -201,7 +204,7 @@ static void test_bundle_created_hook() {
 	// first connection between part 0 and 1 creates a bundle
 	assert(g.connect(IR(0, 10), IR(1, 21), cs));
 	assert(hooks.bundle_created_calls == 1);
-	assert((hooks.last_created_ep == ConnectionEndpoint{0, 1}));
+	assert((hooks.last_created_key == ConnectionBundleKey{0, 1}));
 	assert(hooks.created_bundle_size == 1);
 
 	// second connection between the same pair should NOT create a new bundle
@@ -253,7 +256,7 @@ static void test_bundle_removing_on_disconnect_last() {
 	// remove the last segment: now bundle is removed and callback fires
 	assert(g.disconnect(ConnSegRef{IR(0, 12), IR(1, 23)}));
 	assert(hooks.bundle_removing_calls == 1);
-	assert((hooks.last_removed_ep == ConnectionEndpoint{0, 1}));
+	assert((hooks.last_removed_key == ConnectionBundleKey{0, 1}));
 	// New convention: on_bundle_removing is called BEFORE erasing the last
 	// segment from the bundle when disconnecting explicitly, so size is 1.
 	assert(hooks.removing_bundle_size == 1);
@@ -269,10 +272,10 @@ static void test_bundle_removing_on_remove_part() {
 	assert(g.connect(IR(0, 10), IR(1, 21), cs));
 	assert(g.connect(IR(0, 12), IR(1, 23), cs));
 
-	// removing part 0 should trigger bundle_removing once for ep {0,1}
+	// removing part 0 should trigger bundle_removing once for key {0,1}
 	assert(g.remove_part(PartId{0}));
 	assert(hooks.bundle_removing_calls == 1);
-	assert((hooks.last_removed_ep == ConnectionEndpoint{0, 1}));
+	assert((hooks.last_removed_key == ConnectionBundleKey{0, 1}));
 	// At removal-by-part time, the bundle still holds its segments
 	assert(hooks.removing_bundle_size == 2);
 }
