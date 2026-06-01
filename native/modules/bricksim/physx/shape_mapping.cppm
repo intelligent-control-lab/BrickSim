@@ -1,7 +1,7 @@
 export module bricksim.physx.shape_mapping;
 
 import std;
-import bricksim.core.specs;
+import bricksim.core.parts;
 import bricksim.core.graph;
 import bricksim.utils.pair;
 import bricksim.utils.concepts;

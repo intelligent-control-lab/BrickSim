@@ -1,7 +1,6 @@
 export module bricksim.omni.lego_world;
 
 import std;
-import bricksim.core.specs;
 import bricksim.physx.assembly;
 import bricksim.physx.breakage;
 import bricksim.physx.physics_graph;

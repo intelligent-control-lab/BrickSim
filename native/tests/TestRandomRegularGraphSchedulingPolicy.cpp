@@ -1,5 +1,4 @@
 import std;
-import bricksim.core.specs;
 import bricksim.core.graph;
 import bricksim.utils.unordered_pair;
 import bricksim.physx.constraint_scheduler;

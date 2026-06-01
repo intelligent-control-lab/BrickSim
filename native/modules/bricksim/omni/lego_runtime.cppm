@@ -1,7 +1,8 @@
 export module bricksim.omni.lego_runtime;
 
 import std;
-import bricksim.core.specs;
+import bricksim.core.parts;
+import bricksim.core.brick_part;
 import bricksim.physx.assembly;
 import bricksim.physx.breakage;
 import bricksim.usd.author;

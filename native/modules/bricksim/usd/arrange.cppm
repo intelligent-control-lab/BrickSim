@@ -1,7 +1,6 @@
 export module bricksim.usd.arrange;
 
 import std;
-import bricksim.core.specs;
 import bricksim.core.graph;
 import bricksim.usd.tokens;
 import bricksim.utils.transforms;

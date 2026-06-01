@@ -1,7 +1,7 @@
 export module bricksim.physx.breakage;
 
 import std;
-import bricksim.core.specs;
+import bricksim.core.parts;
 import bricksim.core.connections;
 import bricksim.core.graph;
 import bricksim.physx.face_overlap_detection;

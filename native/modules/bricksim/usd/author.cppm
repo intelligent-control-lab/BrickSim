@@ -1,7 +1,8 @@
 export module bricksim.usd.author;
 
 import std;
-import bricksim.core.specs;
+import bricksim.core.parts;
+import bricksim.core.brick_part;
 import bricksim.core.units;
 import bricksim.core.connections;
 import bricksim.usd.tokens;

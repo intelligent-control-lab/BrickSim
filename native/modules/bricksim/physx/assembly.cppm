@@ -1,7 +1,7 @@
 export module bricksim.physx.assembly;
 
 import std;
-import bricksim.core.specs;
+import bricksim.core.parts;
 import bricksim.core.units;
 import bricksim.core.connections;
 import bricksim.utils.transforms;

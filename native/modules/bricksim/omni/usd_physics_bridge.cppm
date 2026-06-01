@@ -1,7 +1,7 @@
 export module bricksim.omni.usd_physics_bridge;
 
 import std;
-import bricksim.core.specs;
+import bricksim.core.parts;
 import bricksim.core.graph;
 import bricksim.core.connections;
 import bricksim.physx.assembly;

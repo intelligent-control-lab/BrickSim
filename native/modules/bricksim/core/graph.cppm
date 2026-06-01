@@ -1,7 +1,7 @@
 export module bricksim.core.graph;
 
 import std;
-import bricksim.core.specs;
+import bricksim.core.parts;
 import bricksim.core.connections;
 import bricksim.utils.type_list;
 import bricksim.utils.poly_store;

@@ -1,7 +1,7 @@
 export module bricksim.usd.material;
 
 import std;
-import bricksim.core.specs;
+import bricksim.core.parts;
 import bricksim.utils.sdf;
 import bricksim.vendor;
 

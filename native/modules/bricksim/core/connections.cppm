@@ -2,7 +2,7 @@ export module bricksim.core.connections;
 
 import std;
 
-import bricksim.core.specs;
+import bricksim.core.parts;
 import bricksim.core.units;
 import bricksim.utils.c4_rotation;
 import bricksim.utils.transforms;

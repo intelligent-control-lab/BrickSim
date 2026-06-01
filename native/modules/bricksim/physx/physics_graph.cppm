@@ -1,7 +1,7 @@
 export module bricksim.physx.physics_graph;
 
 import std;
-import bricksim.core.specs;
+import bricksim.core.parts;
 import bricksim.core.graph;
 import bricksim.core.connections;
 import bricksim.core.component_index;

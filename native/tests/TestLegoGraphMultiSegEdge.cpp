@@ -1,6 +1,7 @@
 import std;
 import bricksim.core.graph;
-import bricksim.core.specs;
+import bricksim.core.parts;
+import bricksim.core.custom_part;
 import bricksim.utils.transforms;
 import bricksim.core.connections;
 

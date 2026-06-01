@@ -1,7 +1,7 @@
 export module bricksim.usd.allocator;
 
 import std;
-import bricksim.core.specs;
+import bricksim.core.parts;
 import bricksim.core.connections;
 import bricksim.usd.tokens;
 import bricksim.usd.author;

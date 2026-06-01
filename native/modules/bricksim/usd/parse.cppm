@@ -2,7 +2,8 @@ export module bricksim.usd.parse;
 
 import std;
 import bricksim.usd.tokens;
-import bricksim.core.specs;
+import bricksim.core.parts;
+import bricksim.core.brick_part;
 import bricksim.core.units;
 import bricksim.core.connections;
 import bricksim.usd.interface_colliders;
