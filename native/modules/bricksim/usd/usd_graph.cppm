@@ -429,26 +429,29 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		return true;
 	}
 
-	std::generator<std::tuple<PartId, pxr::SdfPath>>
-	parts_in_env(std::int64_t env_id) const {
+	auto parts_in_env(std::int64_t env_id) const {
 		pxr::SdfPath env_path = path_for_env(env_id);
-		for (const auto &[part_path, part_info] :
-		     subtree_range(part_path_table_, env_path)) {
-			if (part_info.pid.has_value()) {
-				co_yield {*(part_info.pid), part_path};
-			}
-		}
+		return std::ranges::transform_view{
+		    std::ranges::filter_view{
+		        subtree_range(part_path_table_, env_path),
+		        [](const auto &entry) { return entry.second.pid.has_value(); }},
+		    [](const auto &entry) {
+			    return std::tuple<PartId, pxr::SdfPath>{*entry.second.pid,
+			                                            entry.first};
+		    }};
 	}
 
-	std::generator<std::tuple<ConnSegId, pxr::SdfPath>>
-	conns_in_env(std::int64_t env_id) const {
+	auto conns_in_env(std::int64_t env_id) const {
 		pxr::SdfPath env_path = path_for_env(env_id);
-		for (const auto &[conn_path, conn_info] :
-		     subtree_range(conn_path_table_, env_path)) {
-			if (conn_info.csid.has_value()) {
-				co_yield {*(conn_info.csid), conn_path};
-			}
-		}
+		return std::ranges::transform_view{
+		    std::ranges::filter_view{subtree_range(conn_path_table_, env_path),
+		                             [](const auto &entry) {
+			                             return entry.second.csid.has_value();
+		                             }},
+		    [](const auto &entry) {
+			    return std::tuple<ConnSegId, pxr::SdfPath>{*entry.second.csid,
+			                                               entry.first};
+		    }};
 	}
 
 	std::optional<std::int64_t> part_env_id(PartId pid) const {
