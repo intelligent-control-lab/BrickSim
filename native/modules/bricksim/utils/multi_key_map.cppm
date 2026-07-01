@@ -251,12 +251,14 @@ class MultiKeyMap<type_list<Ks...>, M, type_list<Hs...>, type_list<Es...>> {
 		return records_.empty();
 	}
 
-	std::span<entry_type> view() noexcept {
+	std::span<entry_type> view() & noexcept {
 		return {records_.data(), records_.size()};
 	}
-	std::span<const entry_type> view() const noexcept {
+	std::span<const entry_type> view() const & noexcept {
 		return {records_.data(), records_.size()};
 	}
+	std::span<entry_type> view() && = delete;
+	std::span<const entry_type> view() const && = delete;
 
 	void reserve(std::size_t n) {
 		records_.reserve(n);

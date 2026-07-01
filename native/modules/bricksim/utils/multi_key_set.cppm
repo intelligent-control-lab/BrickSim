@@ -120,6 +120,7 @@ class MultiKeySet<type_list<Ks...>, type_list<Hs...>, type_list<Es...>> {
 	std::span<const entry_type> view() const & noexcept {
 		return {records_.data(), records_.size()};
 	}
+	std::span<const entry_type> view() const && noexcept = delete;
 
 	void reserve(std::size_t n) {
 		records_.reserve(n);
