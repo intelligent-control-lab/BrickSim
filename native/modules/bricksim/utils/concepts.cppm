@@ -4,9 +4,13 @@ import std;
 
 namespace bricksim {
 
+// Checks the type yielded by iteration. Value targets may be yielded by value
+// or reference; reference targets must be yielded as references, not copies.
 export template <typename R, typename T>
-concept range_of = std::ranges::range<R> &&
-                   std::convertible_to<std::ranges::range_value_t<R>, T>;
+concept range_of = std::ranges::input_range<R> &&
+                   std::convertible_to<std::ranges::range_reference_t<R>, T> &&
+                   (!std::is_reference_v<T> ||
+                    std::is_reference_v<std::ranges::range_reference_t<R>>);
 
 template <class T> struct is_optional : std::false_type {};
 
