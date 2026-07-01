@@ -1,8 +1,8 @@
 import std;
 import bricksim.core.topology;
 import bricksim.core.connection_bundles;
-import bricksim.core.graph_storage;
-import bricksim.core.graph;
+import bricksim.core.topology_storage;
+import bricksim.core.topology_graph;
 import bricksim.core.parts;
 import bricksim.core.custom_part;
 import bricksim.core.units;

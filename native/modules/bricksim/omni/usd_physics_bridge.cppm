@@ -3,7 +3,7 @@ export module bricksim.omni.usd_physics_bridge;
 import std;
 import bricksim.core.parts;
 import bricksim.core.topology;
-import bricksim.core.graph_storage;
+import bricksim.core.topology_storage;
 import bricksim.core.connections;
 import bricksim.physx.shape_mapping;
 import bricksim.physx.physics_graph;

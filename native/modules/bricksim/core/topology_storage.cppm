@@ -1,4 +1,4 @@
-export module bricksim.core.graph_storage;
+export module bricksim.core.topology_storage;
 
 import std;
 import bricksim.core.parts;

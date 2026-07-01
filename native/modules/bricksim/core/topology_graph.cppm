@@ -1,11 +1,11 @@
-export module bricksim.core.graph;
+export module bricksim.core.topology_graph;
 
 import std;
 import bricksim.core.parts;
 import bricksim.core.connections;
 import bricksim.core.topology;
 import bricksim.core.connection_bundles;
-import bricksim.core.graph_storage;
+import bricksim.core.topology_storage;
 import bricksim.utils.type_list;
 import bricksim.utils.poly_store;
 import bricksim.utils.multi_key_map;
