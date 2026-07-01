@@ -366,6 +366,13 @@ class PolyStore<type_list<Ks...>, type_list<Ts...>, type_list<Hs...>,
 		return directory_.empty();
 	}
 
+	auto keys_view() const noexcept {
+		return std::ranges::transform_view{
+		    directory_.view(), [](const auto &entry) -> const keys_type & {
+			    return entry.keys();
+		    }};
+	}
+
 	template <in_pack<Ts...> T>
 	auto value_view(this auto &&self) noexcept -> std::span<std::conditional_t<
 	    std::is_const_v<std::remove_reference_t<decltype(self)>>, const T, T>> {
@@ -373,19 +380,20 @@ class PolyStore<type_list<Ks...>, type_list<Ts...>, type_list<Hs...>,
 		return {storage.data.data(), storage.data.size()};
 	}
 
-	template <in_pack<Ts...> T>
-	auto entries_of_type(this auto &&self) -> std::generator<
-	    std::tuple<const keys_type &,
-	               std::conditional_t<
-	                   std::is_const_v<std::remove_reference_t<decltype(self)>>,
-	                   const T &, T &>>> {
+	template <in_pack<Ts...> T> auto entries_of_type(this auto &&self) {
+		using ValueRef = std::conditional_t<
+		    std::is_const_v<std::remove_reference_t<decltype(self)>>, const T &,
+		    T &>;
+		auto *store = std::addressof(self);
 		auto &storage = std::get<Storage<T>>(self.storages_);
-		for (std::size_t i = 0; i < storage.data.size(); ++i) {
-			const Anchor &anchor = storage.ids[i];
-			const keys_type &keys = self.directory_.keys_of(anchor);
-			auto &value = storage.data[i];
-			co_yield {keys, value};
-		}
+		return std::ranges::transform_view{
+		    std::ranges::iota_view{std::size_t{0}, storage.data.size()},
+		    [store](std::size_t i) -> std::tuple<const keys_type &, ValueRef> {
+			    auto &storage = std::get<Storage<T>>(store->storages_);
+			    const Anchor &anchor = storage.ids[i];
+			    const keys_type &keys = store->directory_.keys_of(anchor);
+			    return {keys, storage.data[i]};
+		    }};
 	}
 
 	template <class Fn>
