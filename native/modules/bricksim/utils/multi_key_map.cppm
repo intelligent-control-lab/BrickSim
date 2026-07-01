@@ -31,7 +31,7 @@ class MultiKeyMapEntry<type_list<Ks...>, M> {
 		return keys_;
 	}
 	template <in_pack<Ks...> K> const K &key() const noexcept {
-		return std::get<index_in_pack<K, Ks...>>(keys_);
+		return std::get<K>(keys_);
 	}
 	value_type &value() noexcept {
 		return value_;

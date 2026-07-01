@@ -153,7 +153,7 @@ class PolyStore<type_list<Ks...>, type_list<Ts...>, type_list<Hs...>,
 	              ...) &&
 	             std::constructible_from<T, Args...>)
 	bool emplace(KeysTuple &&kargs, Args &&...args) {
-		auto &storage = std::get<index_of_type<T>>(storages_);
+		auto &storage = std::get<Storage<T>>(storages_);
 		const value_index_t idx =
 		    static_cast<value_index_t>(storage.data.size());
 		Location loc{index_of_type<T>, idx};
@@ -231,7 +231,7 @@ class PolyStore<type_list<Ks...>, type_list<Ts...>, type_list<Hs...>,
 		if (loc.type != index_of_type<T>) {
 			return nullptr;
 		}
-		auto &storage = std::get<index_of_type<T>>(self.storages_);
+		auto &storage = std::get<Storage<T>>(self.storages_);
 		return &storage.data[loc.index];
 	}
 
@@ -358,7 +358,7 @@ class PolyStore<type_list<Ks...>, type_list<Ts...>, type_list<Hs...>,
 	}
 
 	template <in_pack<Ts...> T> std::size_t size_of_type() const noexcept {
-		const auto &storage = std::get<index_of_type<T>>(storages_);
+		const auto &storage = std::get<Storage<T>>(storages_);
 		return storage.data.size();
 	}
 
@@ -369,7 +369,7 @@ class PolyStore<type_list<Ks...>, type_list<Ts...>, type_list<Hs...>,
 	template <in_pack<Ts...> T>
 	auto value_view(this auto &&self) noexcept -> std::span<std::conditional_t<
 	    std::is_const_v<std::remove_reference_t<decltype(self)>>, const T, T>> {
-		auto &storage = std::get<index_of_type<T>>(self.storages_);
+		auto &storage = std::get<Storage<T>>(self.storages_);
 		return {storage.data.data(), storage.data.size()};
 	}
 
@@ -379,7 +379,7 @@ class PolyStore<type_list<Ks...>, type_list<Ts...>, type_list<Hs...>,
 	               std::conditional_t<
 	                   std::is_const_v<std::remove_reference_t<decltype(self)>>,
 	                   const T &, T &>>> {
-		auto &storage = std::get<index_of_type<T>>(self.storages_);
+		auto &storage = std::get<Storage<T>>(self.storages_);
 		for (std::size_t i = 0; i < storage.data.size(); ++i) {
 			const Anchor &anchor = storage.ids[i];
 			const keys_type &keys = self.directory_.keys_of(anchor);
@@ -406,7 +406,7 @@ class PolyStore<type_list<Ks...>, type_list<Ts...>, type_list<Hs...>,
 				    auto &value = storage.data[i];
 				    std::invoke(fn, keys, value);
 			    }
-		    }(std::get<index_of_type<Ts>>(self.storages_)),
+		    }(std::get<Storage<Ts>>(self.storages_)),
 		    ...);
 	}
 
@@ -420,7 +420,7 @@ class PolyStore<type_list<Ks...>, type_list<Ts...>, type_list<Hs...>,
 	}
 
 	template <in_pack<Ts...> T> void reserve_for_type(std::size_t n) {
-		auto &storage = std::get<index_of_type<T>>(storages_);
+		auto &storage = std::get<Storage<T>>(storages_);
 		storage.data.reserve(n);
 		storage.ids.reserve(n);
 		directory_.reserve(n);
@@ -431,14 +431,14 @@ class PolyStore<type_list<Ks...>, type_list<Ts...>, type_list<Hs...>,
 		              "PolyStore::reserve: number of arguments must equal to "
 		              "number of types");
 		std::size_t sum = 0;
-		((std::get<index_of_type<Ts>>(storages_).data.reserve(ns),
-		  std::get<index_of_type<Ts>>(storages_).ids.reserve(ns), sum += ns),
+		((std::get<Storage<Ts>>(storages_).data.reserve(ns),
+		  std::get<Storage<Ts>>(storages_).ids.reserve(ns), sum += ns),
 		 ...);
 		directory_.reserve(sum);
 	}
 
 	template <in_pack<Ts...> T> void clear_type() {
-		auto &storage = std::get<index_of_type<T>>(storages_);
+		auto &storage = std::get<Storage<T>>(storages_);
 		for (const Anchor &anchor : storage.ids) {
 			directory_.erase(anchor);
 		}
@@ -447,8 +447,8 @@ class PolyStore<type_list<Ks...>, type_list<Ts...>, type_list<Hs...>,
 	}
 
 	void clear() {
-		(std::get<index_of_type<Ts>>(storages_).data.clear(), ...);
-		(std::get<index_of_type<Ts>>(storages_).ids.clear(), ...);
+		(std::get<Storage<Ts>>(storages_).data.clear(), ...);
+		(std::get<Storage<Ts>>(storages_).ids.clear(), ...);
 		directory_.clear();
 	}
 

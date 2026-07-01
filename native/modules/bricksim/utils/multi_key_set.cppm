@@ -76,7 +76,7 @@ class MultiKeySet<type_list<Ks...>, type_list<Hs...>, type_list<Es...>> {
 	template <in_pack<Ks...> To>
 	const To *find_key(const in_pack<Ks...> auto &k) const {
 		if (auto record = find(k)) {
-			return &std::get<index_in_pack<To, Ks...>>(*record);
+			return &std::get<To>(*record);
 		}
 		return nullptr;
 	}
