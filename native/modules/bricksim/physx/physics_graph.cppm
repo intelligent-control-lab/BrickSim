@@ -1012,12 +1012,9 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 	void prepare_rigid_info_map() {
 		part_rigid_info_map_.clear();
 		topology_.parts().for_each([&](const auto &keys) {
-			PartId pid =
-			    std::get<TopologyGraph::PartKeys::template index_of<PartId>>(
-			        keys);
+			PartId pid = std::get<PartId>(keys);
 			physx::PxRigidDynamic *actor =
-			    std::get<TopologyGraph::PartKeys::template index_of<
-			        physx::PxRigidDynamic *>>(keys);
+			    std::get<physx::PxRigidDynamic *>(keys);
 			PartRigidInfo info;
 			physx::PxTransform pose = actor->getGlobalPose();
 			info.body_rot = pose.q;
@@ -1033,12 +1030,9 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 
 	void populate_rigid_info_map() {
 		topology_.parts().for_each([&](const auto &keys) {
-			PartId pid =
-			    std::get<TopologyGraph::PartKeys::template index_of<PartId>>(
-			        keys);
+			PartId pid = std::get<PartId>(keys);
 			physx::PxRigidDynamic *actor =
-			    std::get<TopologyGraph::PartKeys::template index_of<
-			        physx::PxRigidDynamic *>>(keys);
+			    std::get<physx::PxRigidDynamic *>(keys);
 			PartRigidInfo &info = part_rigid_info_map_.at(pid);
 			physx::PxTransform pose = actor->getGlobalPose();
 			info.body_rot = pose.q;
