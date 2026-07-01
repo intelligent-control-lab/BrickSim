@@ -70,8 +70,8 @@ export class NaiveDynamicGraph {
 			return root_;
 		}
 
-		std::generator<vertex_id> vertices() const {
-			if (!g_->valid(root_))
+		std::generator<vertex_id> vertices(this const ComponentView self) {
+			if (!self.g_->valid(self.root_))
 				co_return;
 
 			// Optimization: Use unordered_set for O(|Component|) memory/init
@@ -80,40 +80,41 @@ export class NaiveDynamicGraph {
 			std::deque<vertex_id> dq;
 			std::queue<vertex_id, std::deque<vertex_id>> q(std::move(dq));
 
-			vis.insert(root_);
-			q.push(root_);
+			vis.insert(self.root_);
+			q.push(self.root_);
 
 			while (!q.empty()) {
 				auto x = q.front();
 				q.pop();
 				co_yield x;
 
-				for (auto y : g_->adj_[x]) {
+				for (auto y : self.g_->adj_[x]) {
 					// Only push valid, unvisited neighbors
-					if (g_->alive_[y] != 0 && vis.insert(y).second) {
+					if (self.g_->alive_[y] != 0 && vis.insert(y).second) {
 						q.push(y);
 					}
 				}
 			}
 		}
 
-		std::generator<std::pair<vertex_id, vertex_id>> edges() const {
-			if (!g_->valid(root_))
+		std::generator<std::pair<vertex_id, vertex_id>>
+		edges(this const ComponentView self) {
+			if (!self.g_->valid(self.root_))
 				co_return;
 
 			std::unordered_set<vertex_id> vis;
 			std::deque<vertex_id> dq;
 			std::queue<vertex_id, std::deque<vertex_id>> q(std::move(dq));
 
-			vis.insert(root_);
-			q.push(root_);
+			vis.insert(self.root_);
+			q.push(self.root_);
 
 			while (!q.empty()) {
 				auto x = q.front();
 				q.pop();
 
-				for (auto y : g_->adj_[x]) {
-					if (g_->alive_[y] == 0)
+				for (auto y : self.g_->adj_[x]) {
+					if (self.g_->alive_[y] == 0)
 						continue;
 
 					// Yield edge exactly once based on ID order
@@ -128,23 +129,24 @@ export class NaiveDynamicGraph {
 			}
 		}
 
-		std::generator<std::pair<vertex_id, vertex_id>> tree_edges() const {
-			if (!g_->valid(root_))
+		std::generator<std::pair<vertex_id, vertex_id>>
+		tree_edges(this const ComponentView self) {
+			if (!self.g_->valid(self.root_))
 				co_return;
 
 			std::unordered_set<vertex_id> vis;
 			std::deque<vertex_id> dq;
 			std::queue<vertex_id, std::deque<vertex_id>> q(std::move(dq));
 
-			vis.insert(root_);
-			q.push(root_);
+			vis.insert(self.root_);
+			q.push(self.root_);
 
 			while (!q.empty()) {
 				auto x = q.front();
 				q.pop();
 
-				for (auto y : g_->adj_[x]) {
-					if (g_->alive_[y] != 0 && vis.insert(y).second) {
+				for (auto y : self.g_->adj_[x]) {
+					if (self.g_->alive_[y] != 0 && vis.insert(y).second) {
 						// {x, y} is a tree edge discovered by BFS
 						co_yield {x, y};
 						q.push(y);
@@ -275,7 +277,7 @@ export class NaiveDynamicGraph {
 	}
 
 	std::generator<std::pair<vertex_id, vertex_id>> path(vertex_id u,
-	                                                     vertex_id v) const {
+	                                                     vertex_id v) const & {
 		if (!valid(u) || !valid(v))
 			co_return;
 		if (u == v)
@@ -324,6 +326,9 @@ export class NaiveDynamicGraph {
 			co_yield {path[i - 1], path[i]};
 	}
 
+	std::generator<std::pair<vertex_id, vertex_id>>
+	    path(vertex_id, vertex_id) const && = delete;
+
 	[[nodiscard]] std::size_t component_size(vertex_id s) const {
 		if (!valid(s))
 			return 0;
@@ -350,7 +355,7 @@ export class NaiveDynamicGraph {
 		return cnt;
 	}
 
-	std::generator<component_view_type> components() const {
+	std::generator<component_view_type> components() const & {
 		std::vector<std::uint8_t> vis(adj_.size(),
 		                              static_cast<std::uint8_t>(0));
 
@@ -379,9 +384,13 @@ export class NaiveDynamicGraph {
 		}
 	}
 
-	[[nodiscard]] component_view_type component_view(vertex_id u) const {
+	std::generator<component_view_type> components() const && = delete;
+
+	[[nodiscard]] component_view_type component_view(vertex_id u) const & {
 		return ComponentView{*this, u};
 	}
+
+	component_view_type component_view(vertex_id) const && = delete;
 
   private:
 	[[nodiscard]] bool valid(vertex_id v) const noexcept {
@@ -505,7 +514,7 @@ class LinkCutForest {
 	}
 
 	std::generator<std::pair<vertex_id, vertex_id>> path(vertex_id u0,
-	                                                     vertex_id v0) const {
+	                                                     vertex_id v0) const & {
 		// Empty path => nothing to visit.
 		if (u0 == v0)
 			co_return;
@@ -546,6 +555,9 @@ class LinkCutForest {
 			curr = ch_[curr][1];
 		}
 	}
+
+	std::generator<std::pair<vertex_id, vertex_id>>
+	    path(vertex_id, vertex_id) const && = delete;
 
 	[[nodiscard]] std::size_t component_size(vertex_id u0) const {
 		const std::uint32_t u = to1(u0);
@@ -718,15 +730,15 @@ export class HolmDeLichtenbergThorup {
 			return root_;
 		}
 
-		std::generator<vertex_id> vertices() const {
-			if (!g_->valid(root_))
+		std::generator<vertex_id> vertices(this const ComponentView self) {
+			if (!self.g_->valid(self.root_))
 				co_return;
 
 			// BFS on F0 (Spanning Forest).
 			// Queue stores {current_node, parent_node} to avoid backtracking.
 			// No visited set needed because F0 contains no cycles.
 			std::deque<std::pair<vertex_id, vertex_id>> dq;
-			dq.push_back({root_, std::numeric_limits<vertex_id>::max()});
+			dq.push_back({self.root_, std::numeric_limits<vertex_id>::max()});
 
 			while (!dq.empty()) {
 				auto [u, p] = dq.front();
@@ -734,7 +746,7 @@ export class HolmDeLichtenbergThorup {
 
 				co_yield u;
 
-				for (auto v : g_->treeAdj_[u]) {
+				for (auto v : self.g_->treeAdj_[u]) {
 					if (v != p) {
 						dq.push_back({v, u});
 					}
@@ -743,18 +755,19 @@ export class HolmDeLichtenbergThorup {
 		}
 
 		// Time complexity: O(|V|)
-		std::generator<std::pair<vertex_id, vertex_id>> tree_edges() const {
-			if (!g_->valid(root_))
+		std::generator<std::pair<vertex_id, vertex_id>>
+		tree_edges(this const ComponentView self) {
+			if (!self.g_->valid(self.root_))
 				co_return;
 
 			std::deque<std::pair<vertex_id, vertex_id>> dq;
-			dq.push_back({root_, std::numeric_limits<vertex_id>::max()});
+			dq.push_back({self.root_, std::numeric_limits<vertex_id>::max()});
 
 			while (!dq.empty()) {
 				auto [u, p] = dq.front();
 				dq.pop_front();
 
-				for (auto v : g_->treeAdj_[u]) {
+				for (auto v : self.g_->treeAdj_[u]) {
 					if (v != p) {
 						// u -> v is a tree edge directed away from root
 						co_yield {u, v};
@@ -765,20 +778,21 @@ export class HolmDeLichtenbergThorup {
 		}
 
 		// Time complexity: O(|V| + |E|)
-		std::generator<std::pair<vertex_id, vertex_id>> edges() const {
-			if (!g_->valid(root_))
+		std::generator<std::pair<vertex_id, vertex_id>>
+		edges(this const ComponentView self) {
+			if (!self.g_->valid(self.root_))
 				co_return;
 
 			// Use BFS on F0 to discover all nodes, then iterate ALL lists.
 			std::deque<std::pair<vertex_id, vertex_id>> dq;
-			dq.push_back({root_, std::numeric_limits<vertex_id>::max()});
+			dq.push_back({self.root_, std::numeric_limits<vertex_id>::max()});
 
 			while (!dq.empty()) {
 				auto [u, p] = dq.front();
 				dq.pop_front();
 
 				// 1. Process Tree Edges (F0)
-				for (auto v : g_->treeAdj_[u]) {
+				for (auto v : self.g_->treeAdj_[u]) {
 					// Yield if u < v to ensure undirected edge yielded once
 					if (u < v) {
 						co_yield {u, v};
@@ -793,8 +807,8 @@ export class HolmDeLichtenbergThorup {
 				// 2. Process Non-Tree Edges (All levels)
 				// These do not affect traversal (F0 spans the component),
 				// we just yield them.
-				for (std::uint32_t lvl = 0; lvl <= g_->L_; ++lvl) {
-					for (auto v : g_->nonTreeAdj_[lvl][u]) {
+				for (std::uint32_t lvl = 0; lvl <= self.g_->L_; ++lvl) {
+					for (auto v : self.g_->nonTreeAdj_[lvl][u]) {
 						if (u < v) {
 							co_yield {u, v};
 						}
@@ -1006,11 +1020,14 @@ export class HolmDeLichtenbergThorup {
 	}
 
 	std::generator<std::pair<vertex_id, vertex_id>> path(vertex_id u,
-	                                                     vertex_id v) const {
+	                                                     vertex_id v) const & {
 		if (!valid(u) || !valid(v))
 			co_return;
 		co_yield std::ranges::elements_of(forests_[0].path(u, v));
 	}
+
+	std::generator<std::pair<vertex_id, vertex_id>>
+	    path(vertex_id, vertex_id) const && = delete;
 
 	[[nodiscard]] std::size_t component_size(vertex_id u) const {
 		if (!valid(u))
@@ -1019,7 +1036,7 @@ export class HolmDeLichtenbergThorup {
 		return forests_[0].component_size(u);
 	}
 
-	std::generator<component_view_type> components() const {
+	std::generator<component_view_type> components() const & {
 		std::vector<std::uint8_t> vis(alive_.size(),
 		                              static_cast<std::uint8_t>(0));
 
@@ -1055,9 +1072,13 @@ export class HolmDeLichtenbergThorup {
 		}
 	}
 
-	[[nodiscard]] component_view_type component_view(vertex_id u) const {
+	std::generator<component_view_type> components() const && = delete;
+
+	[[nodiscard]] component_view_type component_view(vertex_id u) const & {
 		return ComponentView{*this, u};
 	}
+
+	component_view_type component_view(vertex_id) const && = delete;
 
   private:
 	using EdgeKey = UnorderedPair<vertex_id>;
