@@ -1021,9 +1021,12 @@ export class HolmDeLichtenbergThorup {
 
 	std::generator<std::pair<vertex_id, vertex_id>> path(vertex_id u,
 	                                                     vertex_id v) const & {
-		if (!valid(u) || !valid(v))
-			co_return;
-		co_yield std::ranges::elements_of(forests_[0].path(u, v));
+		if (!valid(u) || !valid(v)) {
+			return []() -> std::generator<std::pair<vertex_id, vertex_id>> {
+				co_return;
+			}();
+		}
+		return forests_[0].path(u, v);
 	}
 
 	std::generator<std::pair<vertex_id, vertex_id>>
