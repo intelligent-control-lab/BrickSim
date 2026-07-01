@@ -25,7 +25,7 @@ export constexpr ActorShapePair NullActorShapePair{nullptr, nullptr};
 
 export template <class T>
 concept PartWrapperWithShape = PartWrapperLike<T> && requires(const T &pw) {
-	{ pw.interface_shapes() } -> range_of<const InterfaceShapePair>;
+	{ pw.interface_shapes() } -> range_of<InterfaceShapePair>;
 };
 
 export using ShapeMap =
