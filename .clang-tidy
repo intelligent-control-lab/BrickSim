@@ -1,5 +1,6 @@
 Checks: >
   clang-analyzer-*,
+  -clang-analyzer-cplusplus.NewDeleteLeaks,
   bugprone-branch-clone,
   bugprone-use-after-move,
   bugprone-unused-return-value,

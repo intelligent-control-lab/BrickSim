@@ -222,6 +222,45 @@ static void test_initial_sync_prepopulated_stage() {
 	assert(transform_count == 2);
 }
 
+static void test_initial_sync_cross_env_connection_stays_unrealized() {
+	auto stage = make_stage();
+	LegoAllocator alloc(stage);
+
+	BrickColor red{255, 0, 0};
+	BrickColor green{0, 255, 0};
+	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
+	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
+
+	std::int64_t stud_env = 21;
+	std::int64_t hole_env = 22;
+	create_env_root(stage, stud_env);
+	create_env_root(stage, hole_env);
+
+	auto allocA =
+	    alloc.allocate_part_managed<PrototypeBrickAuthor>(stud_env, brickA);
+	auto allocB =
+	    alloc.allocate_part_managed<PrototypeBrickAuthor>(hole_env, brickB);
+	pxr::SdfPath pathA = std::get<0>(allocA);
+	pxr::SdfPath pathB = std::get<0>(allocB);
+
+	ConnectionSegment cs{};
+	pxr::SdfPath connPath =
+	    path_for_env(stud_env).AppendChild(pxr::TfToken("CrossEnvConn"));
+	author_connection(stage, connPath, pathA, BrickPart::StudId, pathB,
+	                  BrickPart::HoleId, cs);
+
+	G g(stage);
+
+	assert(g.topology().parts().size() == 2);
+	assert(g.topology().connection_segments().size() == 0);
+	assert(g.topology().connection_bundles().size() == 0);
+	assert(g.unrealized_parts().empty());
+
+	auto unreal_conns = g.unrealized_connections();
+	assert(unreal_conns.size() == 1);
+	assert(unreal_conns[0] == connPath);
+}
+
 // UsdLegoGraph is constructed first on an empty stage; later authoring bricks
 // and connections via LegoAllocator should be picked up by the TfNotice sink.
 static void test_incremental_alloc_via_allocator() {
@@ -343,6 +382,63 @@ static void test_connection_before_parts_unrealized_then_realized() {
 	assert(a_dg && b_dg);
 	assert(
 	    g.topology().dynamic_graph().connected(a_dg->value(), b_dg->value()));
+}
+
+static void test_cross_env_connection_before_parts_stays_unrealized() {
+	auto stage = make_stage();
+
+	std::int64_t stud_env = 31;
+	std::int64_t hole_env = 32;
+	create_env_root(stage, stud_env);
+	create_env_root(stage, hole_env);
+
+	pxr::SdfPath pathA = path_for_env(stud_env)
+	                         .AppendChild(pxr::TfToken("managed"))
+	                         .AppendChild(pxr::TfToken("Parts"))
+	                         .AppendChild(pxr::TfToken("Part_0"));
+	pxr::SdfPath pathB = path_for_env(hole_env)
+	                         .AppendChild(pxr::TfToken("managed"))
+	                         .AppendChild(pxr::TfToken("Parts"))
+	                         .AppendChild(pxr::TfToken("Part_1"));
+	pxr::SdfPath connPath =
+	    path_for_env(stud_env).AppendChild(pxr::TfToken("CrossBeforeParts"));
+
+	ConnectionSegment cs{};
+	author_connection(stage, connPath, pathA, BrickPart::StudId, pathB,
+	                  BrickPart::HoleId, cs);
+
+	G g(stage);
+
+	assert(g.topology().parts().size() == 0);
+	assert(g.topology().connection_segments().size() == 0);
+	assert(g.topology().connection_bundles().size() == 0);
+
+	auto unreal_parts_before = g.unrealized_parts();
+	auto unreal_conns_before = g.unrealized_connections();
+	assert(unreal_conns_before.size() == 1);
+	assert(unreal_conns_before[0] == connPath);
+	assert(contains_path(unreal_parts_before, pathA));
+	assert(contains_path(unreal_parts_before, pathB));
+
+	BrickColor red{255, 0, 0};
+	BrickColor green{0, 255, 0};
+	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
+	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
+
+	auto addedA = g.add_part(stud_env, brickA);
+	auto addedB = g.add_part(hole_env, brickB);
+	assert(addedA.has_value() && addedB.has_value());
+	assert(std::get<1>(*addedA) == pathA);
+	assert(std::get<1>(*addedB) == pathB);
+
+	assert(g.topology().parts().size() == 2);
+	assert(g.topology().connection_segments().size() == 0);
+	assert(g.topology().connection_bundles().size() == 0);
+	assert(g.unrealized_parts().empty());
+
+	auto unreal_conns_after = g.unrealized_connections();
+	assert(unreal_conns_after.size() == 1);
+	assert(unreal_conns_after[0] == connPath);
 }
 
 // Use LegoAllocator's deallocation APIs and verify that UsdLegoGraph keeps its
@@ -548,6 +644,43 @@ static void test_resync_connection_modified_segment_updates_topology() {
 	assert(g.topology().connection_bundles().size() == 1);
 	assert(g.unrealized_connections().empty());
 	assert(g.unrealized_parts().empty());
+}
+
+static void test_resync_cross_env_connection_stays_unrealized() {
+	auto stage = make_stage();
+
+	BrickColor red{255, 0, 0};
+	BrickColor green{0, 255, 0};
+	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
+	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
+
+	std::int64_t stud_env = 41;
+	std::int64_t hole_env = 42;
+	create_env_root(stage, stud_env);
+	create_env_root(stage, hole_env);
+
+	G g(stage);
+
+	auto addedA = g.add_part(stud_env, brickA);
+	auto addedB = g.add_part(hole_env, brickB);
+	assert(addedA.has_value() && addedB.has_value());
+	pxr::SdfPath pathA = std::get<1>(*addedA);
+	pxr::SdfPath pathB = std::get<1>(*addedB);
+
+	ConnectionSegment cs{};
+	pxr::SdfPath connPath =
+	    path_for_env(stud_env).AppendChild(pxr::TfToken("CrossEnvResync"));
+	author_connection(stage, connPath, pathA, BrickPart::StudId, pathB,
+	                  BrickPart::HoleId, cs);
+
+	assert(g.topology().parts().size() == 2);
+	assert(g.topology().connection_segments().size() == 0);
+	assert(g.topology().connection_bundles().size() == 0);
+	assert(g.unrealized_parts().empty());
+
+	auto unreal_conns = g.unrealized_connections();
+	assert(unreal_conns.size() == 1);
+	assert(unreal_conns[0] == connPath);
 }
 
 // Deleting an unrealized managed connection prim from USD after the graph has
@@ -953,6 +1086,75 @@ static void test_connect_invalid_interfaces_returns_nullopt() {
 
 	auto connPath_opt = g.connect(bad_stud, bad_hole, cs);
 	assert(!connPath_opt.has_value());
+}
+
+static void test_connect_cross_env_returns_nullopt_without_pose_changes() {
+	auto stage = make_stage();
+	G g(stage);
+
+	BrickColor red{255, 0, 0};
+	BrickColor green{0, 255, 0};
+	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
+	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
+
+	std::int64_t stud_env = 51;
+	std::int64_t hole_env = 52;
+	create_env_root(stage, stud_env);
+	create_env_root(stage, hole_env);
+
+	auto addedA = g.add_part(stud_env, brickA);
+	auto addedB = g.add_part(hole_env, brickB);
+	assert(addedA.has_value() && addedB.has_value());
+	pxr::SdfPath pathA = std::get<1>(*addedA);
+	pxr::SdfPath pathB = std::get<1>(*addedB);
+
+	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
+	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	assert(pidA && pidB);
+
+	Eigen::Quaterniond qA(
+	    Eigen::AngleAxisd(0.25 * std::numbers::pi, Eigen::Vector3d::UnitY()));
+	Eigen::Vector3d tA(0.3, -0.1, 0.2);
+	Transformd T_env_A{qA, tA};
+
+	Eigen::Quaterniond qB(
+	    Eigen::AngleAxisd(-0.15 * std::numbers::pi, Eigen::Vector3d::UnitZ()));
+	Eigen::Vector3d tB(-0.2, 0.4, 0.1);
+	Transformd T_env_B{qB, tB};
+
+	assert(g.set_component_transform(*pidA, T_env_A) == 1);
+	assert(g.set_component_transform(*pidB, T_env_B) == 1);
+
+	std::optional<Transformd> poseA_before = g.part_pose_relative_to_env(*pidA);
+	std::optional<Transformd> poseB_before = g.part_pose_relative_to_env(*pidB);
+	assert(poseA_before.has_value());
+	assert(poseB_before.has_value());
+
+	InterfaceRef stud_if{*pidA, BrickPart::StudId};
+	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
+	ConnectionSegment cs{};
+	auto connPath_opt =
+	    g.connect(stud_if, hole_if, cs, AlignPolicy::MoveHoleCC);
+	assert(!connPath_opt.has_value());
+
+	std::optional<Transformd> poseA_after = g.part_pose_relative_to_env(*pidA);
+	std::optional<Transformd> poseB_after = g.part_pose_relative_to_env(*pidB);
+	assert(poseA_after.has_value());
+	assert(poseB_after.has_value());
+	assert(SE3d{}.almost_equal(*poseA_before, *poseA_after));
+	assert(SE3d{}.almost_equal(*poseB_before, *poseB_after));
+
+	assert(g.topology().connection_segments().size() == 0);
+	assert(g.topology().connection_bundles().size() == 0);
+	assert(g.unrealized_connections().empty());
+
+	std::size_t connection_prim_count = 0;
+	for (pxr::UsdPrim prim : stage->Traverse()) {
+		if (prim.GetTypeName() == LegoTokens->Connection) {
+			connection_prim_count++;
+		}
+	}
+	assert(connection_prim_count == 0);
 }
 
 // connect() with AlignPolicy::MoveHoleCC should:
@@ -1690,12 +1892,15 @@ static void test_usd_lego_graph_hooks_connection_lifecycle() {
 
 int main() {
 	test_initial_sync_prepopulated_stage();
+	test_initial_sync_cross_env_connection_stays_unrealized();
 	test_incremental_alloc_via_allocator();
 	test_connection_before_parts_unrealized_then_realized();
+	test_cross_env_connection_before_parts_stays_unrealized();
 	test_deallocate_managed_removes_graph_state();
 	test_resync_part_modified_updates_brick();
 	test_resync_part_becomes_unrecognized();
 	test_resync_connection_modified_segment_updates_topology();
+	test_resync_cross_env_connection_stays_unrealized();
 	test_resync_unrealized_connection_deleted_cleans_state();
 	test_add_part_graph_to_usd();
 	test_remove_part_no_connections_graph_api();
@@ -1705,6 +1910,7 @@ int main() {
 	test_remove_part_with_unrealized_connection();
 	test_connect_and_disconnect_realized_graph_api();
 	test_connect_invalid_interfaces_returns_nullopt();
+	test_connect_cross_env_returns_nullopt_without_pose_changes();
 	test_connect_align_move_hole_component();
 	test_connect_align_move_stud_component();
 	test_connect_align_policy_none_preserves_env_poses();

@@ -324,8 +324,19 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		}
 		const pxr::SdfPath &stud_path = *stud_path_ptr;
 		const pxr::SdfPath &hole_path = *hole_path_ptr;
-		pxr::SdfChangeBlock _changes;
 
+		std::optional<std::int64_t> stud_env = env_id_from_path(stud_path);
+		std::optional<std::int64_t> hole_env = env_id_from_path(hole_path);
+		if (!stud_env.has_value() || !hole_env.has_value() ||
+		    stud_env.value() != hole_env.value()) [[unlikely]] {
+			log_warn("UsdLegoGraph: cannot connect stud part {} at {} to hole "
+			         "part {} at {} across different environments",
+			         stud_pid, stud_path.GetText(), hole_pid,
+			         hole_path.GetText());
+			return std::nullopt;
+		}
+
+		pxr::SdfChangeBlock _changes;
 		bool connected_before = topology_.is_connected(stud_pid, hole_pid);
 		if (!connected_before && align_policy != AlignPolicy::None) {
 			auto stud_spec = topology_.find_interface_spec(stud_if);
@@ -731,6 +742,19 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		        ...);
 	}
 
+	// Returns true when the authored stud, hole, and connection prim paths all
+	// resolve to the same USD environment.
+	bool stud_hole_conn_in_same_env(const pxr::SdfPath &stud,
+	                                const pxr::SdfPath &hole,
+	                                const pxr::SdfPath &conn) const {
+		std::optional<std::int64_t> stud_env = env_id_from_path(stud);
+		std::optional<std::int64_t> hole_env = env_id_from_path(hole);
+		std::optional<std::int64_t> conn_env = env_id_from_path(conn);
+		return stud_env.has_value() && hole_env.has_value() &&
+		       conn_env.has_value() && stud_env.value() == hole_env.value() &&
+		       hole_env.value() == conn_env.value();
+	}
+
 	void initial_sync() {
 		// The graph is assumed to be empty when called.
 		for (pxr::UsdPrim prim : stage_->Traverse()) {
@@ -766,16 +790,23 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 					                         conn->stud_interface};
 					InterfaceRef hole_if_ref{*hole_info.pid,
 					                         conn->hole_interface};
-					auto csid =
-					    topology_.connect(stud_if_ref, hole_if_ref, path,
-					                      std::move(conn->conn_seg));
-					if (csid) [[likely]] {
-						conn_info.csid = *csid;
-						realized = true;
+					if (stud_hole_conn_in_same_env(conn->stud_path,
+					                               conn->hole_path, path)) {
+						auto csid =
+						    topology_.connect(stud_if_ref, hole_if_ref, path,
+						                      std::move(conn->conn_seg));
+						if (csid) [[likely]] {
+							conn_info.csid = *csid;
+							realized = true;
+						} else [[unlikely]] {
+							conns_to_retry_.insert(path);
+							log_warn("UsdLegoGraph: failed to add connection "
+							         "for prim {}",
+							         path.GetText());
+						}
 					} else [[unlikely]] {
-						conns_to_retry_.insert(path);
-						log_warn("UsdLegoGraph: failed to add connection for "
-						         "prim {}",
+						log_warn("UsdLegoGraph: cannot realize cross-env "
+						         "connection prim {} during initial sync",
 						         path.GetText());
 					}
 				}
@@ -1189,6 +1220,13 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 			PartId hole_pid = *hole_id_ptr;
 			InterfaceRef stud_if_ref{stud_pid, conn.stud_interface};
 			InterfaceRef hole_if_ref{hole_pid, conn.hole_interface};
+			if (!stud_hole_conn_in_same_env(conn.stud_path, conn.hole_path,
+			                                path)) [[unlikely]] {
+				log_warn("UsdLegoGraph: cannot realize cross-env connection "
+				         "prim {} during resync",
+				         path.GetText());
+				continue;
+			}
 			auto csid = topology_.connect(stud_if_ref, hole_if_ref, path,
 			                              std::move(conn.conn_seg));
 			if (!csid) [[unlikely]] {
@@ -1245,6 +1283,13 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 			PartId hole_pid = *hole_id_ptr;
 			InterfaceRef stud_if{stud_pid, conn->stud_interface};
 			InterfaceRef hole_if{hole_pid, conn->hole_interface};
+			if (!stud_hole_conn_in_same_env(conn->stud_path, conn->hole_path,
+			                                conn_path)) [[unlikely]] {
+				log_warn("UsdLegoGraph: cannot realize cross-env connection "
+				         "prim {} during part addition",
+				         conn_path.GetText());
+				continue;
+			}
 			auto csid = topology_.connect(stud_if, hole_if, conn_path,
 			                              std::move(conn->conn_seg));
 			if (!csid) [[unlikely]] {
