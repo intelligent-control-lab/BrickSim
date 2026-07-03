@@ -54,7 +54,8 @@ export template <class G> class FacePatch {
 export template <class G>
 void for_each_overlapping_face_pairs(const G &g, PartId root, auto &&consumer) {
 	PlanarPatchBinMap<FacePatch<G>> bins;
-	for (auto [pid, T_root_part] : g.component_view(root).transforms()) {
+	for (auto [pid, T_root_part] :
+	     g.component_view(root).topology_transforms()) {
 		g.parts().visit(pid, [&](const auto &pw) {
 			for (const auto &face : pw.wrapped().faces()) {
 				bins.insert({pid, T_root_part, face});

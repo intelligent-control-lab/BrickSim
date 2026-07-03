@@ -214,7 +214,8 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 
 		// Expand the structure's bbox
 		const auto &T_s_u = cc.T_s_root;
-		for (auto [v, T_u_v] : g.topology().component_view(u).transforms()) {
+		for (auto [v, T_u_v] :
+		     g.topology().component_view(u).topology_transforms()) {
 			arranged_parts.emplace(v, cc_idx);
 			Transformd T_s_v = T_s_u * T_u_v;
 			BBox3d bbox_local = get_part_bbox(g, v);

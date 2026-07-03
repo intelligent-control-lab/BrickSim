@@ -118,7 +118,7 @@ class ConstraintScheduler {
 			// 1. Collect all existing constraint edges, and transforms
 			std::unordered_map<PartId, Transformd> transforms;
 			std::unordered_set<EdgeKey> existing_edges;
-			for (auto [u, T_root_u] : cc.transforms()) {
+			for (auto [u, T_root_u] : cc.topology_transforms()) {
 				transforms.emplace(u, T_root_u);
 				auto it_adj = skeleton_adj_.find(u);
 				if (it_adj != skeleton_adj_.end()) {

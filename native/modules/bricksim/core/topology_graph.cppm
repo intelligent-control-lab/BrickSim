@@ -263,10 +263,10 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 			}
 		}
 
-		// Calculates transforms on the fly by traversing the HLT spanning tree.
+		// Calculates topology-induced transforms by traversing the HLT spanning tree.
 		// Complexity: O(N) where N is component size. No cycle checks needed.
 		template <class Id = PartId>
-		aligned_generator<std::pair<Id, Transformd>> transforms() const
+		aligned_generator<std::pair<Id, Transformd>> topology_transforms() const
 		    requires(PartKeys::template contains<Id>)
 		{
 			DgVertexId root_dgid =
@@ -411,7 +411,8 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 
 	// Requires u and v are valid
 	template <class Id = PartId>
-	std::optional<Transformd> lookup_transform(const Id &u, const Id &v) const
+	std::optional<Transformd> lookup_topology_transform(const Id &u,
+	                                                    const Id &v) const
 	    requires(PartKeys::template contains<Id>)
 	{
 		Transformd T = SE3d{}.identity();
@@ -698,7 +699,7 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 				return std::unexpected{ConnectError::InconsistentTransform};
 			}
 		}
-		auto existent_transform = lookup_transform(stud_pid, hole_pid);
+		auto existent_transform = lookup_topology_transform(stud_pid, hole_pid);
 		if (existent_transform) {
 			if (!SE3d{}.almost_equal(*existent_transform, new_transform)) {
 				return std::unexpected{ConnectError::InconsistentTransform};

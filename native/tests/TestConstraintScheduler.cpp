@@ -342,8 +342,8 @@ static void test_connect_two_single_parts() {
 
 	auto create_edge = [&events, &g](PartId a, PartId b,
 	                                 const Transformd &T_a_b) {
-		// Verify transform matches lookup_transform(a,b)
-		auto T_expected = g.lookup_transform<PartId>(a, b);
+		// Verify transform matches lookup_topology_transform(a,b)
+		auto T_expected = g.lookup_topology_transform<PartId>(a, b);
 		assert(T_expected.has_value());
 		assert(SE3d{}.almost_equal(T_a_b, *T_expected));
 		return events.create(a, b, T_a_b);

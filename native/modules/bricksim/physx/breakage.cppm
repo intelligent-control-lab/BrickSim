@@ -674,7 +674,7 @@ export class BreakageChecker {
 		sys.q_CC_.resize(sys.num_parts_, 4);
 		sys.c_CC_.resize(sys.num_parts_, 3);
 		sys.I_CC_.reserve(sys.num_parts_);
-		for (auto [u, T_CC_u] : cc_view.transforms()) {
+		for (auto [u, T_CC_u] : cc_view.topology_transforms()) {
 			int index_u = static_cast<int>(sys.pids_.size());
 			sys.pids_.emplace_back(u);
 			sys.pid_to_index_.emplace(u, index_u);

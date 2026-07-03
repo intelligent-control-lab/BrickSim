@@ -489,7 +489,7 @@ aligned_generator<std::pair<PartId, Transformd>> structure_transforms(
 	PartId root = it_root->second;
 	// 1. Visit the root CC, T_root_ref is not needed here
 	std::unordered_set<PartId> visited;
-	for (auto [u, T_root_u] : g.component_view(root).transforms()) {
+	for (auto [u, T_root_u] : g.component_view(root).topology_transforms()) {
 		visited.emplace(u);
 		co_yield {u, T_root_u};
 	}
@@ -501,7 +501,7 @@ aligned_generator<std::pair<PartId, Transformd>> structure_transforms(
 			continue;
 		}
 		PartId u = it_u->second;
-		if (auto T_root_u = g.lookup_transform(root, u)) {
+		if (auto T_root_u = g.lookup_topology_transform(root, u)) {
 			Transformd T_ref_u{as<Eigen::Quaterniond>(jph.rot),
 			                   as<Eigen::Vector3d>(jph.pos)};
 			T_root_ref = (*T_root_u) * inverse(T_ref_u);
@@ -526,7 +526,7 @@ aligned_generator<std::pair<PartId, Transformd>> structure_transforms(
 		Transformd T_ref_u{as<Eigen::Quaterniond>(jph.rot),
 		                   as<Eigen::Vector3d>(jph.pos)};
 		Transformd T_root_u = *T_root_ref * T_ref_u;
-		for (auto [v, T_u_v] : g.component_view(u).transforms()) {
+		for (auto [v, T_u_v] : g.component_view(u).topology_transforms()) {
 			visited.emplace(v);
 			Transformd T_root_v = T_root_u * T_u_v;
 			co_yield {v, T_root_v};

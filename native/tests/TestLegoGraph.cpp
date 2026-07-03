@@ -128,10 +128,10 @@ static void test_find_interface_spec_and_lookup_visit() {
 	assert(ex_caught);
 	assert(steps_missing == 0);
 
-	// lookup_transform: identity for u==v; nullopt for unconnected pair
-	auto T00 = g.lookup_transform<PartId>(0, 0);
+	// lookup_topology_transform: identity for u==v; nullopt for unconnected pair
+	auto T00 = g.lookup_topology_transform<PartId>(0, 0);
 	assert(T00.has_value() && SE3d{}.almost_equal(*T00, SE3d{}.identity()));
-	auto T01 = g.lookup_transform<PartId>(0, 1);
+	auto T01 = g.lookup_topology_transform<PartId>(0, 1);
 	assert(!T01.has_value());
 }
 
@@ -143,7 +143,7 @@ static void test_part_bfs_invalid_and_isolated() {
 	auto collect_bfs = [&](PartId start) {
 		std::vector<PartId> order;
 		std::unordered_map<PartId, Transformd> transforms;
-		for (auto [pid, T] : g.component_view(start).transforms()) {
+		for (auto [pid, T] : g.component_view(start).topology_transforms()) {
 			order.push_back(pid);
 			// part_bfs must not visit a part twice
 			assert(!transforms.contains(pid));
@@ -175,7 +175,8 @@ static void test_part_bfs_invalid_and_isolated() {
 	bool ex_caught = false;
 	std::size_t count_invalid = 0;
 	try {
-		for (auto [pid, T] : g.component_view(PartId{9999}).transforms()) {
+		for (auto [pid, T] :
+		     g.component_view(PartId{9999}).topology_transforms()) {
 			(void)pid;
 			(void)T;
 			++count_invalid;
@@ -187,7 +188,7 @@ static void test_part_bfs_invalid_and_isolated() {
 	assert(count_invalid == 0);
 }
 
-static void test_part_bfs_matches_lookup_transform() {
+static void test_part_bfs_matches_lookup_topology_transform() {
 	G g;
 	build_three_parts(g); // parts 0,1,2
 
@@ -204,7 +205,7 @@ static void test_part_bfs_matches_lookup_transform() {
 	auto check_from = [&](PartId start) {
 		std::vector<PartId> order;
 		std::unordered_map<PartId, Transformd> seen;
-		for (auto [pid, T] : g.component_view(start).transforms()) {
+		for (auto [pid, T] : g.component_view(start).topology_transforms()) {
 			// BFS should not revisit nodes
 			assert(!seen.contains(pid));
 			seen.emplace(pid, T);
@@ -221,11 +222,11 @@ static void test_part_bfs_matches_lookup_transform() {
 		assert(it_start != seen.end());
 		assert(SE3d{}.almost_equal(it_start->second, SE3d{}.identity()));
 
-		// For every reachable part, BFS-reported transform must match lookup_transform
+		// For every reachable part, BFS-reported transform must match lookup_topology_transform
 		for (PartId pid : {PartId{0}, PartId{1}, PartId{2}}) {
 			auto it = seen.find(pid);
 			assert(it != seen.end());
-			auto T_expected = g.lookup_transform<PartId>(start, pid);
+			auto T_expected = g.lookup_topology_transform<PartId>(start, pid);
 			assert(T_expected.has_value());
 			assert(SE3d{}.almost_equal(it->second, *T_expected));
 		}
@@ -285,8 +286,9 @@ static void test_component_view_accepts_and_returns_part_keys() {
 	assert(tree_edge_count == 2);
 
 	std::size_t transform_count = 0;
-	for (auto [dgid, T] : g.component_view(dg0).transforms<DgVertexId>()) {
-		auto expected = g.lookup_transform(dg0, dgid);
+	for (auto [dgid, T] :
+	     g.component_view(dg0).topology_transforms<DgVertexId>()) {
+		auto expected = g.lookup_topology_transform(dg0, dgid);
 		assert(expected.has_value());
 		assert(SE3d{}.almost_equal(T, *expected));
 		++transform_count;
@@ -675,7 +677,7 @@ static void test_remove_part_variants() {
 int main() {
 	test_find_interface_spec_and_lookup_visit();
 	test_part_bfs_invalid_and_isolated();
-	test_part_bfs_matches_lookup_transform();
+	test_part_bfs_matches_lookup_topology_transform();
 	test_component_view_accepts_and_returns_part_keys();
 	test_components_empty_and_singletons();
 	test_components_with_connections();

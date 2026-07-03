@@ -146,8 +146,8 @@ export bool deallocate_part(const PathStr &part_path) {
 
 export TransformTuple compute_graph_transform(const PathStr &a_path,
                                               const PathStr &b_path) {
-	if (auto result = usd_topology().lookup_transform(pxr::SdfPath{a_path},
-	                                                  pxr::SdfPath{b_path})) {
+	if (auto result = usd_topology().lookup_topology_transform(
+	        pxr::SdfPath{a_path}, pxr::SdfPath{b_path})) {
 		return transform_to_arrays(*result);
 	}
 	throw std::runtime_error(std::format(

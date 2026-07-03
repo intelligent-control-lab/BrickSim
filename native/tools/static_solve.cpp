@@ -141,7 +141,8 @@ int main(int argc, char **argv) {
 			mass = part.mass();
 			com = part.com();
 		});
-		Transformd T_root_part = graph.lookup_transform(rep_part, pid).value();
+		Transformd T_root_part =
+		    graph.lookup_topology_transform(rep_part, pid).value();
 		const auto &[q_root_part, t_root_part] = T_root_part;
 		in.w.row(index).setZero();
 		in.v.row(index).setZero();
