@@ -446,10 +446,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		    std::ranges::filter_view{
 		        subtree_range(part_path_table_, env_path),
 		        [](const auto &entry) { return entry.second.pid.has_value(); }},
-		    [](const auto &entry) {
-			    return std::tuple<PartId, pxr::SdfPath>{*entry.second.pid,
-			                                            entry.first};
-		    }};
+		    [](const auto &entry) { return *entry.second.pid; }};
 	}
 
 	auto conns_in_env(std::int64_t env_id) const {
@@ -459,29 +456,29 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		                             [](const auto &entry) {
 			                             return entry.second.csid.has_value();
 		                             }},
-		    [](const auto &entry) {
-			    return std::tuple<ConnSegId, pxr::SdfPath>{*entry.second.csid,
-			                                               entry.first};
-		    }};
+		    [](const auto &entry) { return *entry.second.csid; }};
 	}
 
-	std::optional<std::int64_t> part_env_id(PartId pid) const {
-		const pxr::SdfPath *prim_path_ptr =
-		    topology_.parts().template find_key<pxr::SdfPath>(pid);
-		if (!prim_path_ptr) {
-			return std::nullopt;
+	std::int64_t part_env_id(PartId pid) const {
+		auto env_id = env_id_from_path(
+		    topology_.parts().template key_of<pxr::SdfPath>(pid));
+		if (!env_id) {
+			throw std::runtime_error(std::format(
+			    "UsdLegoGraph: part id {} is outside any known env", pid));
 		}
-		return env_id_from_path(*prim_path_ptr);
+		return *env_id;
 	}
 
-	std::optional<std::int64_t> conn_env_id(ConnSegId csid) const {
-		const pxr::SdfPath *conn_path_ptr =
-		    topology_.connection_segments().template find_key<pxr::SdfPath>(
-		        csid);
-		if (!conn_path_ptr) {
-			return std::nullopt;
+	std::int64_t conn_env_id(ConnSegId csid) const {
+		auto env_id = env_id_from_path(
+		    topology_.connection_segments().template key_of<pxr::SdfPath>(
+		        csid));
+		if (!env_id) {
+			throw std::runtime_error(std::format(
+			    "UsdLegoGraph: connection id {} is outside any known env",
+			    csid));
 		}
-		return env_id_from_path(*conn_path_ptr);
+		return *env_id;
 	}
 
 	// Returns {}^{env}T_part in SI units (meters), if the part has
@@ -762,6 +759,12 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 			try_parse_part(prim, [&]<PartLike P>(
 			                         PartPrimParseResult<P> result) {
 				pxr::SdfPath path = prim.GetPath();
+				if (!env_id_from_path(path)) {
+					log_warn("UsdLegoGraph: cannot add part prim {} outside "
+					         "any known env during initial sync",
+					         path.GetText());
+					return;
+				}
 				auto &[part, colliders] = result;
 				std::optional<PartId> part_id = topology_.template add_part<P>(
 				    path, std::move(colliders), std::move(part));

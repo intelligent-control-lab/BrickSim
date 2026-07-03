@@ -274,25 +274,12 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 	                              std::int64_t env_id = kNoEnv) const {
 		JsonTopology result = export_graph(
 		    g.topology(),
-		    [&](PartId pid) {
-			    if (auto e = g.part_env_id(pid)) {
-				    return *e == env_id;
-			    } else {
-				    return false;
-			    }
-		    },
-		    [&](ConnSegId csid) {
-			    if (auto e = g.conn_env_id(csid)) {
-				    return *e == env_id;
-			    } else {
-				    return false;
-			    }
-		    });
+		    [&](PartId pid) { return g.part_env_id(pid) == env_id; },
+		    [&](ConnSegId csid) { return g.conn_env_id(csid) == env_id; });
 
 		for (auto cc : g.topology().components()) {
 			PartId pid = cc.root();
-			auto e = g.part_env_id(pid);
-			if (!e || *e != env_id) {
+			if (g.part_env_id(pid) != env_id) {
 				continue;
 			}
 			auto pose = g.part_pose_relative_to_env(pid);

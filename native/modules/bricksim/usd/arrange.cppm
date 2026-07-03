@@ -107,21 +107,16 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 	// Determine environment id, ensure all parts are in the same env
 	std::optional<std::int64_t> env_id;
 	auto ensure_env = [&](PartId pid) {
-		auto e = g.part_env_id(pid);
-		if (!e) {
-			throw std::runtime_error(std::format(
-			    "arrange_parts_on_table: part id {} does not exist in graph",
-			    pid));
-		}
+		std::int64_t e = g.part_env_id(pid);
 		if (env_id) {
-			if (*e != *env_id) {
+			if (e != *env_id) {
 				throw std::runtime_error(std::format(
 				    "arrange_parts_on_table: part id {} is in env {}, "
 				    "different from other parts in env {}",
-				    pid, *e, *env_id));
+				    pid, e, *env_id));
 			}
 		} else {
-			env_id = *e;
+			env_id = e;
 		}
 	};
 
@@ -274,7 +269,7 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 		add_obstacle_bbox(zone);
 	}
 	if (config.avoid_all_other_parts) {
-		for (auto [pid, path] : g.parts_in_env(*env_id)) {
+		for (PartId pid : g.parts_in_env(*env_id)) {
 			if (!arranged_parts.contains(pid)) {
 				add_obstacle_part(pid);
 			}
