@@ -627,35 +627,33 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 };
 
 export template <class G>
-    requires std::remove_cvref_t<G>::IsLegoGraph
+    requires(!std::is_reference_v<G> && std::remove_cv_t<G>::IsLegoGraph)
 class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
   public:
-	using SourceGraph = std::remove_reference_t<G>;
+	using PartTypeList = typename G::PartTypeList;
+	using WrappedPartList = typename G::WrappedPartList;
+	using PartExtraKeys = typename G::PartExtraKeys;
+	using PartKeys = typename G::PartKeys;
+	using PartKeysHash = typename G::PartKeysHash;
+	using PartKeysEq = typename G::PartKeysEq;
+	using PartStore = typename G::PartStore;
+	using PartEntry = typename G::PartEntry;
+	using PartConstEntry = typename G::PartConstEntry;
+	using WrappedConnSeg = typename G::WrappedConnSeg;
+	using ConnSegExtraKeys = typename G::ConnSegExtraKeys;
+	using ConnSegKeys = typename G::ConnSegKeys;
+	using ConnSegKeysHash = typename G::ConnSegKeysHash;
+	using ConnSegKeysEq = typename G::ConnSegKeysEq;
+	using ConnSegStore = typename G::ConnSegStore;
+	using ConnSegEntry = typename G::ConnSegEntry;
+	using ConnSegConstEntry = typename G::ConnSegConstEntry;
+	using WrappedConnBundle = typename G::WrappedConnBundle;
+	using ConnBundleStore = typename G::ConnBundleStore;
+	using ConnBundleEntry = typename G::ConnBundleEntry;
+	using ConnBundleConstEntry = typename G::ConnBundleConstEntry;
+	using DynamicGraph = typename G::DynamicGraph;
 
-	using PartTypeList = typename SourceGraph::PartTypeList;
-	using WrappedPartList = typename SourceGraph::WrappedPartList;
-	using PartExtraKeys = typename SourceGraph::PartExtraKeys;
-	using PartKeys = typename SourceGraph::PartKeys;
-	using PartKeysHash = typename SourceGraph::PartKeysHash;
-	using PartKeysEq = typename SourceGraph::PartKeysEq;
-	using PartStore = typename SourceGraph::PartStore;
-	using PartEntry = typename SourceGraph::PartEntry;
-	using PartConstEntry = typename SourceGraph::PartConstEntry;
-	using WrappedConnSeg = typename SourceGraph::WrappedConnSeg;
-	using ConnSegExtraKeys = typename SourceGraph::ConnSegExtraKeys;
-	using ConnSegKeys = typename SourceGraph::ConnSegKeys;
-	using ConnSegKeysHash = typename SourceGraph::ConnSegKeysHash;
-	using ConnSegKeysEq = typename SourceGraph::ConnSegKeysEq;
-	using ConnSegStore = typename SourceGraph::ConnSegStore;
-	using ConnSegEntry = typename SourceGraph::ConnSegEntry;
-	using ConnSegConstEntry = typename SourceGraph::ConnSegConstEntry;
-	using WrappedConnBundle = typename SourceGraph::WrappedConnBundle;
-	using ConnBundleStore = typename SourceGraph::ConnBundleStore;
-	using ConnBundleEntry = typename SourceGraph::ConnBundleEntry;
-	using ConnBundleConstEntry = typename SourceGraph::ConnBundleConstEntry;
-	using DynamicGraph = typename SourceGraph::DynamicGraph;
-
-	explicit TopologyView(SourceGraph &g) noexcept : g_{&g} {}
+	explicit TopologyView(G &g) noexcept : g_{&g} {}
 
 	const PartStore &parts() const noexcept {
 		return g_->parts();
@@ -663,7 +661,7 @@ class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
 
 	template <class Key>
 	PartEntry part_entry_at(const Key &key) const
-	    requires(!std::is_const_v<SourceGraph> &&
+	    requires(!std::is_const_v<G> &&
 	             PartKeys::template contains<std::remove_cvref_t<Key>>)
 	{
 		return g_->part_entry_at(key);
@@ -671,7 +669,7 @@ class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
 
 	template <class Key>
 	PartConstEntry part_entry_at(const Key &key) const
-	    requires(std::is_const_v<SourceGraph> &&
+	    requires(std::is_const_v<G> &&
 	             PartKeys::template contains<std::remove_cvref_t<Key>>)
 	{
 		return g_->part_entry_at(key);
@@ -683,7 +681,7 @@ class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
 
 	template <class Key>
 	WrappedConnSeg &connection_segment_at(const Key &key) const
-	    requires(!std::is_const_v<SourceGraph> &&
+	    requires(!std::is_const_v<G> &&
 	             ConnSegKeys::template contains<std::remove_cvref_t<Key>>)
 	{
 		return g_->connection_segment_at(key);
@@ -691,7 +689,7 @@ class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
 
 	template <class Key>
 	const WrappedConnSeg &connection_segment_at(const Key &key) const
-	    requires(std::is_const_v<SourceGraph> &&
+	    requires(std::is_const_v<G> &&
 	             ConnSegKeys::template contains<std::remove_cvref_t<Key>>)
 	{
 		return g_->connection_segment_at(key);
@@ -699,7 +697,7 @@ class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
 
 	template <class Key>
 	ConnSegEntry connection_segment_entry_at(const Key &key) const
-	    requires(!std::is_const_v<SourceGraph> &&
+	    requires(!std::is_const_v<G> &&
 	             ConnSegKeys::template contains<std::remove_cvref_t<Key>>)
 	{
 		return g_->connection_segment_entry_at(key);
@@ -707,7 +705,7 @@ class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
 
 	template <class Key>
 	ConnSegConstEntry connection_segment_entry_at(const Key &key) const
-	    requires(std::is_const_v<SourceGraph> &&
+	    requires(std::is_const_v<G> &&
 	             ConnSegKeys::template contains<std::remove_cvref_t<Key>>)
 	{
 		return g_->connection_segment_entry_at(key);
@@ -719,14 +717,14 @@ class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
 
 	WrappedConnBundle &
 	connection_bundle_at(const ConnectionBundleKey &key) const
-	    requires(!std::is_const_v<SourceGraph>)
+	    requires(!std::is_const_v<G>)
 	{
 		return g_->connection_bundle_at(key);
 	}
 
 	const WrappedConnBundle &
 	connection_bundle_at(const ConnectionBundleKey &key) const
-	    requires(std::is_const_v<SourceGraph>)
+	    requires(std::is_const_v<G>)
 	{
 		return g_->connection_bundle_at(key);
 	}
@@ -735,20 +733,20 @@ class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
 	connect(const InterfaceRef &stud_if, const InterfaceRef &hole_if,
 	        const ConnectionSegment &conn_seg, AlignPolicy) const
 	    requires(
-	        !std::is_const_v<SourceGraph> && ConnSegExtraKeys::size == 0 &&
+	        !std::is_const_v<G> && ConnSegExtraKeys::size == 0 &&
 	        std::constructible_from<WrappedConnSeg, const ConnectionSegment &>)
 	{
 		return g_->connect(stud_if, hole_if, conn_seg);
 	}
 
 	bool disconnect(ConnSegId csid) const
-	    requires(!std::is_const_v<SourceGraph>)
+	    requires(!std::is_const_v<G>)
 	{
 		return g_->disconnect(csid).has_value();
 	}
 
   private:
-	SourceGraph *g_;
+	G *g_;
 
 	const DynamicGraph &dynamic_graph_() const noexcept {
 		return g_->dynamic_graph();

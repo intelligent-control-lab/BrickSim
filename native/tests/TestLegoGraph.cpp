@@ -49,6 +49,10 @@ struct FalseTopologyViewCapability {
 	static constexpr bool HasTopologyViewCapability = false;
 };
 
+template <class ViewArg, class Graph>
+concept TopologyViewConstructibleFrom =
+    requires(Graph &g) { TopologyView<ViewArg>{g}; };
+
 class EnvTestView : public TopologyView<G> {
   public:
 	explicit EnvTestView(G &g, std::vector<PartId> env_parts,
@@ -95,6 +99,10 @@ class EnvTestView : public TopologyView<G> {
 
 static_assert(TopologyViewCapability<TopologyView<G>>);
 static_assert(TopologyViewCapability<TopologyView<const G>>);
+static_assert(TopologyViewConstructibleFrom<G, G>);
+static_assert(TopologyViewConstructibleFrom<const G, const G>);
+static_assert(!TopologyViewConstructibleFrom<G &, G>);
+static_assert(!TopologyViewConstructibleFrom<const G &, const G>);
 static_assert(!TopologyViewCapability<MissingTopologyViewCapability>);
 static_assert(!TopologyViewCapability<FalseTopologyViewCapability>);
 static_assert(MutableTopologyViewCapability<TopologyView<G>>);
