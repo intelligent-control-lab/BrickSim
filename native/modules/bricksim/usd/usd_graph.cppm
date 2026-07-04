@@ -74,8 +74,6 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 	              SimpleWrapper<ConnectionSegment>, type_list<pxr::SdfPath>,
 	              type_list<pxr::SdfPath::Hash>, type_list<std::equal_to<>>,
 	              SimpleWrapper<ConnectionBundle>, Hooks>;
-	using Self = UsdLegoGraph<type_list<Ps...>, type_list<PAs...>,
-	                          type_list<PPs...>, Hooks>;
 
 	// Re-export hook detection traits
 	static constexpr bool HasOnPartAddedHook =
@@ -647,7 +645,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
   private:
 	class UsdNoticeSink : public pxr::TfWeakBase {
 	  public:
-		explicit UsdNoticeSink(Self *owner) : owner_(owner) {}
+		explicit UsdNoticeSink(UsdLegoGraph *owner) : owner_(owner) {}
 		~UsdNoticeSink() {
 			disconnect();
 		}
@@ -681,7 +679,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		}
 
 	  private:
-		Self *owner_;
+		UsdLegoGraph *owner_;
 		std::optional<pxr::TfNotice::Key> objects_key_;
 	};
 
