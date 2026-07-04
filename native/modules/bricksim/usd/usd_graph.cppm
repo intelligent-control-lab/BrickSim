@@ -125,6 +125,19 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		return topology_;
 	}
 
+	LegoAllocator &allocator() noexcept {
+		return allocator_;
+	}
+
+	void update_part_prototypes() {
+		pxr::SdfChangeBlock _changes;
+		[this]<class PA>(PA author) {
+			if constexpr (PrototypePartAuthorLike<PA>) {
+				author.update_prototypes(stage_);
+			}
+		}(PAs{}...);
+	}
+
 	Hooks *get_hooks() noexcept {
 		return topology_.get_hooks();
 	}
@@ -627,19 +640,6 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		}
 
 		return updated_count;
-	}
-
-	LegoAllocator &allocator() noexcept {
-		return allocator_;
-	}
-
-	void update_part_prototypes() {
-		pxr::SdfChangeBlock _changes;
-		[this]<class PA>(PA author) {
-			if constexpr (PrototypePartAuthorLike<PA>) {
-				author.update_prototypes(stage_);
-			}
-		}(PAs{}...);
 	}
 
   private:
