@@ -5,6 +5,7 @@ import bricksim.core.topology;
 import bricksim.core.topology_capabilities;
 import bricksim.core.topology_selection;
 import bricksim.utils.concepts;
+import bricksim.utils.transforms;
 
 namespace bricksim {
 
@@ -21,6 +22,11 @@ concept EnvIdCapability =
 	    { v.parts_in_env(env_id) } -> range_of<PartId>;
 	    { v.conns_in_env(env_id) } -> range_of<ConnSegId>;
     };
+
+export template <class V>
+concept EnvOriginCapability = requires(const V &v, EnvId env) {
+	{ v.env_origin(env) } -> std::same_as<Transformd>;
+};
 
 export struct EnvSelection {
 	EnvId env_id;
