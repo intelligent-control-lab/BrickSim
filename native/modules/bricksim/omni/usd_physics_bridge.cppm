@@ -3,6 +3,7 @@ export module bricksim.omni.usd_physics_bridge;
 import std;
 import bricksim.core.parts;
 import bricksim.core.topology;
+import bricksim.core.connection_edit_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.core.connections;
 import bricksim.physx.shape_mapping;
@@ -154,7 +155,7 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 	    PhysicsGraph *physics_graph, UsdGraph *usd_graph,
 	    omni::physx::IPhysx *omni_px, bool sync_conns_to_usd = true,
 	    bool sync_conns_to_physics = true, bool warn_divergence = true,
-	    AlignPolicy align_policy = AlignPolicy::MoveHoleCC)
+	    AlignPolicy align_policy = AlignPolicy::MoveHoleComponent)
 	    : hooks_{this}, physics_graph_{physics_graph}, usd_graph_{usd_graph},
 	      omni_px_{omni_px}, sync_conns_to_usd_{sync_conns_to_usd},
 	      sync_conns_to_physics_{sync_conns_to_physics},

@@ -5,6 +5,7 @@ import bricksim.core.units;
 import bricksim.core.topology;
 import bricksim.core.connections;
 import bricksim.core.connection_bundles;
+import bricksim.core.connection_edit_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
@@ -1136,7 +1137,7 @@ static void test_connect_cross_env_returns_nullopt_without_pose_changes() {
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
 	auto connPath_opt =
-	    g.connect(stud_if, hole_if, cs, AlignPolicy::MoveHoleCC);
+	    g.connect(stud_if, hole_if, cs, AlignPolicy::MoveHoleComponent);
 	assert(!connPath_opt.has_value());
 
 	std::optional<Transformd> poseA_after = g.part_pose_relative_to_env(*pidA);
@@ -1159,7 +1160,7 @@ static void test_connect_cross_env_returns_nullopt_without_pose_changes() {
 	assert(connection_prim_count == 0);
 }
 
-// connect() with AlignPolicy::MoveHoleCC should:
+// connect() with AlignPolicy::MoveHoleComponent should:
 // - keep the stud's connected component pose fixed (when it already has
 //   an env-local pose),
 // - move the hole's connected component so that the gain-graph relative
@@ -1207,7 +1208,7 @@ static void test_connect_align_move_hole_component() {
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
 	auto connPath_opt =
-	    g.connect(stud_if, hole_if, cs, AlignPolicy::MoveHoleCC);
+	    g.connect(stud_if, hole_if, cs, AlignPolicy::MoveHoleComponent);
 	assert(connPath_opt.has_value());
 
 	// After connect, A's env pose must be unchanged.
@@ -1247,7 +1248,7 @@ static void test_connect_align_move_hole_component() {
 	assert(almost_equal(as<pxr::GfVec3d>(t_read), as<pxr::GfVec3d>(t_graph)));
 }
 
-// connect() with AlignPolicy::MoveStudCC should:
+// connect() with AlignPolicy::MoveStudComponent should:
 // - keep the hole's connected component pose fixed (when it already has
 //   an env-local pose),
 // - move the stud's connected component so that the gain-graph relative
@@ -1294,7 +1295,7 @@ static void test_connect_align_move_stud_component() {
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
 	auto connPath_opt =
-	    g.connect(stud_if, hole_if, cs, AlignPolicy::MoveStudCC);
+	    g.connect(stud_if, hole_if, cs, AlignPolicy::MoveStudComponent);
 	assert(connPath_opt.has_value());
 
 	std::optional<Transformd> poseA_after_opt =

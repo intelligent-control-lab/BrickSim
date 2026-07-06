@@ -1,6 +1,7 @@
 import std;
 import bricksim.core.topology;
 import bricksim.core.connection_bundles;
+import bricksim.core.connection_edit_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
@@ -100,6 +101,14 @@ static_assert(MutableTopologyViewCapability<TopologyView<G>>);
 static_assert(!MutableTopologyViewCapability<TopologyView<const G>>);
 static_assert(MutableTopologyViewCapability<const TopologyView<G>>);
 static_assert(!MutableTopologyViewCapability<const TopologyView<const G>>);
+static_assert(ConnectCapability<TopologyView<G>>);
+static_assert(DisconnectCapability<TopologyView<G>>);
+static_assert(ConnectCapability<const TopologyView<G>>);
+static_assert(DisconnectCapability<const TopologyView<G>>);
+static_assert(!ConnectCapability<TopologyView<const G>>);
+static_assert(!DisconnectCapability<TopologyView<const G>>);
+static_assert(!ConnectCapability<const TopologyView<const G>>);
+static_assert(!DisconnectCapability<const TopologyView<const G>>);
 static_assert(TopologySelectionFor<AllSelection, TopologyView<G>>);
 static_assert(
     TopologySelectionFor<ComponentSelection<PartId>, TopologyView<G>>);
@@ -757,6 +766,36 @@ static void test_topology_selection_entries() {
 	assert(isolated_conn_entries == 0);
 }
 
+static void test_topology_view_connection_edit_capabilities() {
+	G g;
+	build_three_parts(g);
+	TopologyView view(g);
+
+	ConnectionSegment cs{};
+	auto connected = view.connect(IR(0, 10), IR(1, 21), cs, AlignPolicy::None);
+	assert(connected);
+	assert(view.is_connected(PartId{0}, PartId{1}));
+	assert(g.connection_segments().size() == 1);
+
+	auto duplicate =
+	    view.connect(IR(0, 10), IR(1, 21), cs, AlignPolicy::MoveHoleComponent);
+	assert_connect_error(duplicate, ConnectError::AlreadyConnected);
+
+	assert(view.disconnect(*connected));
+	assert(!view.is_connected(PartId{0}, PartId{1}));
+	assert(g.connection_segments().size() == 0);
+	assert(!view.disconnect(*connected));
+
+	auto reconnected =
+	    view.connect(IR(0, 10), IR(1, 21), cs, AlignPolicy::MoveStudComponent);
+	assert(reconnected);
+	assert(view.is_connected(PartId{0}, PartId{1}));
+
+	const TopologyView const_view(g);
+	assert(const_view.disconnect(*reconnected));
+	assert(!view.is_connected(PartId{0}, PartId{1}));
+}
+
 // components(): empty graph and graph with isolated parts
 static void test_components_empty_and_singletons() {
 	{
@@ -1135,6 +1174,7 @@ int main() {
 	test_topology_adaptor_generators_survive_temporaries();
 	test_topology_selection_generators_survive_temporaries();
 	test_topology_selection_entries();
+	test_topology_view_connection_edit_capabilities();
 	test_components_empty_and_singletons();
 	test_components_with_connections();
 	test_components_after_removals();

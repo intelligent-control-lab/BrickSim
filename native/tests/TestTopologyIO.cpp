@@ -4,6 +4,7 @@ import bricksim.core.brick_part;
 import bricksim.core.units;
 import bricksim.core.topology;
 import bricksim.core.connections;
+import bricksim.core.connection_edit_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;

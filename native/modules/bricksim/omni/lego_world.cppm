@@ -1,6 +1,7 @@
 export module bricksim.omni.lego_world;
 
 import std;
+import bricksim.core.connection_edit_capabilities;
 import bricksim.physx.assembly;
 import bricksim.physx.breakage;
 import bricksim.usd.usd_graph;
@@ -16,7 +17,7 @@ export struct LegoConfig {
 	bool sync_conns_to_usd{true};
 	bool sync_conns_to_physics{true};
 	bool warn_divergence{false};
-	AlignPolicy align_policy{AlignPolicy::MoveHoleCC};
+	AlignPolicy align_policy{AlignPolicy::MoveHoleComponent};
 	AssemblyThresholds assembly_thresholds{};
 	BreakageThresholds breakage_thresholds{
 	    .Enabled = false, // disable now because it's still experimental

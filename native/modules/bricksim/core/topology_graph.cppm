@@ -5,6 +5,7 @@ import bricksim.core.parts;
 import bricksim.core.connections;
 import bricksim.core.topology;
 import bricksim.core.connection_bundles;
+import bricksim.core.connection_edit_capabilities;
 import bricksim.core.topology_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.utils.type_list;
@@ -483,7 +484,7 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		                           std::make_index_sequence<sizeof...(CSEKs)>>(
 		                           std::forward<Args>(args)...)),
 		        std::move(csw))) {
-			return std::unexpected{ConnectError::KeyCollision};
+			return std::unexpected{ConnectError::Unspecified};
 		}
 		next_conn_seg_id_++;
 
@@ -728,6 +729,22 @@ class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
 	    requires(std::is_const_v<SourceGraph>)
 	{
 		return g_->connection_bundle_at(key);
+	}
+
+	std::expected<ConnSegId, ConnectError>
+	connect(const InterfaceRef &stud_if, const InterfaceRef &hole_if,
+	        const ConnectionSegment &conn_seg, AlignPolicy) const
+	    requires(
+	        !std::is_const_v<SourceGraph> && ConnSegExtraKeys::size == 0 &&
+	        std::constructible_from<WrappedConnSeg, const ConnectionSegment &>)
+	{
+		return g_->connect(stud_if, hole_if, conn_seg);
+	}
+
+	bool disconnect(ConnSegId csid) const
+	    requires(!std::is_const_v<SourceGraph>)
+	{
+		return g_->disconnect(csid).has_value();
 	}
 
   private:

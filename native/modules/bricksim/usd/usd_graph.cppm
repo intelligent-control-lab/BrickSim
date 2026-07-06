@@ -4,6 +4,7 @@ import std;
 import bricksim.core.parts;
 import bricksim.core.topology;
 import bricksim.core.connection_bundles;
+import bricksim.core.connection_edit_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
@@ -24,12 +25,6 @@ import bricksim.utils.logging;
 import bricksim.vendor;
 
 namespace bricksim {
-
-export enum class AlignPolicy {
-	None,       // just connect, no pose changes
-	MoveStudCC, // move stud's component to match hole
-	MoveHoleCC, // move hole's component to match stud
-};
 
 export template <PartLike P> struct UsdPartWrapper : SimplePartWrapper<P> {
 	template <class... Args>
@@ -324,7 +319,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 	std::optional<std::tuple<ConnSegId, pxr::SdfPath>>
 	connect(const InterfaceRef &stud_if, const InterfaceRef &hole_if,
 	        ConnectionSegment conn_seg,
-	        AlignPolicy align_policy = AlignPolicy::MoveHoleCC) {
+	        AlignPolicy align_policy = AlignPolicy::MoveHoleComponent) {
 		auto [stud_pid, stud_ifid] = stud_if;
 		auto [hole_pid, hole_ifid] = hole_if;
 		const pxr::SdfPath *stud_path_ptr =
@@ -363,7 +358,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 			Transformd T_stud_hole =
 			    conn_seg.compute_transform(*stud_spec, *hole_spec);
 
-			if (align_policy == AlignPolicy::MoveStudCC) {
+			if (align_policy == AlignPolicy::MoveStudComponent) {
 				auto T_env_hole = part_pose_relative_to_env(hole_pid);
 				if (!T_env_hole) {
 					log_warn(
@@ -375,7 +370,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 				auto T_env_stud = (*T_env_hole) * inverse(T_stud_hole);
 				set_component_transform(stud_pid, T_env_stud);
 
-			} else if (align_policy == AlignPolicy::MoveHoleCC) {
+			} else if (align_policy == AlignPolicy::MoveHoleComponent) {
 				auto T_env_stud = part_pose_relative_to_env(stud_pid);
 				if (!T_env_stud) {
 					log_warn(
