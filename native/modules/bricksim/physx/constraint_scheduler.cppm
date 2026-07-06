@@ -2,48 +2,29 @@ export module bricksim.physx.constraint_scheduler;
 
 import std;
 import bricksim.core.topology;
+import bricksim.core.topology_capabilities;
 import bricksim.utils.transforms;
 import bricksim.utils.unordered_pair;
+import bricksim.utils.concepts;
 
 namespace bricksim {
 
-export template <class Create, class V, class Handle, class Transform>
-concept EdgeCreateWithTransformFn =
-    requires(Create c, const V &a, const V &b, const Transform &T_a_b) {
-	    { c(a, b, T_a_b) } -> std::same_as<Handle>;
-    };
+export using ConstraintEdgeKey = UnorderedPair<PartId>;
 
-export template <class Destroy, class Handle>
-concept EdgeDestroyFn = requires(Destroy d, Handle &&h) {
-	{ d(h) } -> std::same_as<void>;
-};
-
-export template <class Strategy, class Graph>
-concept ConstraintSchedulingStrategy =
-    requires(Strategy s, const typename Graph::ComponentView cc) {
-	    {
-		    s.compute(cc)
-	    } -> std::same_as<std::generator<UnorderedPair<PartId>>>;
-    };
-
-export template <class Graph, class Strategy, class Handle, class CreateEdge,
-                 class DestroyEdge>
-    requires ConstraintSchedulingStrategy<Strategy, Graph> &&
-             EdgeCreateWithTransformFn<CreateEdge, PartId, Handle,
-                                       Transformd> &&
-             EdgeDestroyFn<DestroyEdge, Handle>
+export template <class Handle, class CreateEdge, class DestroyEdge>
+    requires requires(CreateEdge create_edge, DestroyEdge destroy_edge,
+                      const PartId &a, const PartId &b, const Transformd &T_a_b,
+                      Handle &&handle) {
+	    { create_edge(a, b, T_a_b) } -> std::same_as<Handle>;
+	    { destroy_edge(std::move(handle)) } -> std::same_as<void>;
+    }
 class ConstraintScheduler {
   public:
-	using EdgeKey = UnorderedPair<PartId>;
-
-	ConstraintScheduler(const Graph *graph, Strategy strategy,
-	                    CreateEdge create_edge, DestroyEdge destroy_edge)
-	    : graph_(graph), strategy_(std::move(strategy)),
-	      create_(std::move(create_edge)), destroy_(std::move(destroy_edge)) {}
+	ConstraintScheduler(CreateEdge create_edge, DestroyEdge destroy_edge)
+	    : create_(std::move(create_edge)), destroy_(std::move(destroy_edge)) {}
 
 	~ConstraintScheduler() {
 		clear();
-		graph_ = nullptr;
 	}
 
 	ConstraintScheduler(const ConstraintScheduler &) = delete;
@@ -71,7 +52,7 @@ class ConstraintScheduler {
 			auto &[_, adj] = *it_adj;
 			// Destroy all connected edges
 			for (PartId neighbor_id : adj) {
-				EdgeKey ek{id, neighbor_id};
+				ConstraintEdgeKey ek{id, neighbor_id};
 				// Can't call remove_constraint_edge_ here because it would
 				// try to erase adj and skeleton_adj_ while we are iterating
 				// over it
@@ -113,11 +94,17 @@ class ConstraintScheduler {
 		dirty_vertices_.insert(b);
 	}
 
-	void commit() {
-		for (auto cc : consume_dirty_ccs_()) {
+	template <TopologyViewCapability View, class Strategy>
+	    requires requires(
+	        const Strategy &strategy,
+	        const typename std::remove_cvref_t<View>::ComponentView &cc) {
+		    { strategy(cc) } -> range_of<ConstraintEdgeKey>;
+	    }
+	void commit(const View &view, const Strategy &strategy) {
+		for (auto cc : consume_dirty_ccs_(view)) {
 			// 1. Collect all existing constraint edges, and transforms
 			std::unordered_map<PartId, Transformd> transforms;
-			std::unordered_set<EdgeKey> existing_edges;
+			std::unordered_set<ConstraintEdgeKey> existing_edges;
 			for (auto [u, T_root_u] : cc.topology_transforms()) {
 				transforms.emplace(u, T_root_u);
 				auto it_adj = skeleton_adj_.find(u);
@@ -131,7 +118,7 @@ class ConstraintScheduler {
 				}
 			}
 			// 2. Compute desired constraint edges
-			for (EdgeKey desired_ek : strategy_.compute(cc)) {
+			for (ConstraintEdgeKey desired_ek : strategy(cc)) {
 				const auto &[a, b] = desired_ek;
 				const Transformd &T_root_a = transforms.at(a);
 				const Transformd &T_root_b = transforms.at(b);
@@ -151,27 +138,28 @@ class ConstraintScheduler {
 				}
 			}
 			// 3. Remove obsolete constraint edges
-			for (const EdgeKey &obsolete_ek : existing_edges) {
+			for (const ConstraintEdgeKey &obsolete_ek : existing_edges) {
 				remove_constraint_edge_(obsolete_ek);
 			}
 		}
 	}
 
-	const std::unordered_map<EdgeKey, std::tuple<Handle, Transformd>> &
+	const std::unordered_map<ConstraintEdgeKey,
+	                         std::tuple<Handle, Transformd>> &
 	constraints() const {
 		return handles_;
 	}
 
   private:
-	const Graph *graph_;
-	Strategy strategy_;
 	CreateEdge create_;
 	DestroyEdge destroy_;
-	std::unordered_map<EdgeKey, std::tuple<Handle, Transformd>> handles_;
+	std::unordered_map<ConstraintEdgeKey, std::tuple<Handle, Transformd>>
+	    handles_;
 	std::unordered_map<PartId, std::unordered_set<PartId>> skeleton_adj_;
 	std::unordered_set<PartId> dirty_vertices_;
 
-	void add_constraint_edge_(const EdgeKey &ek, const Transformd &T) {
+	void add_constraint_edge_(const ConstraintEdgeKey &ek,
+	                          const Transformd &T) {
 		const auto &[a, b] = ek;
 		handles_.emplace(ek, std::make_tuple(create_(a, b, T), T));
 
@@ -184,7 +172,7 @@ class ConstraintScheduler {
 		adj_b.insert(a);
 	}
 
-	void remove_constraint_edge_(const EdgeKey &ek) {
+	void remove_constraint_edge_(const ConstraintEdgeKey &ek) {
 		const auto &[a, b] = ek;
 
 		auto it_a = skeleton_adj_.find(a);
@@ -214,8 +202,10 @@ class ConstraintScheduler {
 		}
 	}
 
-	std::generator<typename Graph::ComponentView> consume_dirty_ccs_() {
-		if (graph_ == nullptr || dirty_vertices_.empty()) {
+	template <TopologyViewCapability View>
+	std::generator<typename View::ComponentView>
+	consume_dirty_ccs_(const View &view) {
+		if (dirty_vertices_.empty()) {
 			co_return;
 		}
 		std::unordered_set<PartId> remaining_vertices;
@@ -223,49 +213,46 @@ class ConstraintScheduler {
 		while (!remaining_vertices.empty()) {
 			PartId seed = *remaining_vertices.begin();
 			remaining_vertices.erase(seed);
-			if (!graph_->parts().contains(seed)) {
+			if (!view.parts().contains(seed)) {
 				continue;
 			}
-			auto cc_view = graph_->component_view(seed);
+			auto cc_view = view.component_view(seed);
 			for (PartId pid : cc_view.vertices()) {
 				remaining_vertices.erase(pid);
 			}
-			co_yield {cc_view};
+			co_yield cc_view;
 		}
 	}
 };
 
-export template <class Graph> struct TreeOnlySchedulingPolicy {
-	using ComponentView = typename Graph::ComponentView;
-	using EdgeKey = UnorderedPair<PartId>;
-	std::generator<EdgeKey> compute(const ComponentView &cc) const {
+export struct TreeOnlySchedulingPolicy {
+	auto operator()(const auto &cc) const {
 		// Use only tree edges from the underlying DynamicGraph.
-		for (auto [u, v] : cc.edges(/*tree_only=*/true)) {
-			co_yield {u, v};
-		}
+		return std::ranges::transform_view{cc.tree_edges(),
+		                                   [](std::pair<PartId, PartId> edge) {
+			                                   auto [u, v] = edge;
+			                                   return ConstraintEdgeKey{u, v};
+		                                   }};
 	}
 };
 
-export template <class Graph> struct FullGraphSchedulingPolicy {
-	using ComponentView = typename Graph::ComponentView;
-	using EdgeKey = UnorderedPair<PartId>;
-	std::generator<EdgeKey> compute(const ComponentView &cc) const {
+export struct FullGraphSchedulingPolicy {
+	auto operator()(const auto &cc) const {
 		// All LEGO edges in this CC.
-		for (auto [u, v] : cc.edges(/*tree_only=*/false)) {
-			co_yield {u, v};
-		}
+		return std::ranges::transform_view{cc.edges(),
+		                                   [](std::pair<PartId, PartId> edge) {
+			                                   auto [u, v] = edge;
+			                                   return ConstraintEdgeKey{u, v};
+		                                   }};
 	}
 };
 
-export template <class Graph> struct ExponentialSkipSchedulingPolicy {
-	using ComponentView = typename Graph::ComponentView;
-	using EdgeKey = UnorderedPair<PartId>;
-
+export struct ExponentialSkipSchedulingPolicy {
 	const std::size_t k;
 
 	ExponentialSkipSchedulingPolicy(std::size_t k_ = 8) : k(k_) {}
 
-	std::generator<EdgeKey> compute(const ComponentView &cc) const {
+	std::generator<ConstraintEdgeKey> operator()(const auto &cc) const {
 		// Add edges at distance 1, 2, 4, ..., 2^k
 		std::vector<PartId> part_ids;
 		for (PartId pid : cc.vertices()) {
@@ -286,26 +273,22 @@ export template <class Graph> struct ExponentialSkipSchedulingPolicy {
 	}
 };
 
-export template <class Graph, template <class> class StrategyA,
-                 template <class> class StrategyB>
+export template <class StrategyA, class StrategyB>
 struct CombinedSchedulingPolicy {
-	using ComponentView = typename Graph::ComponentView;
-	using EdgeKey = UnorderedPair<PartId>;
-
-	CombinedSchedulingPolicy(StrategyA<Graph> strategy_a = {},
-	                         StrategyB<Graph> strategy_b = {})
+	CombinedSchedulingPolicy(StrategyA strategy_a = {},
+	                         StrategyB strategy_b = {})
 	    : strategy_a_(std::move(strategy_a)),
 	      strategy_b_(std::move(strategy_b)) {}
 
-	std::generator<EdgeKey> compute(const ComponentView &cc) const {
-		std::unordered_set<EdgeKey> yielded_edges;
+	std::generator<ConstraintEdgeKey> operator()(const auto &cc) const {
+		std::unordered_set<ConstraintEdgeKey> yielded_edges;
 		// First yield all edges from strategy A
-		for (auto ek : strategy_a_.compute(cc)) {
+		for (auto ek : strategy_a_(cc)) {
 			yielded_edges.insert(ek);
 			co_yield ek;
 		}
 		// Then yield edges from strategy B that haven't been yielded yet
-		for (auto ek : strategy_b_.compute(cc)) {
+		for (auto ek : strategy_b_(cc)) {
 			if (yielded_edges.find(ek) == yielded_edges.end()) {
 				yielded_edges.insert(ek);
 				co_yield ek;
@@ -314,14 +297,11 @@ struct CombinedSchedulingPolicy {
 	}
 
   private:
-	StrategyA<Graph> strategy_a_;
-	StrategyB<Graph> strategy_b_;
+	StrategyA strategy_a_;
+	StrategyB strategy_b_;
 };
 
-export template <class Graph> struct RandomRegularGraphSchedulingPolicy {
-	using ComponentView = typename Graph::ComponentView;
-	using EdgeKey = UnorderedPair<PartId>;
-
+export struct RandomRegularGraphSchedulingPolicy {
 	const std::size_t degree; // target degree per vertex (even, recommended)
 	const std::uint64_t seed; // deterministic seed per-policy
 
@@ -329,7 +309,7 @@ export template <class Graph> struct RandomRegularGraphSchedulingPolicy {
 	    std::size_t degree_ = 4, std::uint64_t seed_ = 0x9e3779b97f4a7c15ull)
 	    : degree(degree_), seed(seed_) {}
 
-	std::generator<EdgeKey> compute(const ComponentView &cc) const {
+	std::generator<ConstraintEdgeKey> operator()(const auto &cc) const {
 		// Collect and sort vertex ids to get a stable index ordering [0..n-1].
 		std::vector<PartId> verts;
 		verts.reserve(cc.size());
@@ -419,7 +399,7 @@ export template <class Graph> struct RandomRegularGraphSchedulingPolicy {
 					continue; // ensure one direction
 				}
 				PartId b = verts[j];
-				co_yield EdgeKey{a, b};
+				co_yield ConstraintEdgeKey{a, b};
 			}
 		}
 	}

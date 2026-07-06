@@ -1,6 +1,7 @@
 export module bricksim.core.component_index;
 
 import std;
+import bricksim.core.topology_capabilities;
 import bricksim.core.topology;
 import bricksim.utils.type_list;
 import bricksim.utils.multi_key_map;
@@ -9,18 +10,19 @@ namespace bricksim {
 
 export using ComponentId = std::uint64_t;
 
-export template <class G, class PKs, class Data = void> class ComponentIndex;
+export template <class PKs, class Data = void> class ComponentIndex;
 
-export template <class G, class... PKs, class Data>
-class ComponentIndex<G, type_list<PKs...>, Data> {
+export template <class... PKs, class Data>
+class ComponentIndex<type_list<PKs...>, Data> {
 	static_assert(in_pack<PartId, PKs...>,
 	              "ComponentIndex: PartId must be one of the key types");
-	static_assert((G::PartKeys::template contains<PKs> && ...),
-	              "ComponentIndex: All PKs must be part keys of G");
+
+	template <class V>
+	static constexpr bool ViewContainsPartKeys =
+	    (std::remove_cvref_t<V>::PartKeys::template contains<PKs> && ...);
 
   public:
 	static constexpr bool HasData = !std::is_void_v<Data>;
-	using TopologyGraph = G;
 	using PartKeys = type_list<PKs...>;
 	using IdMapping = MultiKeyMap<PartKeys, ComponentId>;
 	using SizeMapping = std::unordered_map<ComponentId, std::size_t>;
@@ -28,7 +30,7 @@ class ComponentIndex<G, type_list<PKs...>, Data> {
 	    std::conditional_t<HasData, std::unordered_map<ComponentId, Data>,
 	                       std::monostate>;
 
-	explicit ComponentIndex(const TopologyGraph &g) : g_{g} {}
+	ComponentIndex() = default;
 
 	void mark_dirty_topological(PartId pid) {
 		dirty_topological_.insert(pid);
@@ -57,22 +59,23 @@ class ComponentIndex<G, type_list<PKs...>, Data> {
 		dirty_topological_.erase(pid);
 	}
 
-	void commit(std::invocable<ComponentId, PartId> auto &&data_creator,
+	void commit(const TopologyViewCapability auto &view,
+	            std::invocable<ComponentId, PartId> auto &&data_creator,
 	            std::invocable<ComponentId, Data &> auto &&data_updater)
-	    requires(HasData)
+	    requires(HasData && ViewContainsPartKeys<decltype(view)>)
 	{
 		commit_removed_();
 		commit_topologically_changed_(
-		    std::forward<decltype(data_creator)>(data_creator));
+		    view, std::forward<decltype(data_creator)>(data_creator));
 		commit_data_changed_(
 		    std::forward<decltype(data_updater)>(data_updater));
 	}
 
-	void commit()
-	    requires(!HasData)
+	void commit(const TopologyViewCapability auto &view)
+	    requires(!HasData && ViewContainsPartKeys<decltype(view)>)
 	{
 		commit_removed_();
-		commit_topologically_changed_([](ComponentId, PartId) {});
+		commit_topologically_changed_(view, [](ComponentId, PartId) {});
 	}
 
 	const IdMapping &ids() const {
@@ -100,7 +103,6 @@ class ComponentIndex<G, type_list<PKs...>, Data> {
 	    std::conditional_t<HasData, std::unordered_set<ComponentId>,
 	                       std::monostate>;
 
-	const TopologyGraph &g_;
 	IdMapping ids_;
 	SizeMapping cc_sizes_;
 	ComponentId next_component_id_ = 1;
@@ -137,13 +139,16 @@ class ComponentIndex<G, type_list<PKs...>, Data> {
 		removed_.clear();
 	}
 
-	void commit_topologically_changed_(auto &&data_creator) {
+	void commit_topologically_changed_(const TopologyViewCapability auto &view,
+	                                   auto &&data_creator)
+	    requires(ViewContainsPartKeys<decltype(view)>)
+	{
 		// Recompute component ids for new / modified vertices
 		auto &q = dirty_topological_; // alias
 		while (!q.empty()) {
 			PartId u = *q.begin();
 			q.erase(u);
-			if (!g_.parts().contains(u)) {
+			if (!view.parts().contains(u)) {
 				throw std::runtime_error(
 				    std::format("Part id {} not found when recomputing CC", u));
 			}
@@ -151,7 +156,7 @@ class ComponentIndex<G, type_list<PKs...>, Data> {
 			ComponentId new_id = next_component_id_++;
 			cc_sizes_.emplace(new_id, 0);
 			std::size_t &new_size = cc_sizes_.at(new_id);
-			for (PartId v : g_.component_view(u).vertices()) {
+			for (PartId v : view.component_view(u).vertices()) {
 				q.erase(v);
 				if (v < representative) {
 					representative = v;
@@ -165,7 +170,7 @@ class ComponentIndex<G, type_list<PKs...>, Data> {
 					*mapping_v = new_id;
 				} else {
 					// Insert new
-					auto entry_v = g_.part_entry_at(v);
+					auto entry_v = view.part_entry_at(v);
 					bool inserted =
 					    ids_.emplace(entry_v.template key<PKs>()..., new_id);
 					if (!inserted) {

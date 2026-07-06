@@ -6,6 +6,7 @@ import bricksim.core.topology;
 import bricksim.core.connection_bundles;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
+import bricksim.core.topology_capabilities;
 import bricksim.core.connections;
 import bricksim.usd.allocator;
 import bricksim.usd.author;
@@ -348,10 +349,11 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		}
 
 		pxr::SdfChangeBlock _changes;
-		bool connected_before = topology_.is_connected(stud_pid, hole_pid);
+		auto topology_view = TopologyView{topology_};
+		bool connected_before = topology_view.is_connected(stud_pid, hole_pid);
 		if (!connected_before && align_policy != AlignPolicy::None) {
-			auto stud_spec = topology_.find_interface_spec(stud_if);
-			auto hole_spec = topology_.find_interface_spec(hole_if);
+			auto stud_spec = topology_view.find_interface_spec(stud_if);
+			auto hole_spec = topology_view.find_interface_spec(hole_if);
 			if (!stud_spec || !hole_spec) {
 				log_warn("UsdLegoGraph: failed to get interface specs when "
 				         "connecting stud {} to hole {}",
@@ -568,8 +570,9 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 
 		std::size_t updated_count = 0;
 		pxr::SdfChangeBlock _changes;
+		auto topology_view = TopologyView{topology_};
 		for (auto [v_path, T_u0_v] :
-		     topology_.component_view(u0)
+		     topology_view.component_view(u0)
 		         .template topology_transforms<pxr::SdfPath>()) {
 			// For each part v in the connected component, we have:
 			//   T_u0    : {}^{env}T_{u0} (env <- u0), in meters

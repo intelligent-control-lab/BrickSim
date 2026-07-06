@@ -6,6 +6,7 @@ import bricksim.core.topology;
 import bricksim.core.connections;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
+import bricksim.core.topology_capabilities;
 import bricksim.io.topology;
 import bricksim.usd.usd_graph;
 import bricksim.usd.author;
@@ -536,7 +537,8 @@ static void test_structure_transforms_multiple_components_with_pose_hints() {
 	Transformd I = SE3d{}.identity();
 	assert(SE3d{}.almost_equal(got.at(pid10), I));
 
-	auto T_10_11_opt = g.lookup_topology_transform(pid10, pid11);
+	auto topology_view = TopologyView{g};
+	auto T_10_11_opt = topology_view.lookup_topology_transform(pid10, pid11);
 	assert(T_10_11_opt.has_value());
 	assert(SE3d{}.almost_equal(got.at(pid11), *T_10_11_opt));
 
@@ -548,7 +550,7 @@ static void test_structure_transforms_multiple_components_with_pose_hints() {
 	Transformd T_10_20_expected = T_root_ref * T_ref_20;
 	assert(SE3d{}.almost_equal(got.at(pid20), T_10_20_expected));
 
-	auto T_20_21_opt = g.lookup_topology_transform(pid20, pid21);
+	auto T_20_21_opt = topology_view.lookup_topology_transform(pid20, pid21);
 	assert(T_20_21_opt.has_value());
 	Transformd T_10_21_expected = T_10_20_expected * (*T_20_21_opt);
 	assert(SE3d{}.almost_equal(got.at(pid21), T_10_21_expected));

@@ -5,19 +5,16 @@ import bricksim.core.parts;
 import bricksim.core.connections;
 import bricksim.core.topology;
 import bricksim.core.connection_bundles;
+import bricksim.core.topology_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.utils.type_list;
 import bricksim.utils.poly_store;
 import bricksim.utils.multi_key_map;
 import bricksim.utils.dynamic_graph;
-import bricksim.utils.typed_id;
 import bricksim.utils.transforms;
 import bricksim.utils.memory;
 
 namespace bricksim {
-
-// For indexing vertices in the dynamic graph
-export using DgVertexId = TypedId<struct DgVertexTag, std::uint32_t>;
 
 export struct NoHooks {};
 
@@ -30,17 +27,18 @@ export template <
     class ConnSegExtraKeysHash = type_list<>,
     class ConnSegExtraKeysEq = type_list<>,
     class ConnBundleWrapper = SimpleWrapper<ConnectionBundle>,
-    class Hooks = NoHooks, class DynamicGraph = HolmDeLichtenbergThorup>
+    class Hooks = NoHooks, class DynamicGraphType = HolmDeLichtenbergThorup>
 class LegoGraph;
 
 export template <class... Ps, template <class> class PartWrapper, class... PEKs,
                  class... PEKHs, class... PEKEqs, class ConnSegWrapper,
                  class... CSEKs, class... CSEKHs, class... CSEKEqs,
-                 class ConnBundleWrapper, class Hooks, class DynamicGraph>
+                 class ConnBundleWrapper, class Hooks, class DynamicGraphType>
 class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
                 type_list<PEKHs...>, type_list<PEKEqs...>, ConnSegWrapper,
                 type_list<CSEKs...>, type_list<CSEKHs...>,
-                type_list<CSEKEqs...>, ConnBundleWrapper, Hooks, DynamicGraph> {
+                type_list<CSEKEqs...>, ConnBundleWrapper, Hooks,
+                DynamicGraphType> {
 	static_assert((PartLike<Ps> && ...),
 	              "LegoGraph: all Ps... must satisfy PartLike concept");
 	static_assert(unique_types<Ps...>,
@@ -54,17 +52,15 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 	              "LegoGraph: ConnSegWrapper must satisfy "
 	              "ConnSegWrapperLike concept");
 	static_assert(
-	    DynamicGraphLike<DynamicGraph>,
-	    "LegoGraph: DynamicGraph must satisfy DynamicGraphLike concept");
+	    DynamicGraphLike<DynamicGraphType>,
+	    "LegoGraph: DynamicGraphType must satisfy DynamicGraphLike concept");
 	static_assert(std::is_class_v<Hooks>,
 	              "LegoGraph: Hooks must be a class type");
 
   public:
-	using Self = LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
-	                       type_list<PEKHs...>, type_list<PEKEqs...>,
-	                       ConnSegWrapper, type_list<CSEKs...>,
-	                       type_list<CSEKHs...>, type_list<CSEKEqs...>,
-	                       ConnBundleWrapper, Hooks, DynamicGraph>;
+	static constexpr bool IsLegoGraph = true;
+
+	using DynamicGraph = DynamicGraphType;
 	using PartTypeList = PartList<Ps...>;
 	using WrappedPartList = type_list<PartWrapper<Ps>...>;
 	using PartExtraKeys = type_list<PEKs...>;
@@ -197,153 +193,6 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 	    };
 
   public:
-	class ComponentView {
-	  public:
-		template <class Id = PartId>
-		[[nodiscard]] Id root() const
-		    requires(PartKeys::template contains<Id>)
-		{
-			if constexpr (std::same_as<Id, PartId>) {
-				return root_;
-			} else {
-				return g_->parts_.template key_of<Id>(root_);
-			}
-		}
-
-		[[nodiscard]] std::size_t size() const {
-			DgVertexId dgid = g_->parts_.template key_of<DgVertexId>(root_);
-			return g_->dynamic_graph_.component_view(dgid.value()).size();
-		}
-
-		// Yields part keys in the component
-		template <class Id = PartId>
-		std::generator<Id> vertices() const
-		    requires(PartKeys::template contains<Id>)
-		{
-			DgVertexId root_dgid =
-			    g_->parts_.template key_of<DgVertexId>(root_);
-
-			for (vertex_id vid :
-			     g_->dynamic_graph_.component_view(root_dgid.value())
-			         .vertices()) {
-				co_yield g_->parts_.template key_of<Id>(DgVertexId{vid});
-			}
-		}
-
-		std::generator<PartConstEntry> parts() const {
-			DgVertexId root_dgid =
-			    g_->parts_.template key_of<DgVertexId>(root_);
-
-			for (vertex_id vid :
-			     g_->dynamic_graph_.component_view(root_dgid.value())
-			         .vertices()) {
-				co_yield g_->part_entry_at(DgVertexId{vid});
-			}
-		}
-
-		// Yields pairs of part keys representing edges in the component
-		// Optional boolean: tree_only (default false returns all edges, true returns spanning forest)
-		template <class Id = PartId>
-		std::generator<std::pair<Id, Id>> edges(bool tree_only = false) const
-		    requires(PartKeys::template contains<Id>)
-		{
-			DgVertexId root_dgid =
-			    g_->parts_.template key_of<DgVertexId>(root_);
-
-			auto view = g_->dynamic_graph_.component_view(root_dgid.value());
-
-			// Select generator based on flag
-			auto edge_gen = tree_only ? view.tree_edges() : view.edges();
-
-			for (auto [u_vid, v_vid] : edge_gen) {
-				co_yield {
-				    g_->parts_.template key_of<Id>(DgVertexId{u_vid}),
-				    g_->parts_.template key_of<Id>(DgVertexId{v_vid}),
-				};
-			}
-		}
-
-		// Calculates topology-induced transforms by traversing the HLT spanning tree.
-		// Complexity: O(N) where N is component size. No cycle checks needed.
-		template <class Id = PartId>
-		aligned_generator<std::pair<Id, Transformd>> topology_transforms() const
-		    requires(PartKeys::template contains<Id>)
-		{
-			DgVertexId root_dgid =
-			    g_->parts_.template key_of<DgVertexId>(root_);
-
-			// 1. Yield Identity for root
-			Transformd identity = SE3d{}.identity();
-			if constexpr (std::same_as<Id, PartId>) {
-				co_yield {root_, identity};
-			} else {
-				co_yield {g_->parts_.template key_of<Id>(root_), identity};
-			}
-
-			// 2. Cache for calculated transforms relative to root
-			std::unordered_map<PartId, Transformd> cache;
-			cache.reserve(size()); // Hint size
-			cache.emplace(root_, identity);
-
-			// 3. Traverse the Spanning Tree (F0) from DynamicGraph
-			//    tree_edges() is guaranteed to yield edges {parent, child} in a BFS/traversal order
-			//    stemming from the view's root.
-			auto view = g_->dynamic_graph_.component_view(root_dgid.value());
-
-			for (auto [parent_vid, child_vid] : view.tree_edges()) {
-				PartId parent_id =
-				    g_->parts_.template key_of<PartId>(DgVertexId{parent_vid});
-				PartId child_id =
-				    g_->parts_.template key_of<PartId>(DgVertexId{child_vid});
-
-				const Transformd &T_root_parent = cache.at(parent_id);
-
-				// Retrieve connection transform T_parent_child
-				const auto &cbw =
-				    g_->connection_bundle_at({parent_id, child_id});
-				const ConnectionBundle &bundle = cbw.wrapped();
-				const Transformd &T_parent_child =
-				    (parent_id < child_id) ? bundle.T_a_b : bundle.T_b_a;
-
-				// Compose: T_root_child = T_root_parent * T_parent_child
-				Transformd T_root_child = T_root_parent * T_parent_child;
-
-				// Yield and Cache
-				cache.emplace(child_id, T_root_child);
-				if constexpr (std::same_as<Id, PartId>) {
-					co_yield {child_id, T_root_child};
-				} else {
-					co_yield {g_->parts_.template key_of<Id>(child_id),
-					          T_root_child};
-				}
-			}
-		}
-
-		std::generator<ConnSegConstEntry> connection_segments() const {
-			DgVertexId root_dgid =
-			    g_->parts_.template key_of<DgVertexId>(root_);
-
-			for (vertex_id vid :
-			     g_->dynamic_graph_.component_view(root_dgid.value())
-			         .vertices()) {
-				for (ConnSegId csid :
-				     g_->parts_.visit(DgVertexId{vid}, [](const auto &pw) {
-					     return pw.incomings();
-				     })) {
-					co_yield g_->connection_segments().entry_of(csid);
-				}
-			}
-		}
-
-	  private:
-		const Self *g_;
-		PartId root_;
-
-		ComponentView(const LegoGraph &g, PartId root) : g_(&g), root_(root) {}
-
-		friend Self;
-	};
-
 	explicit LegoGraph(Hooks *hooks = nullptr) : hooks_{hooks} {}
 
 	const PartStore &parts() const noexcept {
@@ -368,6 +217,20 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		return self.conn_segs_.value_of(key);
 	}
 
+	template <class Key>
+	ConnSegEntry connection_segment_entry_at(const Key &key)
+	    requires(ConnSegKeys::template contains<std::remove_cvref_t<Key>>)
+	{
+		return conn_segs_.entry_of(key);
+	}
+
+	template <class Key>
+	ConnSegConstEntry connection_segment_entry_at(const Key &key) const
+	    requires(ConnSegKeys::template contains<std::remove_cvref_t<Key>>)
+	{
+		return conn_segs_.entry_of(key);
+	}
+
 	const ConnBundleStore &connection_bundles() const noexcept {
 		return conn_bundles_;
 	}
@@ -379,103 +242,6 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 
 	const DynamicGraph &dynamic_graph() const noexcept {
 		return dynamic_graph_;
-	}
-
-	// Requires u and v are valid
-	template <class Id = PartId>
-	bool is_connected(const Id &u, const Id &v) const
-	    requires(PartKeys::template contains<Id>)
-	{
-		DgVertexId u_dgid = parts_.template key_of<DgVertexId>(u);
-		DgVertexId v_dgid = parts_.template key_of<DgVertexId>(v);
-		return dynamic_graph_.connected(u_dgid.value(), v_dgid.value());
-	}
-
-	// Requires u and v are valid
-	template <class InputId = PartId, class OutputId = InputId>
-	std::generator<std::pair<OutputId, OutputId>>
-	part_path(const InputId &u, const InputId &v) const
-	    requires(PartKeys::template contains<InputId> &&
-	             PartKeys::template contains<OutputId>)
-	{
-		DgVertexId u_dgid = parts_.template key_of<DgVertexId>(u);
-		DgVertexId v_dgid = parts_.template key_of<DgVertexId>(v);
-		for (auto [p_vid, q_vid] :
-		     dynamic_graph_.path(u_dgid.value(), v_dgid.value())) {
-			co_yield {
-			    parts_.template key_of<OutputId>(DgVertexId{p_vid}),
-			    parts_.template key_of<OutputId>(DgVertexId{q_vid}),
-			};
-		}
-	}
-
-	// Requires u and v are valid
-	template <class Id = PartId>
-	std::optional<Transformd> lookup_topology_transform(const Id &u,
-	                                                    const Id &v) const
-	    requires(PartKeys::template contains<Id>)
-	{
-		Transformd T = SE3d{}.identity();
-		bool has_path = false;
-		for (auto [a_pid, b_pid] : part_path<Id, PartId>(u, v)) {
-			const auto &cbw = connection_bundle_at({a_pid, b_pid});
-			const auto &bundle = cbw.wrapped();
-			const auto &T_a_b = a_pid < b_pid ? bundle.T_a_b : bundle.T_b_a;
-			T = T * T_a_b;
-			has_path = true;
-		}
-		if (has_path || u == v) {
-			return T;
-		}
-		return std::nullopt;
-	}
-
-	// Requires root is valid
-	template <class Id = PartId>
-	ComponentView component_view(const Id &root) const
-	    requires(PartKeys::template contains<Id>)
-	{
-		const PartId *pid = parts_.template find_key<PartId>(root);
-		if (!pid) {
-			throw std::out_of_range(
-			    "LegoGraph::component_view: root part key not found");
-		}
-		return ComponentView{*this, *pid};
-	}
-
-	std::generator<ComponentView> components() const {
-		for (auto dg_view : dynamic_graph_.components()) {
-			PartId root_pid =
-			    parts_.template key_of<PartId>(DgVertexId{dg_view.root()});
-			co_yield ComponentView{*this, root_pid};
-		}
-	}
-
-	std::optional<InterfaceSpec>
-	find_interface_spec(const InterfaceRef &iref) const {
-		const auto &[part_id, interface_id] = iref;
-		std::optional<std::optional<InterfaceSpec>> res =
-		    parts_.try_visit(part_id, [&](const auto &pw) {
-			    return pw.wrapped().get_interface(interface_id);
-		    });
-		if (res) {
-			return std::move(*res);
-		} else {
-			return std::nullopt;
-		}
-	}
-
-	// Throws if not found
-	InterfaceSpec interface_spec_at(const InterfaceRef &iref) const {
-		const auto &[part_id, interface_id] = iref;
-		return parts_.visit(part_id, [&](const auto &pw) {
-			auto iface = pw.wrapped().get_interface(interface_id);
-			if (!iface) {
-				throw std::out_of_range(
-				    "LegoGraph::interface_spec_at: interface id not found");
-			}
-			return std::move(*iface);
-		});
 	}
 
 	template <in_pack<Ps...> P, class... Args>
@@ -655,8 +421,11 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 			// already connected
 			return std::unexpected{ConnectError::AlreadyConnected};
 		}
-		std::optional<InterfaceSpec> stud_spec = find_interface_spec(stud_if);
-		std::optional<InterfaceSpec> hole_spec = find_interface_spec(hole_if);
+		TopologyView<LegoGraph> view(*this);
+		std::optional<InterfaceSpec> stud_spec =
+		    view.find_interface_spec(stud_if);
+		std::optional<InterfaceSpec> hole_spec =
+		    view.find_interface_spec(hole_if);
 		if (!stud_spec || !hole_spec) {
 			// part or interface not found
 			return std::unexpected{ConnectError::NoSuchInterface};
@@ -699,7 +468,8 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 				return std::unexpected{ConnectError::InconsistentTransform};
 			}
 		}
-		auto existent_transform = lookup_topology_transform(stud_pid, hole_pid);
+		auto existent_transform =
+		    view.lookup_topology_transform(stud_pid, hole_pid);
 		if (existent_transform) {
 			if (!SE3d{}.almost_equal(*existent_transform, new_transform)) {
 				return std::unexpected{ConnectError::InconsistentTransform};
@@ -853,6 +623,122 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 	ConnBundleStore conn_bundles_;
 	Hooks *hooks_;
 	DynamicGraph dynamic_graph_;
+};
+
+export template <class G>
+    requires std::remove_cvref_t<G>::IsLegoGraph
+class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
+  public:
+	using SourceGraph = std::remove_reference_t<G>;
+
+	using PartTypeList = typename SourceGraph::PartTypeList;
+	using WrappedPartList = typename SourceGraph::WrappedPartList;
+	using PartExtraKeys = typename SourceGraph::PartExtraKeys;
+	using PartKeys = typename SourceGraph::PartKeys;
+	using PartKeysHash = typename SourceGraph::PartKeysHash;
+	using PartKeysEq = typename SourceGraph::PartKeysEq;
+	using PartStore = typename SourceGraph::PartStore;
+	using PartEntry = typename SourceGraph::PartEntry;
+	using PartConstEntry = typename SourceGraph::PartConstEntry;
+	using WrappedConnSeg = typename SourceGraph::WrappedConnSeg;
+	using ConnSegExtraKeys = typename SourceGraph::ConnSegExtraKeys;
+	using ConnSegKeys = typename SourceGraph::ConnSegKeys;
+	using ConnSegKeysHash = typename SourceGraph::ConnSegKeysHash;
+	using ConnSegKeysEq = typename SourceGraph::ConnSegKeysEq;
+	using ConnSegStore = typename SourceGraph::ConnSegStore;
+	using ConnSegEntry = typename SourceGraph::ConnSegEntry;
+	using ConnSegConstEntry = typename SourceGraph::ConnSegConstEntry;
+	using WrappedConnBundle = typename SourceGraph::WrappedConnBundle;
+	using ConnBundleStore = typename SourceGraph::ConnBundleStore;
+	using ConnBundleEntry = typename SourceGraph::ConnBundleEntry;
+	using ConnBundleConstEntry = typename SourceGraph::ConnBundleConstEntry;
+	using DynamicGraph = typename SourceGraph::DynamicGraph;
+
+	explicit TopologyView(SourceGraph &g) noexcept : g_{&g} {}
+
+	const PartStore &parts() const noexcept {
+		return g_->parts();
+	}
+
+	template <class Key>
+	PartEntry part_entry_at(const Key &key) const
+	    requires(!std::is_const_v<SourceGraph> &&
+	             PartKeys::template contains<std::remove_cvref_t<Key>>)
+	{
+		return g_->part_entry_at(key);
+	}
+
+	template <class Key>
+	PartConstEntry part_entry_at(const Key &key) const
+	    requires(std::is_const_v<SourceGraph> &&
+	             PartKeys::template contains<std::remove_cvref_t<Key>>)
+	{
+		return g_->part_entry_at(key);
+	}
+
+	const ConnSegStore &connection_segments() const noexcept {
+		return g_->connection_segments();
+	}
+
+	template <class Key>
+	WrappedConnSeg &connection_segment_at(const Key &key) const
+	    requires(!std::is_const_v<SourceGraph> &&
+	             ConnSegKeys::template contains<std::remove_cvref_t<Key>>)
+	{
+		return g_->connection_segment_at(key);
+	}
+
+	template <class Key>
+	const WrappedConnSeg &connection_segment_at(const Key &key) const
+	    requires(std::is_const_v<SourceGraph> &&
+	             ConnSegKeys::template contains<std::remove_cvref_t<Key>>)
+	{
+		return g_->connection_segment_at(key);
+	}
+
+	template <class Key>
+	ConnSegEntry connection_segment_entry_at(const Key &key) const
+	    requires(!std::is_const_v<SourceGraph> &&
+	             ConnSegKeys::template contains<std::remove_cvref_t<Key>>)
+	{
+		return g_->connection_segment_entry_at(key);
+	}
+
+	template <class Key>
+	ConnSegConstEntry connection_segment_entry_at(const Key &key) const
+	    requires(std::is_const_v<SourceGraph> &&
+	             ConnSegKeys::template contains<std::remove_cvref_t<Key>>)
+	{
+		return g_->connection_segment_entry_at(key);
+	}
+
+	const ConnBundleStore &connection_bundles() const noexcept {
+		return g_->connection_bundles();
+	}
+
+	WrappedConnBundle &
+	connection_bundle_at(const ConnectionBundleKey &key) const
+	    requires(!std::is_const_v<SourceGraph>)
+	{
+		return g_->connection_bundle_at(key);
+	}
+
+	const WrappedConnBundle &
+	connection_bundle_at(const ConnectionBundleKey &key) const
+	    requires(std::is_const_v<SourceGraph>)
+	{
+		return g_->connection_bundle_at(key);
+	}
+
+  private:
+	SourceGraph *g_;
+
+	const DynamicGraph &dynamic_graph_() const noexcept {
+		return g_->dynamic_graph();
+	}
+
+	friend class TopologyViewDefaults<TopologyView>;
+	friend class DefaultComponentView<TopologyView>;
 };
 
 } // namespace bricksim

@@ -7,6 +7,7 @@ import bricksim.core.connections;
 import bricksim.core.connection_bundles;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
+import bricksim.core.topology_capabilities;
 import bricksim.usd.usd_graph;
 import bricksim.usd.author;
 import bricksim.usd.allocator;
@@ -198,9 +199,10 @@ static void test_initial_sync_prepopulated_stage() {
 	assert(a_dg && b_dg);
 	assert(
 	    g.topology().dynamic_graph().connected(a_dg->value(), b_dg->value()));
-	assert(g.topology().is_connected(pathA, pathB));
+	auto topology_view = TopologyView{g.topology()};
+	assert(topology_view.is_connected(pathA, pathB));
 
-	auto cc = g.topology().component_view(pathA);
+	auto cc = topology_view.component_view(pathA);
 	assert(cc.root() == *pidA);
 	assert(cc.root<pxr::SdfPath>() == pathA);
 
@@ -214,7 +216,7 @@ static void test_initial_sync_prepopulated_stage() {
 
 	std::size_t transform_count = 0;
 	for (auto [path, T] : cc.topology_transforms<pxr::SdfPath>()) {
-		auto expected = g.topology().lookup_topology_transform(pathA, path);
+		auto expected = topology_view.lookup_topology_transform(pathA, path);
 		assert(expected.has_value());
 		assert(SE3d{}.almost_equal(T, *expected));
 		++transform_count;
@@ -1229,7 +1231,8 @@ static void test_connect_align_move_hole_component() {
 	// The env-local transform between A and B must match the gain-graph
 	// prediction {}^{A}T_B.
 	auto T_A_B_opt =
-	    g.topology().lookup_topology_transform<PartId>(*pidA, *pidB);
+	    TopologyView{g.topology()}.lookup_topology_transform<PartId>(*pidA,
+	                                                                 *pidB);
 	assert(T_A_B_opt.has_value());
 	const Transformd &T_A_B_graph = *T_A_B_opt;
 
@@ -1315,7 +1318,8 @@ static void test_connect_align_move_stud_component() {
 	// Stud's env pose must agree with the gain-graph:
 	// {}^{env}T_A_expected = {}^{env}T_B * ({}^{A}T_B)^{-1}
 	auto T_A_B_opt =
-	    g.topology().lookup_topology_transform<PartId>(*pidA, *pidB);
+	    TopologyView{g.topology()}.lookup_topology_transform<PartId>(*pidA,
+	                                                                 *pidB);
 	assert(T_A_B_opt.has_value());
 	const Transformd &T_A_B_graph = *T_A_B_opt;
 	Transformd T_env_A_expected =
@@ -1571,7 +1575,8 @@ static void test_set_component_transform_two_parts_connected() {
 	// And that B's env pose matches the gain-graph prediction:
 	// {}^{env}T_B_expected = {}^{env}T_A * {}^{A}T_B
 	auto T_A_B_opt =
-	    g.topology().lookup_topology_transform<PartId>(*pidA, *pidB);
+	    TopologyView{g.topology()}.lookup_topology_transform<PartId>(*pidA,
+	                                                                 *pidB);
 	assert(T_A_B_opt.has_value());
 	Transformd T_env_B_expected = SE3d{}.project(T_env_A * *T_A_B_opt);
 	Transformd T_env_B_expected_stage =
@@ -1684,7 +1689,8 @@ static void test_part_pose_relative_to_env_two_parts_connected() {
 
 	// B: pose must match T_env_A * {}^{A}T_B from the gain graph.
 	auto T_A_B_opt =
-	    g.topology().lookup_topology_transform<PartId>(*pidA, *pidB);
+	    TopologyView{g.topology()}.lookup_topology_transform<PartId>(*pidA,
+	                                                                 *pidB);
 	assert(T_A_B_opt.has_value());
 	Transformd T_env_B_expected = SE3d{}.project(T_env_A * *T_A_B_opt);
 	const auto &[qB_read, tB_read] = T_env_B_read;

@@ -4,6 +4,7 @@ import std;
 import bricksim.core.parts;
 import bricksim.core.units;
 import bricksim.core.topology;
+import bricksim.core.topology_capabilities;
 import bricksim.core.connections;
 import bricksim.physx.overlap_detection;
 import bricksim.utils.c4_rotation;
@@ -115,12 +116,12 @@ export class InterfaceBinMap {
 		});
 	}
 
-	template <class G>
-	void add_component(const G &g, PartId root,
+	void add_component(const TopologyViewCapability auto &topology_view,
+	                   PartId root,
 	                   const Transformd &T_root = SE3d{}.identity()) {
 		for (auto [pid, T_root_part] :
-		     g.component_view(root).topology_transforms()) {
-			add_part(g, pid, T_root * T_root_part);
+		     topology_view.component_view(root).topology_transforms()) {
+			add_part(topology_view, pid, T_root * T_root_part);
 		}
 	}
 

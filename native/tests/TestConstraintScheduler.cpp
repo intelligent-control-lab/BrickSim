@@ -1,6 +1,7 @@
 import std;
 import bricksim.core.topology;
 import bricksim.core.topology_graph;
+import bricksim.core.topology_capabilities;
 import bricksim.core.parts;
 import bricksim.core.custom_part;
 import bricksim.core.units;
@@ -19,6 +20,7 @@ namespace {
 // ----------------- Common helpers -----------------
 
 using G = LegoGraph<PartList<CustomPart>>;
+using View = TopologyView<G>;
 
 struct ConstraintEvents {
 	struct EdgeRecord {
@@ -99,10 +101,8 @@ static InterfaceRef IR(PartId pid, InterfaceId iid) {
 	return {pid, iid};
 }
 
-template <class Strategy>
 using Scheduler = ConstraintScheduler<
-    G, Strategy, std::size_t,
-    std::function<std::size_t(PartId, PartId, const Transformd &)>,
+    std::size_t, std::function<std::size_t(PartId, PartId, const Transformd &)>,
     std::function<void(std::size_t)>>;
 
 // ----------------- Constructor / destructor -----------------
@@ -112,7 +112,6 @@ static void test_scheduler_dtor_no_constraints() {
 	build_three_parts(g);
 
 	ConstraintEvents events;
-	using Strat = TreeOnlySchedulingPolicy<G>;
 	{
 		auto create_edge = [&events](PartId a, PartId b,
 		                             const Transformd &T_a_b) {
@@ -123,8 +122,7 @@ static void test_scheduler_dtor_no_constraints() {
 		};
 		auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
-		Strat strat{};
-		Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+		Scheduler sched{create_edge, destroy_edge};
 
 		// No events fired → no constraints allocated.
 		assert(events.created.empty());
@@ -144,7 +142,7 @@ static void test_scheduler_dtor_with_constraints() {
 	assert(g.connect(IR(1, 11), IR(2, 31), cs));
 
 	ConstraintEvents events;
-	using Strat = TreeOnlySchedulingPolicy<G>;
+	using Strat = TreeOnlySchedulingPolicy;
 	{
 		auto create_edge = [&events](PartId a, PartId b,
 		                             const Transformd &T_a_b) {
@@ -153,11 +151,11 @@ static void test_scheduler_dtor_with_constraints() {
 		auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 		Strat strat{};
-		Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+		Scheduler sched{create_edge, destroy_edge};
 
 		// Mark connection once; scheduler should create two tree edges {0,1},{1,2}
 		sched.notify_connected(0, 1);
-		sched.commit();
+		sched.commit(TopologyView{g}, strat);
 		assert(events.created.size() == 2);
 		assert(events.destroyed.empty());
 		assert(events.has_edge(0, 1));
@@ -180,7 +178,7 @@ static void test_manual_commit_batches_flush() {
 	assert(g.connect(IR(1, 11), IR(2, 31), cs));
 
 	ConstraintEvents events;
-	using Strat = FullGraphSchedulingPolicy<G>;
+	using Strat = FullGraphSchedulingPolicy;
 
 	auto create_edge = [&events](PartId a, PartId b, const Transformd &T_a_b) {
 		return events.create(a, b, T_a_b);
@@ -188,14 +186,14 @@ static void test_manual_commit_batches_flush() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	// Notifications do not flush immediately; only commit() triggers scheduling.
 	sched.notify_connected(0, 1);
 	sched.notify_connected(1, 2);
 	assert(events.created.empty());
 
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	// After commit(), a single flush should have created all
 	// constraints for the final topology (a 0-1-2 chain).
 	assert(events.created.size() == 2);
@@ -212,7 +210,7 @@ static void test_commit_is_idempotent_with_no_dirty_vertices() {
 	assert(g.connect(IR(0, 10), IR(1, 21), cs));
 
 	ConstraintEvents events;
-	using Strat = TreeOnlySchedulingPolicy<G>;
+	using Strat = TreeOnlySchedulingPolicy;
 
 	auto create_edge = [&events](PartId a, PartId b, const Transformd &T_a_b) {
 		return events.create(a, b, T_a_b);
@@ -220,14 +218,14 @@ static void test_commit_is_idempotent_with_no_dirty_vertices() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	sched.notify_connected(0, 1);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.size() == 1); // edge {0-1}
 
 	// Second commit with no new notifications should be a no-op.
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.size() == 1);
 	assert(events.destroyed.empty());
 }
@@ -240,7 +238,7 @@ static void test_notify_requires_commit_for_incremental_updates() {
 	assert(g.connect(IR(0, 10), IR(1, 21), cs));
 
 	ConstraintEvents events;
-	using Strat = TreeOnlySchedulingPolicy<G>;
+	using Strat = TreeOnlySchedulingPolicy;
 
 	auto create_edge = [&events](PartId a, PartId b, const Transformd &T_a_b) {
 		return events.create(a, b, T_a_b);
@@ -248,11 +246,11 @@ static void test_notify_requires_commit_for_incremental_updates() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	sched.notify_connected(0, 1);
 	assert(events.created.empty());
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.size() == 1);
 	assert(events.has_edge(0, 1));
 
@@ -260,7 +258,7 @@ static void test_notify_requires_commit_for_incremental_updates() {
 	assert(g.connect(IR(1, 11), IR(2, 31), cs));
 	sched.notify_connected(1, 2);
 	assert(events.created.size() == 1);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.size() == 2);
 	assert(events.has_edge(1, 2));
 }
@@ -272,7 +270,7 @@ static void test_on_part_added_outside_block() {
 	build_three_parts(g);
 
 	ConstraintEvents events;
-	using Strat = TreeOnlySchedulingPolicy<G>;
+	using Strat = TreeOnlySchedulingPolicy;
 
 	auto create_edge = [&events](PartId a, PartId b, const Transformd &T_a_b) {
 		return events.create(a, b, T_a_b);
@@ -280,7 +278,7 @@ static void test_on_part_added_outside_block() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	// Add an extra isolated part (pid 3)
 	auto ifs3 = std::initializer_list<InterfaceSpec>{mk_stud(40, 1, 1),
@@ -294,7 +292,7 @@ static void test_on_part_added_outside_block() {
 	assert(events.destroyed.empty());
 
 	// Single-vertex CC → strategy emits no edges after commit.
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.empty());
 	assert(events.destroyed.empty());
 }
@@ -304,7 +302,7 @@ static void test_on_part_added_inside_block() {
 	build_three_parts(g);
 
 	ConstraintEvents events;
-	using Strat = TreeOnlySchedulingPolicy<G>;
+	using Strat = TreeOnlySchedulingPolicy;
 
 	auto create_edge = [&events](PartId a, PartId b, const Transformd &T_a_b) {
 		return events.create(a, b, T_a_b);
@@ -312,7 +310,7 @@ static void test_on_part_added_inside_block() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	auto ifs3 = std::initializer_list<InterfaceSpec>{mk_stud(40, 1, 1),
 	                                                 mk_hole(41, 1, 1)};
@@ -323,7 +321,7 @@ static void test_on_part_added_inside_block() {
 	assert(events.created.empty());
 
 	// After commit, still no constraints because CC has size 1.
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.empty());
 	assert(events.destroyed.empty());
 }
@@ -338,12 +336,13 @@ static void test_connect_two_single_parts() {
 	assert(g.connect(IR(0, 10), IR(1, 21), cs));
 
 	ConstraintEvents events;
-	using Strat = TreeOnlySchedulingPolicy<G>;
+	using Strat = TreeOnlySchedulingPolicy;
+	auto topology_view = TopologyView{g};
 
-	auto create_edge = [&events, &g](PartId a, PartId b,
-	                                 const Transformd &T_a_b) {
+	auto create_edge = [&events, topology_view](PartId a, PartId b,
+	                                            const Transformd &T_a_b) {
 		// Verify transform matches lookup_topology_transform(a,b)
-		auto T_expected = g.lookup_topology_transform<PartId>(a, b);
+		auto T_expected = topology_view.lookup_topology_transform<PartId>(a, b);
 		assert(T_expected.has_value());
 		assert(SE3d{}.almost_equal(T_a_b, *T_expected));
 		return events.create(a, b, T_a_b);
@@ -351,10 +350,10 @@ static void test_connect_two_single_parts() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	sched.notify_connected(0, 1);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.size() == 1);
 	assert(events.has_edge(0, 1));
 	assert(events.destroyed.empty());
@@ -370,7 +369,7 @@ static void test_connect_within_same_cc_tree_only_no_churn() {
 	assert(g.connect(IR(1, 11), IR(2, 31), cs));
 
 	ConstraintEvents events;
-	using Strat = TreeOnlySchedulingPolicy<G>;
+	using Strat = TreeOnlySchedulingPolicy;
 
 	auto create_edge = [&events](PartId a, PartId b, const Transformd &T_a_b) {
 		return events.create(a, b, T_a_b);
@@ -378,11 +377,11 @@ static void test_connect_within_same_cc_tree_only_no_churn() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	// Initial scheduling from a single connect
 	sched.notify_connected(0, 1);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.size() == 2);
 	assert(events.has_edge(0, 1));
 	assert(events.has_edge(1, 2));
@@ -391,7 +390,7 @@ static void test_connect_within_same_cc_tree_only_no_churn() {
 	// Now add an extra edge inside the same CC (0-2)
 	assert(g.connect(IR(0, 12), IR(2, 31), cs));
 	sched.notify_connected(0, 2);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 
 	// Tree-only policy should still keep only the spanning tree edges; no new
 	// creates or destroys.
@@ -411,7 +410,7 @@ static void test_connect_within_same_cc_fullgraph_adds_edge() {
 	assert(g.connect(IR(1, 11), IR(2, 31), cs));
 
 	ConstraintEvents events;
-	using Strat = FullGraphSchedulingPolicy<G>;
+	using Strat = FullGraphSchedulingPolicy;
 
 	auto create_edge = [&events](PartId a, PartId b, const Transformd &T_a_b) {
 		return events.create(a, b, T_a_b);
@@ -419,11 +418,11 @@ static void test_connect_within_same_cc_fullgraph_adds_edge() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	// Initial scheduling from a single connect
 	sched.notify_connected(0, 1);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.size() == 2); // edges {0-1,1-2}
 	assert(events.has_edge(0, 1));
 	assert(events.has_edge(1, 2));
@@ -431,7 +430,7 @@ static void test_connect_within_same_cc_fullgraph_adds_edge() {
 	// Add extra edge inside same CC (0-2) and reschedule.
 	assert(g.connect(IR(0, 12), IR(2, 31), cs));
 	sched.notify_connected(0, 2);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 
 	// Full graph policy should add the new constraint edge {0,2}.
 	assert(events.created.size() == 3);
@@ -450,7 +449,7 @@ static void test_disconnect_non_bridge_edge_fullgraph() {
 	assert(g.connect(IR(0, 12), IR(2, 31), cs)); // 0-2
 
 	ConstraintEvents events;
-	using Strat = FullGraphSchedulingPolicy<G>;
+	using Strat = FullGraphSchedulingPolicy;
 
 	auto create_edge = [&events](PartId a, PartId b, const Transformd &T_a_b) {
 		return events.create(a, b, T_a_b);
@@ -458,11 +457,11 @@ static void test_disconnect_non_bridge_edge_fullgraph() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	// Seed scheduling once
 	sched.notify_connected(0, 1);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.size() == 3);
 	assert(events.has_edge(0, 1));
 	assert(events.has_edge(1, 2));
@@ -473,7 +472,7 @@ static void test_disconnect_non_bridge_edge_fullgraph() {
 	ConnSegRef ref02{IR(0, 12), IR(2, 31)};
 	assert(g.disconnect(ref02));
 	sched.notify_disconnected(0, 2);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 
 	// Only edge {0,2} should be removed.
 	assert(events.created.size() == 3);
@@ -493,7 +492,7 @@ static void test_disconnect_bridge_edge_splits_cc() {
 	assert(g.connect(IR(1, 11), IR(2, 31), cs));
 
 	ConstraintEvents events;
-	using Strat = TreeOnlySchedulingPolicy<G>;
+	using Strat = TreeOnlySchedulingPolicy;
 
 	auto create_edge = [&events](PartId a, PartId b, const Transformd &T_a_b) {
 		return events.create(a, b, T_a_b);
@@ -501,11 +500,11 @@ static void test_disconnect_bridge_edge_splits_cc() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	// Seed scheduling
 	sched.notify_connected(0, 1);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.size() == 2);
 	assert(events.has_edge(0, 1));
 	assert(events.has_edge(1, 2));
@@ -514,7 +513,7 @@ static void test_disconnect_bridge_edge_splits_cc() {
 	ConnSegRef ref12{IR(1, 11), IR(2, 31)};
 	assert(g.disconnect(ref12));
 	sched.notify_disconnected(1, 2);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 
 	// Only edge {1,2} should be removed; {0,1} preserved.
 	assert(events.destroyed.size() == 1);
@@ -529,7 +528,7 @@ static void test_on_part_removed_no_constraints() {
 	build_three_parts(g);
 
 	ConstraintEvents events;
-	using Strat = TreeOnlySchedulingPolicy<G>;
+	using Strat = TreeOnlySchedulingPolicy;
 
 	auto create_edge = [&events](PartId a, PartId b, const Transformd &T_a_b) {
 		return events.create(a, b, T_a_b);
@@ -537,12 +536,12 @@ static void test_on_part_removed_no_constraints() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	// Remove an isolated part (no constraint edges in scheduler).
 	assert(g.remove_part(PartId{2}));
 	sched.notify_part_removed(PartId{2});
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.empty());
 	assert(events.destroyed.empty());
 }
@@ -557,7 +556,7 @@ static void test_on_part_removed_with_multiple_constraints() {
 	assert(g.connect(IR(1, 11), IR(2, 31), cs));
 
 	ConstraintEvents events;
-	using Strat = TreeOnlySchedulingPolicy<G>;
+	using Strat = TreeOnlySchedulingPolicy;
 
 	auto create_edge = [&events](PartId a, PartId b, const Transformd &T_a_b) {
 		return events.create(a, b, T_a_b);
@@ -565,11 +564,11 @@ static void test_on_part_removed_with_multiple_constraints() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	// Initial schedule: edges {0-1,1-2}
 	sched.notify_connected(0, 1);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.size() == 2);
 	assert(events.has_edge(0, 1));
 	assert(events.has_edge(1, 2));
@@ -577,7 +576,7 @@ static void test_on_part_removed_with_multiple_constraints() {
 	// Remove middle part from graph, then inform scheduler.
 	assert(g.remove_part(PartId{1}));
 	sched.notify_part_removed(PartId{1});
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 
 	// Both incident constraint edges should be destroyed.
 	assert(events.destroyed.size() == 2);
@@ -594,7 +593,7 @@ struct LoggingStrategy {
 	    : seen_components(std::move(seen)) {}
 
 	std::generator<UnorderedPair<PartId>>
-	compute(const G::ComponentView &cc) const {
+	operator()(typename View::ComponentView cc) const {
 		std::vector<PartId> verts;
 		for (PartId pid : cc.vertices()) {
 			verts.push_back(pid);
@@ -622,13 +621,13 @@ static void test_multiple_dirty_vertices_same_cc_only_one_compute() {
 	};
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
-	Scheduler<LoggingStrategy> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	// Mark endpoints of the same CC as dirty.
 	sched.notify_connected(0, 2);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 
-	// compute() should have been called exactly once for the CC {0,1,2}.
+	// strategy should have been called exactly once for the CC {0,1,2}.
 	assert(seen->size() == 1);
 	auto verts = seen->front();
 	std::sort(verts.begin(), verts.end());
@@ -644,7 +643,7 @@ static void test_flush_with_no_dirty_vertices_is_noop() {
 	assert(g.connect(IR(0, 10), IR(1, 21), cs));
 
 	ConstraintEvents events;
-	using Strat = TreeOnlySchedulingPolicy<G>;
+	using Strat = TreeOnlySchedulingPolicy;
 
 	auto create_edge = [&events](PartId a, PartId b, const Transformd &T_a_b) {
 		return events.create(a, b, T_a_b);
@@ -652,17 +651,17 @@ static void test_flush_with_no_dirty_vertices_is_noop() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	// First schedule once so that edges exist.
 	sched.notify_connected(0, 1);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.size() == 1);
 
 	// Now call on_part_removed for a part that never had constraints;
 	// this should not change anything after commit().
 	sched.notify_part_removed(PartId{2});
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.size() == 1);
 	assert(events.destroyed.empty());
 }
@@ -677,7 +676,7 @@ static void test_no_change_in_desired_edges_no_churn() {
 	assert(g.connect(IR(0, 10), IR(1, 21), cs));
 
 	ConstraintEvents events;
-	using Strat = TreeOnlySchedulingPolicy<G>;
+	using Strat = TreeOnlySchedulingPolicy;
 
 	auto create_edge = [&events](PartId a, PartId b, const Transformd &T_a_b) {
 		return events.create(a, b, T_a_b);
@@ -685,17 +684,17 @@ static void test_no_change_in_desired_edges_no_churn() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	// First scheduling
 	sched.notify_connected(0, 1);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.size() == 1);
 	assert(events.destroyed.empty());
 
 	// Mark the same CC dirty again without changing topology.
 	sched.notify_connected(0, 1);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	// Strategy still desires the same single edge; no churn expected.
 	assert(events.created.size() == 1);
 	assert(events.destroyed.empty());
@@ -710,7 +709,7 @@ static void test_add_new_desired_edges_only_create_new() {
 	assert(g.connect(IR(0, 10), IR(1, 21), cs));
 
 	ConstraintEvents events;
-	using Strat = TreeOnlySchedulingPolicy<G>;
+	using Strat = TreeOnlySchedulingPolicy;
 
 	auto create_edge = [&events](PartId a, PartId b, const Transformd &T_a_b) {
 		return events.create(a, b, T_a_b);
@@ -718,18 +717,18 @@ static void test_add_new_desired_edges_only_create_new() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	// First schedule: edge {0,1}
 	sched.notify_connected(0, 1);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.created.size() == 1);
 	assert(events.has_edge(0, 1));
 
 	// Extend topology with 1-2; tree-only policy now wants {0,1} and {1,2}.
 	assert(g.connect(IR(1, 11), IR(2, 31), cs));
 	sched.notify_connected(1, 2);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 
 	// Existing edge kept; new one created; none destroyed.
 	assert(events.created.size() == 2);
@@ -739,7 +738,7 @@ static void test_add_new_desired_edges_only_create_new() {
 
 struct Only02Strategy {
 	std::generator<UnorderedPair<PartId>>
-	compute(const G::ComponentView &cc) const {
+	operator()(typename View::ComponentView cc) const {
 		bool has0 = false;
 		bool has2 = false;
 		for (PartId pid : cc.vertices()) {
@@ -775,11 +774,11 @@ static void test_cross_cc_edges_removed_after_split() {
 	auto destroy_edge = [&events](std::size_t h) { events.destroy(h); };
 
 	Strat strat{};
-	Scheduler<Strat> sched{&g, strat, create_edge, destroy_edge};
+	Scheduler sched{create_edge, destroy_edge};
 
 	// Initial constraints: strategy requests edge {0,2} over CC {0,1,2}.
 	sched.notify_connected(0, 1);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 	assert(events.has_edge(0, 2));
 
 	// Now disconnect 1-2 so that topology splits, leaving 0 and 2 in
@@ -787,7 +786,7 @@ static void test_cross_cc_edges_removed_after_split() {
 	ConnSegRef ref12{IR(1, 11), IR(2, 31)};
 	assert(g.disconnect(ref12));
 	sched.notify_disconnected(1, 2);
-	sched.commit();
+	sched.commit(TopologyView{g}, strat);
 
 	assert(!events.has_edge(0, 2));
 }
@@ -802,11 +801,12 @@ static void test_tree_only_policy_on_path() {
 	assert(g.connect(IR(0, 10), IR(1, 21), cs));
 	assert(g.connect(IR(1, 11), IR(2, 31), cs));
 
-	auto cc = g.component_view(PartId{1});
-	TreeOnlySchedulingPolicy<G> policy{};
+	auto topology_view = TopologyView{g};
+	auto cc = topology_view.component_view(PartId{1});
+	TreeOnlySchedulingPolicy policy{};
 
 	std::vector<UnorderedPair<PartId>> edges;
-	for (auto e : policy.compute(cc)) {
+	for (auto e : policy(cc)) {
 		edges.push_back(e);
 	}
 	std::sort(edges.begin(), edges.end(), [](const auto &x, const auto &y) {
@@ -832,11 +832,12 @@ static void test_fullgraph_policy_on_triangle() {
 	assert(g.connect(IR(1, 11), IR(2, 31), cs));
 	assert(g.connect(IR(0, 12), IR(2, 31), cs));
 
-	auto cc = g.component_view(PartId{0});
-	FullGraphSchedulingPolicy<G> policy{};
+	auto topology_view = TopologyView{g};
+	auto cc = topology_view.component_view(PartId{0});
+	FullGraphSchedulingPolicy policy{};
 
 	std::vector<UnorderedPair<PartId>> edges;
-	for (auto e : policy.compute(cc)) {
+	for (auto e : policy(cc)) {
 		edges.push_back(e);
 	}
 	std::sort(edges.begin(), edges.end(), [](const auto &x, const auto &y) {
@@ -862,11 +863,12 @@ static void test_exponential_skip_policy_n1() {
 	auto p0 = g.add_part<CustomPart>(0.1, BrickColor{1, 2, 3}, ifs);
 	assert(p0 && *p0 == PartId{0});
 
-	auto cc = g.component_view(PartId{0});
-	ExponentialSkipSchedulingPolicy<G> policy{8};
+	auto topology_view = TopologyView{g};
+	auto cc = topology_view.component_view(PartId{0});
+	ExponentialSkipSchedulingPolicy policy{8};
 
 	std::size_t count = 0;
-	for (auto e : policy.compute(cc)) {
+	for (auto e : policy(cc)) {
 		(void)e;
 		++count;
 	}
@@ -887,11 +889,12 @@ static void test_exponential_skip_policy_n2_k1() {
 	ConnectionSegment cs{};
 	assert(g.connect(IR(*p0, 60), IR(*p1, 63), cs));
 
-	auto cc = g.component_view(*p0);
-	ExponentialSkipSchedulingPolicy<G> policy{1};
+	auto topology_view = TopologyView{g};
+	auto cc = topology_view.component_view(*p0);
+	ExponentialSkipSchedulingPolicy policy{1};
 
 	std::vector<UnorderedPair<PartId>> edges;
-	for (auto e : policy.compute(cc)) {
+	for (auto e : policy(cc)) {
 		edges.push_back(e);
 	}
 	assert(edges.size() == 1);
@@ -920,11 +923,12 @@ static void test_exponential_skip_policy_n4_k2() {
 		    cs));
 	}
 
-	auto cc = g.component_view(PartId{0});
-	ExponentialSkipSchedulingPolicy<G> policy{2};
+	auto topology_view = TopologyView{g};
+	auto cc = topology_view.component_view(PartId{0});
+	ExponentialSkipSchedulingPolicy policy{2};
 
 	std::vector<UnorderedPair<PartId>> edges;
-	for (auto e : policy.compute(cc)) {
+	for (auto e : policy(cc)) {
 		edges.push_back(e);
 	}
 

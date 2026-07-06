@@ -6,6 +6,7 @@ import bricksim.core.brick_part;
 import bricksim.core.units;
 import bricksim.core.topology;
 import bricksim.core.topology_graph;
+import bricksim.core.topology_capabilities;
 import bricksim.core.connections;
 import bricksim.physx.assembly;
 import bricksim.physx.breakage;
@@ -146,7 +147,8 @@ export bool deallocate_part(const PathStr &part_path) {
 
 export TransformTuple compute_graph_transform(const PathStr &a_path,
                                               const PathStr &b_path) {
-	if (auto result = usd_topology().lookup_topology_transform(
+	auto topology_view = TopologyView{usd_topology()};
+	if (auto result = topology_view.lookup_topology_transform(
 	        pxr::SdfPath{a_path}, pxr::SdfPath{b_path})) {
 		return transform_to_arrays(*result);
 	}
@@ -164,8 +166,9 @@ compute_connection_transform(const PathStr &stud_path, InterfaceId stud_if,
 	    .offset = as<Eigen::Vector2i>(offset),
 	    .yaw = to_c4(yaw),
 	};
-	InterfaceSpec stud_spec = usd_topology().interface_spec_at(stud_ref);
-	InterfaceSpec hole_spec = usd_topology().interface_spec_at(hole_ref);
+	auto topology_view = TopologyView{usd_topology()};
+	InterfaceSpec stud_spec = topology_view.interface_spec_at(stud_ref);
+	InterfaceSpec hole_spec = topology_view.interface_spec_at(hole_ref);
 	Transformd T = seg.compute_transform(stud_spec, hole_spec);
 	return transform_to_arrays(T);
 }
@@ -180,8 +183,9 @@ compute_connection_local_transform(
 	    .offset = as<Eigen::Vector2i>(offset),
 	    .yaw = to_c4(yaw),
 	};
-	InterfaceSpec stud_spec = usd_topology().interface_spec_at(stud_ref);
-	InterfaceSpec hole_spec = usd_topology().interface_spec_at(hole_ref);
+	auto topology_view = TopologyView{usd_topology()};
+	InterfaceSpec stud_spec = topology_view.interface_spec_at(stud_ref);
+	InterfaceSpec hole_spec = topology_view.interface_spec_at(hole_ref);
 	ConnectionLocalTransform T =
 	    seg.compute_local_transform(stud_spec, hole_spec);
 	return {
@@ -273,7 +277,8 @@ compute_connected_component(const PathStr &part_path) {
 	}
 	std::vector<PathStr> part_paths;
 	std::vector<PathStr> conn_paths;
-	for (auto entry : usd_topology().component_view(root_path).parts()) {
+	auto topology_view = TopologyView{usd_topology()};
+	for (auto entry : topology_view.component_view(root_path).parts()) {
 		part_paths.emplace_back(entry.key<pxr::SdfPath>().GetAsString());
 		entry.visit([&](const auto &pw) {
 			for (ConnSegId csid : pw.incomings()) {
@@ -286,8 +291,9 @@ compute_connected_component(const PathStr &part_path) {
 
 export bool are_parts_connected(const PathStr &part_a_path,
                                 const PathStr &part_b_path) {
-	return usd_topology().is_connected(pxr::SdfPath{part_a_path},
-	                                   pxr::SdfPath{part_b_path});
+	auto topology_view = TopologyView{usd_topology()};
+	return topology_view.is_connected(pxr::SdfPath{part_a_path},
+	                                  pxr::SdfPath{part_b_path});
 }
 
 TableRect parse_table_rect(const BBox2dArray &table_xy, double table_z) {

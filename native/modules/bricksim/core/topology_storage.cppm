@@ -5,9 +5,13 @@ import bricksim.core.parts;
 import bricksim.core.connections;
 import bricksim.core.topology;
 import bricksim.core.connection_bundles;
+import bricksim.utils.typed_id;
 import bricksim.utils.unique_set;
 
 namespace bricksim {
+
+// For indexing vertices in the dynamic graph
+export using DgVertexId = TypedId<struct DgVertexTag, std::uint32_t>;
 
 export template <class T>
 concept WrapperLike = requires(T t) {
@@ -60,8 +64,8 @@ export template <class T> struct SimpleWrapper {
 	explicit constexpr SimpleWrapper(Args &&...args)
 	    : wrapped_(std::forward<Args>(args)...) {}
 
-	template <class Self> constexpr auto &&wrapped(this Self &&self) noexcept {
-		return std::forward<Self>(self).wrapped_;
+	constexpr auto &&wrapped(this auto &&self) noexcept {
+		return std::forward<decltype(self)>(self).wrapped_;
 	}
 };
 static_assert(WrapperLike<SimpleWrapper<int>>);
@@ -77,19 +81,16 @@ export template <PartLike T> struct SimplePartWrapper : SimpleWrapper<T> {
 	explicit SimplePartWrapper(Args &&...args)
 	    : SimpleWrapper<T>(std::forward<Args>(args)...) {}
 
-	template <class Self>
-	constexpr auto &&incomings(this Self &&self) noexcept {
-		return std::forward<Self>(self).incomings_;
+	constexpr auto &&incomings(this auto &&self) noexcept {
+		return std::forward<decltype(self)>(self).incomings_;
 	}
 
-	template <class Self>
-	constexpr auto &&outgoings(this Self &&self) noexcept {
-		return std::forward<Self>(self).outgoings_;
+	constexpr auto &&outgoings(this auto &&self) noexcept {
+		return std::forward<decltype(self)>(self).outgoings_;
 	}
 
-	template <class Self>
-	constexpr auto &&neighbor_parts(this Self &&self) noexcept {
-		return std::forward<Self>(self).neighbor_parts_;
+	constexpr auto &&neighbor_parts(this auto &&self) noexcept {
+		return std::forward<decltype(self)>(self).neighbor_parts_;
 	}
 };
 

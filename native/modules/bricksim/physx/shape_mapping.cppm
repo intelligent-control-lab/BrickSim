@@ -4,6 +4,7 @@ import std;
 import bricksim.core.parts;
 import bricksim.core.topology;
 import bricksim.core.topology_storage;
+import bricksim.core.topology_capabilities;
 import bricksim.utils.pair;
 import bricksim.utils.concepts;
 import bricksim.utils.type_list;
@@ -32,13 +33,11 @@ export using ShapeMap =
     MultiKeyMap<type_list<InterfaceRef, ActorShapePair>, InterfaceSpec,
                 type_list<InterfaceRefHash, ActorShapePairHash>>;
 
-export template <class G> class ShapeMapping {
-	static_assert(
-	    G::PartKeys::template contains<physx::PxRigidDynamic *>,
-	    "ShapeMapping: G must have physx::PxRigidDynamic * as part key");
-
+export template <TopologyViewCapability View>
+    requires(View::PartKeys::template contains<physx::PxRigidDynamic *>)
+class ShapeMapping {
   public:
-	using TopologyGraph = G;
+	explicit ShapeMapping(View view) : view_{std::move(view)} {}
 
 	const ShapeMap &committed_view() const {
 		return map_;
@@ -65,10 +64,10 @@ export template <class G> class ShapeMapping {
 		return {{actor_shape, iface}};
 	}
 
-	void add_part(typename G::PartEntry entry) {
-		auto pid = entry.template key<PartId>();
+	void add_part(PartId pid) {
+		auto entry = view_.part_entry_at(pid);
 		auto actor = entry.template key<physx::PxRigidDynamic *>();
-		entry.visit([&](PartWrapperWithShape auto &pw) {
+		entry.visit([&](const PartWrapperWithShape auto &pw) {
 			for (const auto &[ifid, shape] : pw.interface_shapes()) {
 				if (shape == nullptr) {
 					throw std::runtime_error(std::format(
@@ -92,9 +91,9 @@ export template <class G> class ShapeMapping {
 		});
 	}
 
-	void remove_part(typename G::PartEntry entry) {
-		auto pid = entry.template key<PartId>();
-		entry.visit([&](auto &pw) {
+	void remove_part(PartId pid) {
+		auto entry = view_.part_entry_at(pid);
+		entry.visit([&](const PartWrapperWithShape auto &pw) {
 			for (const auto &[if_id, shape] : pw.interface_shapes()) {
 				InterfaceRef ifref{pid, if_id};
 				if (to_add_.erase(ifref)) {
@@ -140,6 +139,7 @@ export template <class G> class ShapeMapping {
 	}
 
   private:
+	View view_;
 	ShapeMap map_;
 
 	std::unordered_map<InterfaceRef, std::tuple<ActorShapePair, InterfaceSpec>,

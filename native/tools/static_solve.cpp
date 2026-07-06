@@ -4,6 +4,7 @@ import bricksim.core.brick_part;
 import bricksim.core.topology;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
+import bricksim.core.topology_capabilities;
 import bricksim.core.connections;
 import bricksim.io.topology;
 import bricksim.physx.breakage;
@@ -45,6 +46,7 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 	auto [graph, mapping] = load_lego_graph(argv[1]);
+	auto topology_view = TopologyView{graph};
 	eprintln("Loaded LegoGraph with {} parts and {} connections.",
 	         graph.parts().size(), graph.connection_segments().size());
 
@@ -59,10 +61,11 @@ int main(int argc, char **argv) {
 	eprintln("Root part 0 is of size {}x{}x{}.", rep_brick.L(), rep_brick.W(),
 	         rep_brick.H());
 	int total_cc_count = 0;
-	for (auto _ : graph.components()) {
+	for (auto component : topology_view.components()) {
+		(void)component;
 		total_cc_count++;
 	}
-	auto cc_rep = graph.component_view(rep_part);
+	auto cc_rep = topology_view.component_view(rep_part);
 	eprintln("Total CCs in the graph: {}. Root CC has {} parts.",
 	         total_cc_count, cc_rep.size());
 
@@ -90,7 +93,7 @@ int main(int argc, char **argv) {
 	thr_env("BREAKAGE_SLACK_FRACTION_WARN", thr.SlackFractionWarn);
 	thr_env("BREAKAGE_SLACK_FRACTION_B_FLOOR", thr.SlackFractionBFloor);
 
-	BreakageSystem sys = checker.build_system(graph, rep_part);
+	BreakageSystem sys = checker.build_system(topology_view, rep_part);
 	eprintln("System has {} contact vertices and {} clutches.",
 	         sys.num_contact_vertices(), sys.num_clutches());
 
@@ -102,8 +105,8 @@ int main(int argc, char **argv) {
 		    cs_entry.template key<ConnSegRef>();
 		const auto &[stud_pid, stud_ifid] = stud_ifref;
 		const auto &[hole_pid, hole_ifid] = hole_ifref;
-		InterfaceSpec stud_spec = graph.interface_spec_at(stud_ifref);
-		InterfaceSpec hole_spec = graph.interface_spec_at(hole_ifref);
+		InterfaceSpec stud_spec = topology_view.interface_spec_at(stud_ifref);
+		InterfaceSpec hole_spec = topology_view.interface_spec_at(hole_ifref);
 		const ConnectionSegment &cs = cs_entry.value().wrapped();
 		ConnectionOverlap overlap = cs.compute_overlap(stud_spec, hole_spec);
 		eprintln("Conn #{}: Part #{}/{} ({}x{}) -> Part #{}/{} ({}x{}), "
@@ -142,7 +145,7 @@ int main(int argc, char **argv) {
 			com = part.com();
 		});
 		Transformd T_root_part =
-		    graph.lookup_topology_transform(rep_part, pid).value();
+		    topology_view.lookup_topology_transform(rep_part, pid).value();
 		const auto &[q_root_part, t_root_part] = T_root_part;
 		in.w.row(index).setZero();
 		in.v.row(index).setZero();

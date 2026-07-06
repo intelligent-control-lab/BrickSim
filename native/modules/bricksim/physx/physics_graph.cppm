@@ -6,6 +6,7 @@ import bricksim.core.topology;
 import bricksim.core.connection_bundles;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
+import bricksim.core.topology_capabilities;
 import bricksim.core.connections;
 import bricksim.core.component_index;
 import bricksim.physx.assembly;
@@ -159,28 +160,26 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 	              type_list<std::equal_to<>>, PhysicsConnectionSegmentWrapper,
 	              type_list<>, type_list<>, type_list<>,
 	              PhysicsConnectionBundleWrapper, TopologyHooks>;
-	using ConstraintSchedulingPolicy =
-	    CombinedSchedulingPolicy<TopologyGraph, TreeOnlySchedulingPolicy,
-	                             RandomRegularGraphSchedulingPolicy>;
-	// using ConstraintSchedulingPolicy = CombinedSchedulingPolicy<TopologyGraph, FullGraphSchedulingPolicy, RandomRegularGraphSchedulingPolicy>;
-	// using ConstraintSchedulingPolicy = RandomRegularGraphSchedulingPolicy<TopologyGraph>;
-	// using ConstraintSchedulingPolicy = CombinedSchedulingPolicy<TopologyGraph, FullGraphSchedulingPolicy, ExponentialSkipSchedulingPolicy>;
-	// using ConstraintSchedulingPolicy = FullGraphSchedulingPolicy<TopologyGraph>;
-	// using ConstraintSchedulingPolicy = ExponentialSkipSchedulingPolicy<TopologyGraph>;
-	// using ConstraintSchedulingPolicy = TreeOnlySchedulingPolicy<TopologyGraph>;
+	using TopologyGraphView = TopologyView<TopologyGraph>;
+	using ConstTopologyGraphView = TopologyView<const TopologyGraph>;
+	// clang-format off
+	using ConstraintSchedulingPolicy = CombinedSchedulingPolicy<TreeOnlySchedulingPolicy, RandomRegularGraphSchedulingPolicy>;
+	// using ConstraintSchedulingPolicy = CombinedSchedulingPolicy<FullGraphSchedulingPolicy, RandomRegularGraphSchedulingPolicy>;
+	// using ConstraintSchedulingPolicy = RandomRegularGraphSchedulingPolicy;
+	// using ConstraintSchedulingPolicy = CombinedSchedulingPolicy<FullGraphSchedulingPolicy, ExponentialSkipSchedulingPolicy>;
+	// using ConstraintSchedulingPolicy = FullGraphSchedulingPolicy;
+	// using ConstraintSchedulingPolicy = ExponentialSkipSchedulingPolicy;
+	// using ConstraintSchedulingPolicy = TreeOnlySchedulingPolicy;
+	// clang-format on
 	using PhysicsConstraintScheduler =
-	    ConstraintScheduler<TopologyGraph, ConstraintSchedulingPolicy,
-	                        physx::PxConstraint *,
+	    ConstraintScheduler<physx::PxConstraint *,
 	                        std::function<physx::PxConstraint *(
 	                            PartId, PartId, const Transformd &)>,
 	                        std::function<void(physx::PxConstraint *)>>;
 	using PhysicsComponentIndex =
-	    ComponentIndex<TopologyGraph,
-	                   type_list<PartId, physx::PxRigidDynamic *>,
+	    ComponentIndex<type_list<PartId, physx::PxRigidDynamic *>,
 	                   ComponentData>;
-	using PhysicsFilteringResetAggregator =
-	    FilteringResetAggregator<TopologyGraph>;
-	using PhysicsShapeMapping = ShapeMapping<TopologyGraph>;
+	using PhysicsShapeMapping = ShapeMapping<ConstTopologyGraphView>;
 
 	static constexpr bool HasOnAssembledHook =
 	    requires(Hooks &hooks, ConnSegId csid, const ConnSegRef &csref,
@@ -208,7 +207,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 		PhysicsShapeMapping &shape_mapping_;
 		PhysicsComponentIndex &cc_index_;
 		PhysicsConstraintScheduler &constraint_scheduler_;
-		PhysicsFilteringResetAggregator &filtering_reset_;
+		FilteringResetAggregator &filtering_reset_;
 		PartValidationQueue &parts_to_validate_;
 		bool &in_simulation_step_;
 
@@ -238,7 +237,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 			check_not_in_simulation_step();
 			PartId pid = entry.template key<PartId>();
 			parts_to_validate_.emplace(pid);
-			shape_mapping_.add_part(entry);
+			shape_mapping_.add_part(pid);
 			cc_index_.mark_dirty_topological(pid);
 			constraint_scheduler_.notify_part_added(pid);
 		}
@@ -247,7 +246,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 			check_not_in_simulation_step();
 			PartId pid = entry.template key<PartId>();
 			parts_to_validate_.erase(pid);
-			shape_mapping_.remove_part(entry);
+			shape_mapping_.remove_part(pid);
 		}
 
 		void on_part_removed(PartId pid) {
@@ -656,13 +655,12 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 	    : metrics_{metrics}, px_{px}, hooks_{hooks},
 	      collect_assembly_debug_info_{collect_assembly_debug_info},
 	      topology_{}, assembly_checker_{assembly_thresholds},
-	      breakage_checker_{breakage_thresholds}, shape_mapping_{},
-	      cc_index_{topology_},
+	      breakage_checker_{breakage_thresholds},
+	      shape_mapping_{ConstTopologyGraphView{topology_}},
 	      constraint_scheduler_{
-	          &topology_, ConstraintSchedulingPolicy{},
 	          std::bind_front(&PhysicsLegoGraph::create_constraint, this),
 	          std::bind_front(&PhysicsLegoGraph::release_constraint, this)},
-	      filtering_reset_{topology_}, sim_out_{}, topology_hooks_{this} {
+	      topology_hooks_{this} {
 		topology_.set_hooks(&topology_hooks_);
 	}
 	~PhysicsLegoGraph() {
@@ -716,10 +714,12 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 		shape_mapping_.commit();
 		prepare_rigid_info_map();
 		cc_index_.commit(
+		    ConstTopologyGraphView{topology_},
 		    std::bind_front(&PhysicsLegoGraph::build_cc_data, this),
 		    std::bind_front(&PhysicsLegoGraph::update_cc_data, this));
-		constraint_scheduler_.commit();
-		filtering_reset_.commit();
+		constraint_scheduler_.commit(ConstTopologyGraphView{topology_},
+		                             ConstraintSchedulingPolicy{});
+		filtering_reset_.commit(ConstTopologyGraphView{topology_});
 
 		// Do not check in_simulation_step_ here because sometimes do_post_step is not called,
 		// e.g. when Isaaclab is resumed from pause
@@ -826,7 +826,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 	PhysicsShapeMapping shape_mapping_;
 	PhysicsComponentIndex cc_index_;
 	PhysicsConstraintScheduler constraint_scheduler_;
-	PhysicsFilteringResetAggregator filtering_reset_;
+	FilteringResetAggregator filtering_reset_;
 	SimOutputData sim_out_;
 	PartValidationQueue parts_to_validate_;
 	PartRigidInfoMap part_rigid_info_map_;
@@ -926,8 +926,10 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 			cc_data.breakage_state = nullptr;
 			return;
 		}
-		cc_data.breakage_system = std::make_unique<BreakageSystem>(
-		    breakage_checker_.build_system(topology_, cc_data.representative));
+		auto topology_view = TopologyView{topology_};
+		cc_data.breakage_system =
+		    std::make_unique<BreakageSystem>(breakage_checker_.build_system(
+		        topology_view, cc_data.representative));
 		BreakageInitialInput initial_input =
 		    prepare_breakage_input<BreakageInitialInput>(cc_data);
 		cc_data.breakage_state = std::make_unique<BreakageState>(
@@ -1099,17 +1101,18 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 		const auto &[stud_if, hole_if] = seed.csref;
 		const auto &[stud_pid, stud_iface] = stud_if;
 		const auto &[hole_pid, hole_iface] = hole_if;
-		if (topology_.is_connected(stud_pid, hole_pid)) {
+		auto topology_view = TopologyView{topology_};
+		if (topology_view.is_connected(stud_pid, hole_pid)) {
 			// Already connected, skip
 			return {};
 		}
 		InterfaceBinMap bin_a;
-		bin_a.add_component(topology_, stud_pid);
+		bin_a.add_component(topology_view, stud_pid);
 		InterfaceBinMap bin_b;
-		bin_b.add_component(topology_, hole_pid);
+		bin_b.add_component(topology_view, hole_pid);
 		Transformd T_a_b = seed.conn_seg.compute_transform(
-		    topology_.interface_spec_at(stud_if),
-		    topology_.interface_spec_at(hole_if));
+		    topology_view.interface_spec_at(stud_if),
+		    topology_view.interface_spec_at(hole_if));
 		std::vector<PendingAssembly> closure;
 		bool seed_found = false;
 		bin_a.for_each_induced_between(

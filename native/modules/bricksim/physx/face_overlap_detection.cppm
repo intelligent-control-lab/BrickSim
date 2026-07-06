@@ -3,6 +3,7 @@ export module bricksim.physx.face_overlap_detection;
 import std;
 import bricksim.core.parts;
 import bricksim.core.topology;
+import bricksim.core.topology_capabilities;
 import bricksim.physx.overlap_detection;
 import bricksim.utils.transforms;
 import bricksim.utils.bbox;
@@ -10,7 +11,7 @@ import bricksim.vendor;
 
 namespace bricksim {
 
-export template <class G> class FacePatch {
+export class FacePatch {
   public:
 	FacePatch(PartId pid, const Transformd &T_part,
 	          FaceSpecLike auto &&face_spec)
@@ -51,12 +52,15 @@ export template <class G> class FacePatch {
 	std::vector<Eigen::Vector2d> polygon_;
 };
 
-export template <class G>
-void for_each_overlapping_face_pairs(const G &g, PartId root, auto &&consumer) {
-	PlanarPatchBinMap<FacePatch<G>> bins;
+export using FacePatchBinMap = PlanarPatchBinMap<FacePatch>;
+
+export void for_each_overlapping_face_pairs(
+    const TopologyViewCapability auto &topology, PartId root,
+    std::invocable<const FacePatchBinMap::OverlapPatchPair &> auto &&consumer) {
+	FacePatchBinMap bins;
 	for (auto [pid, T_root_part] :
-	     g.component_view(root).topology_transforms()) {
-		g.parts().visit(pid, [&](const auto &pw) {
+	     topology.component_view(root).topology_transforms()) {
+		topology.parts().visit(pid, [&](const auto &pw) {
 			for (const auto &face : pw.wrapped().faces()) {
 				bins.insert({pid, T_root_part, face});
 			}

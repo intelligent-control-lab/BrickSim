@@ -3,6 +3,9 @@ import bricksim.core.topology;
 import bricksim.core.connection_bundles;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
+import bricksim.core.topology_capabilities;
+import bricksim.core.topology_selection;
+import bricksim.core.env_capabilities;
 import bricksim.core.parts;
 import bricksim.core.custom_part;
 import bricksim.core.units;
@@ -40,6 +43,77 @@ static InterfaceSpec mk_hole(InterfaceId id, BrickUnit L, BrickUnit W,
 }
 
 using G = LegoGraph<PartList<CustomPart>>; // single-type graph (CustomPart)
+struct MissingTopologyViewCapability {};
+struct FalseTopologyViewCapability {
+	static constexpr bool HasTopologyViewCapability = false;
+};
+
+class EnvTestView : public TopologyView<G> {
+  public:
+	explicit EnvTestView(G &g, std::vector<PartId> env_parts,
+	                     std::vector<ConnSegId> env_conns)
+	    : TopologyView<G>{g}, env_parts_{std::move(env_parts)},
+	      env_conns_{std::move(env_conns)} {}
+
+	std::generator<PartId> parts_in_env(this const EnvTestView self,
+	                                    EnvId env_id) {
+		if (env_id != 0) {
+			co_return;
+		}
+		for (PartId pid : self.env_parts_) {
+			co_yield pid;
+		}
+	}
+
+	std::generator<ConnSegId> conns_in_env(this const EnvTestView self,
+	                                       EnvId env_id) {
+		if (env_id != 0) {
+			co_return;
+		}
+		for (ConnSegId csid : self.env_conns_) {
+			co_yield csid;
+		}
+	}
+
+	EnvId part_env_id(PartId pid) const {
+		return std::ranges::find(env_parts_, pid) == env_parts_.end()
+		           ? RootEnvId
+		           : 0;
+	}
+
+	EnvId conn_env_id(ConnSegId csid) const {
+		return std::ranges::find(env_conns_, csid) == env_conns_.end()
+		           ? RootEnvId
+		           : 0;
+	}
+
+  private:
+	std::vector<PartId> env_parts_;
+	std::vector<ConnSegId> env_conns_;
+};
+
+static_assert(TopologyViewCapability<TopologyView<G>>);
+static_assert(TopologyViewCapability<TopologyView<const G>>);
+static_assert(!TopologyViewCapability<MissingTopologyViewCapability>);
+static_assert(!TopologyViewCapability<FalseTopologyViewCapability>);
+static_assert(MutableTopologyViewCapability<TopologyView<G>>);
+static_assert(!MutableTopologyViewCapability<TopologyView<const G>>);
+static_assert(MutableTopologyViewCapability<const TopologyView<G>>);
+static_assert(!MutableTopologyViewCapability<const TopologyView<const G>>);
+static_assert(TopologySelectionFor<AllSelection, TopologyView<G>>);
+static_assert(
+    TopologySelectionFor<ComponentSelection<PartId>, TopologyView<G>>);
+static_assert(TopologySelectionFor<AllSelection, TopologyView<const G>>);
+static_assert(
+    TopologySelectionFor<ComponentSelection<PartId>, TopologyView<const G>>);
+static_assert(TopologySelectionFor<AllSelection, const TopologyView<G>>);
+static_assert(
+    TopologySelectionFor<ComponentSelection<PartId>, const TopologyView<G>>);
+static_assert(TopologySelectionFor<AllSelection, const TopologyView<const G>>);
+static_assert(TopologySelectionFor<ComponentSelection<PartId>,
+                                   const TopologyView<const G>>);
+static_assert(EnvIdCapability<EnvTestView>);
+static_assert(TopologySelectionFor<EnvSelection, EnvTestView>);
 
 // Build a tiny graph with two parts (pid 0 and 1) and optional third isolated
 static void build_three_parts(G &g) {
@@ -74,8 +148,9 @@ static InterfaceRef IR(PartId pid, InterfaceId iid) {
 
 // Collect connected components as sorted PartId sets for easy comparison
 static std::vector<std::vector<PartId>> collect_components(const G &g) {
+	TopologyView view(g);
 	std::vector<std::vector<PartId>> comps;
-	for (auto comp : g.components()) {
+	for (auto comp : view.components()) {
 		std::vector<PartId> verts;
 		for (PartId pid : comp.vertices()) {
 			verts.push_back(pid);
@@ -95,18 +170,19 @@ static std::vector<std::vector<PartId>> collect_components(const G &g) {
 static void test_find_interface_spec_and_lookup_visit() {
 	G g; // default resource is fine here
 	build_three_parts(g);
+	TopologyView view(g);
 
 	// find_interface_spec: existing and missing
-	auto s0 = g.find_interface_spec(IR(0, 10));
-	auto h0 = g.find_interface_spec(IR(0, 20));
-	auto missing = g.find_interface_spec(IR(0, 999));
+	auto s0 = view.find_interface_spec(IR(0, 10));
+	auto h0 = view.find_interface_spec(IR(0, 20));
+	auto missing = view.find_interface_spec(IR(0, 999));
 	assert(s0 && s0->type == InterfaceType::Stud);
 	assert(h0 && h0->type == InterfaceType::Hole);
 	assert(!missing);
 
 	// part_path: same vertex yields an empty sequence
 	int steps_same = 0;
-	for (auto [a, b] : g.part_path<PartId>(0, 0)) {
+	for (auto [a, b] : view.part_path<PartId>(0, 0)) {
 		(void)a;
 		(void)b;
 		++steps_same;
@@ -117,7 +193,7 @@ static void test_find_interface_spec_and_lookup_visit() {
 	bool ex_caught = false;
 	int steps_missing = 0;
 	try {
-		for (auto [a, b] : g.part_path<PartId>(PartId{123456u}, PartId{0})) {
+		for (auto [a, b] : view.part_path<PartId>(PartId{123456u}, PartId{0})) {
 			(void)a;
 			(void)b;
 			++steps_missing;
@@ -129,21 +205,22 @@ static void test_find_interface_spec_and_lookup_visit() {
 	assert(steps_missing == 0);
 
 	// lookup_topology_transform: identity for u==v; nullopt for unconnected pair
-	auto T00 = g.lookup_topology_transform<PartId>(0, 0);
+	auto T00 = view.lookup_topology_transform<PartId>(0, 0);
 	assert(T00.has_value() && SE3d{}.almost_equal(*T00, SE3d{}.identity()));
-	auto T01 = g.lookup_topology_transform<PartId>(0, 1);
+	auto T01 = view.lookup_topology_transform<PartId>(0, 1);
 	assert(!T01.has_value());
 }
 
 static void test_part_bfs_invalid_and_isolated() {
 	G g;
 	build_three_parts(g); // three isolated parts; no connections yet
+	TopologyView view(g);
 
 	// Helper to collect BFS traversal from a given start part id
 	auto collect_bfs = [&](PartId start) {
 		std::vector<PartId> order;
 		std::unordered_map<PartId, Transformd> transforms;
-		for (auto [pid, T] : g.component_view(start).topology_transforms()) {
+		for (auto [pid, T] : view.component_view(start).topology_transforms()) {
 			order.push_back(pid);
 			// part_bfs must not visit a part twice
 			assert(!transforms.contains(pid));
@@ -176,7 +253,7 @@ static void test_part_bfs_invalid_and_isolated() {
 	std::size_t count_invalid = 0;
 	try {
 		for (auto [pid, T] :
-		     g.component_view(PartId{9999}).topology_transforms()) {
+		     view.component_view(PartId{9999}).topology_transforms()) {
 			(void)pid;
 			(void)T;
 			++count_invalid;
@@ -201,11 +278,12 @@ static void test_part_bfs_matches_lookup_topology_transform() {
 
 	assert(g.connect(IR(0, 10), IR(1, 21), cs01));
 	assert(g.connect(IR(1, 11), IR(2, 31), cs12));
+	TopologyView view(g);
 
 	auto check_from = [&](PartId start) {
 		std::vector<PartId> order;
 		std::unordered_map<PartId, Transformd> seen;
-		for (auto [pid, T] : g.component_view(start).topology_transforms()) {
+		for (auto [pid, T] : view.component_view(start).topology_transforms()) {
 			// BFS should not revisit nodes
 			assert(!seen.contains(pid));
 			seen.emplace(pid, T);
@@ -226,7 +304,8 @@ static void test_part_bfs_matches_lookup_topology_transform() {
 		for (PartId pid : {PartId{0}, PartId{1}, PartId{2}}) {
 			auto it = seen.find(pid);
 			assert(it != seen.end());
-			auto T_expected = g.lookup_topology_transform<PartId>(start, pid);
+			auto T_expected =
+			    view.lookup_topology_transform<PartId>(start, pid);
 			assert(T_expected.has_value());
 			assert(SE3d{}.almost_equal(it->second, *T_expected));
 		}
@@ -248,17 +327,18 @@ static void test_component_view_accepts_and_returns_part_keys() {
 
 	assert(g.connect(IR(0, 10), IR(1, 21), cs01));
 	assert(g.connect(IR(1, 11), IR(2, 31), cs12));
+	TopologyView view(g);
 
 	DgVertexId dg0 = g.parts().template key_of<DgVertexId>(PartId{0});
 	DgVertexId dg1 = g.parts().template key_of<DgVertexId>(PartId{1});
 	DgVertexId dg2 = g.parts().template key_of<DgVertexId>(PartId{2});
 
-	assert(g.is_connected(dg0, dg2));
-	assert(g.component_view(dg0).root() == PartId{0});
-	assert(g.component_view(dg0).root<DgVertexId>() == dg0);
+	assert(view.is_connected(dg0, dg2));
+	assert(view.component_view(dg0).root() == PartId{0});
+	assert(view.component_view(dg0).root<DgVertexId>() == dg0);
 
 	std::vector<DgVertexId> vertices;
-	for (DgVertexId dgid : g.component_view(dg0).vertices<DgVertexId>()) {
+	for (DgVertexId dgid : view.component_view(dg0).vertices<DgVertexId>()) {
 		vertices.push_back(dgid);
 	}
 	assert(vertices.size() == 3);
@@ -267,7 +347,7 @@ static void test_component_view_accepts_and_returns_part_keys() {
 	assert(std::ranges::find(vertices, dg2) != vertices.end());
 
 	std::vector<DgVertexId> entry_vertices;
-	for (auto entry : g.component_view(dg0).parts()) {
+	for (auto entry : view.component_view(dg0).parts()) {
 		entry_vertices.push_back(entry.key<DgVertexId>());
 		entry.visit([](const auto &pw) { assert(pw.wrapped().mass() > 0.0); });
 	}
@@ -277,18 +357,64 @@ static void test_component_view_accepts_and_returns_part_keys() {
 	assert(std::ranges::find(entry_vertices, dg1) != entry_vertices.end());
 	assert(std::ranges::find(entry_vertices, dg2) != entry_vertices.end());
 
+	auto mutable_cc = view.component_view(dg0);
+	std::vector<DgVertexId> mutable_entry_vertices;
+	for (TopologyView<G>::PartEntry entry : mutable_cc.parts()) {
+		mutable_entry_vertices.push_back(entry.key<DgVertexId>());
+	}
+	assert(mutable_entry_vertices.size() == 3);
+	assert(std::ranges::find(mutable_entry_vertices, dg0) !=
+	       mutable_entry_vertices.end());
+	assert(std::ranges::find(mutable_entry_vertices, dg1) !=
+	       mutable_entry_vertices.end());
+	assert(std::ranges::find(mutable_entry_vertices, dg2) !=
+	       mutable_entry_vertices.end());
+
+	std::vector<ConnSegId> mutable_conn_entry_ids;
+	for (TopologyView<G>::ConnSegEntry entry :
+	     mutable_cc.connection_segments()) {
+		mutable_conn_entry_ids.push_back(entry.template key<ConnSegId>());
+		entry.value().wrapped().offset = Eigen::Vector2i{7, 0};
+	}
+	assert(mutable_conn_entry_ids.size() == 2);
+	for (ConnSegId csid : mutable_conn_entry_ids) {
+		assert(view.connection_segment_at(csid).wrapped().offset ==
+		       Eigen::Vector2i(7, 0));
+	}
+
+	const G &read_graph = g;
+	TopologyView read_view(read_graph);
+	auto read_cc = read_view.component_view(dg0);
+	std::vector<DgVertexId> read_entry_vertices;
+	for (TopologyView<const G>::PartConstEntry entry : read_cc.parts()) {
+		read_entry_vertices.push_back(entry.key<DgVertexId>());
+	}
+	assert(read_entry_vertices.size() == 3);
+	assert(std::ranges::find(read_entry_vertices, dg0) !=
+	       read_entry_vertices.end());
+	assert(std::ranges::find(read_entry_vertices, dg1) !=
+	       read_entry_vertices.end());
+	assert(std::ranges::find(read_entry_vertices, dg2) !=
+	       read_entry_vertices.end());
+
+	std::vector<ConnSegId> read_conn_entry_ids;
+	for (TopologyView<const G>::ConnSegConstEntry entry :
+	     read_cc.connection_segments()) {
+		read_conn_entry_ids.push_back(entry.template key<ConnSegId>());
+	}
+	assert(read_conn_entry_ids.size() == 2);
+
 	std::size_t tree_edge_count = 0;
-	for (auto [u, v] : g.component_view(dg0).edges<DgVertexId>(
-	         /*tree_only=*/true)) {
-		assert(g.is_connected(u, v));
+	for (auto [u, v] : view.component_view(dg0).tree_edges<DgVertexId>()) {
+		assert(view.is_connected(u, v));
 		++tree_edge_count;
 	}
 	assert(tree_edge_count == 2);
 
 	std::size_t transform_count = 0;
 	for (auto [dgid, T] :
-	     g.component_view(dg0).topology_transforms<DgVertexId>()) {
-		auto expected = g.lookup_topology_transform(dg0, dgid);
+	     view.component_view(dg0).topology_transforms<DgVertexId>()) {
+		auto expected = view.lookup_topology_transform(dg0, dgid);
 		assert(expected.has_value());
 		assert(SE3d{}.almost_equal(T, *expected));
 		++transform_count;
@@ -297,11 +423,338 @@ static void test_component_view_accepts_and_returns_part_keys() {
 
 	bool ex_caught = false;
 	try {
-		(void)g.component_view(DgVertexId{999999});
+		(void)view.component_view(DgVertexId{999999});
 	} catch (const std::out_of_range &) {
 		ex_caught = true;
 	}
 	assert(ex_caught);
+}
+
+static void test_topology_adaptor_generators_survive_temporaries() {
+	G g;
+	build_three_parts(g);
+
+	ConnectionSegment cs01{};
+	cs01.offset = Eigen::Vector2i{1, 0};
+	ConnectionSegment cs12{};
+	cs12.offset = Eigen::Vector2i{0, 1};
+
+	assert(g.connect(IR(0, 10), IR(1, 21), cs01));
+	assert(g.connect(IR(1, 11), IR(2, 31), cs12));
+	TopologyView view(g);
+
+	DgVertexId dg0 = g.parts().template key_of<DgVertexId>(PartId{0});
+	DgVertexId dg1 = g.parts().template key_of<DgVertexId>(PartId{1});
+	DgVertexId dg2 = g.parts().template key_of<DgVertexId>(PartId{2});
+
+	auto vertices = view.component_view(dg0).vertices<DgVertexId>();
+	std::vector<DgVertexId> vertex_ids;
+	for (DgVertexId dgid : vertices) {
+		vertex_ids.push_back(dgid);
+	}
+	assert(vertex_ids.size() == 3);
+	assert(std::ranges::find(vertex_ids, dg0) != vertex_ids.end());
+	assert(std::ranges::find(vertex_ids, dg1) != vertex_ids.end());
+	assert(std::ranges::find(vertex_ids, dg2) != vertex_ids.end());
+
+	auto parts = view.component_view(dg0).parts();
+	std::vector<DgVertexId> part_entry_ids;
+	for (TopologyView<G>::PartEntry entry : parts) {
+		part_entry_ids.push_back(entry.key<DgVertexId>());
+	}
+	assert(part_entry_ids.size() == 3);
+	assert(std::ranges::find(part_entry_ids, dg0) != part_entry_ids.end());
+	assert(std::ranges::find(part_entry_ids, dg1) != part_entry_ids.end());
+	assert(std::ranges::find(part_entry_ids, dg2) != part_entry_ids.end());
+
+	auto edges = view.component_view(dg0).edges<DgVertexId>();
+	std::size_t edge_count = 0;
+	for (auto [u, v] : edges) {
+		assert(view.is_connected(u, v));
+		++edge_count;
+	}
+	assert(edge_count == 2);
+
+	auto tree_edges = view.component_view(dg0).tree_edges<DgVertexId>();
+	std::size_t tree_edge_count = 0;
+	for (auto [u, v] : tree_edges) {
+		assert(view.is_connected(u, v));
+		++tree_edge_count;
+	}
+	assert(tree_edge_count == 2);
+
+	auto transforms =
+	    view.component_view(dg0).topology_transforms<DgVertexId>();
+	std::size_t transform_count = 0;
+	for (auto [dgid, T] : transforms) {
+		auto expected = view.lookup_topology_transform(dg0, dgid);
+		assert(expected.has_value());
+		assert(SE3d{}.almost_equal(T, *expected));
+		++transform_count;
+	}
+	assert(transform_count == 3);
+
+	auto conn_segs = view.component_view(dg0).connection_segments();
+	std::vector<ConnSegId> conn_seg_ids;
+	for (TopologyView<G>::ConnSegEntry entry : conn_segs) {
+		conn_seg_ids.push_back(entry.template key<ConnSegId>());
+		entry.value().wrapped().offset = Eigen::Vector2i{3, 0};
+	}
+	assert(conn_seg_ids.size() == 2);
+	for (ConnSegId csid : conn_seg_ids) {
+		assert(view.connection_segment_at(csid).wrapped().offset ==
+		       Eigen::Vector2i(3, 0));
+	}
+
+	auto path = TopologyView{g}.part_path<PartId>(PartId{0}, PartId{2});
+	std::size_t path_edge_count = 0;
+	for (auto [u, v] : path) {
+		assert(view.is_connected(u, v));
+		++path_edge_count;
+	}
+	assert(path_edge_count == 2);
+
+	auto components = TopologyView{g}.components();
+	std::size_t component_count = 0;
+	for (auto cc : components) {
+		assert(cc.size() == 3);
+		assert(cc.root() == PartId{0});
+		++component_count;
+	}
+	assert(component_count == 1);
+}
+
+static void test_topology_selection_generators_survive_temporaries() {
+	G g;
+	build_three_parts(g);
+
+	ConnectionSegment cs01{};
+	ConnectionSegment cs12{};
+	assert(g.connect(IR(0, 10), IR(1, 21), cs01));
+	assert(g.connect(IR(1, 11), IR(2, 31), cs12));
+
+	TopologyView view(g);
+
+	auto all_roots = (TopologyView{g} | AllSelection{}).roots();
+	std::vector<PartId> root_ids;
+	for (PartId pid : all_roots) {
+		root_ids.push_back(pid);
+	}
+	assert(root_ids.size() == 1);
+	assert(view.component_view(root_ids.front()).size() == 3);
+
+	auto component_part_ids =
+	    (TopologyView{g} | ComponentSelection{PartId{0}}).part_ids();
+	std::vector<PartId> part_ids;
+	for (PartId pid : component_part_ids) {
+		part_ids.push_back(pid);
+	}
+	std::sort(part_ids.begin(), part_ids.end());
+	assert((part_ids == std::vector<PartId>{0, 1, 2}));
+
+	auto component_part_entries =
+	    (TopologyView{g} | ComponentSelection{PartId{0}}).part_entries();
+	std::vector<PartId> part_entry_ids;
+	for (TopologyView<G>::PartEntry entry : component_part_entries) {
+		part_entry_ids.push_back(entry.template key<PartId>());
+	}
+	std::sort(part_entry_ids.begin(), part_entry_ids.end());
+	assert(part_entry_ids == part_ids);
+
+	auto component_conn_ids = (TopologyView{g} | ComponentSelection{PartId{0}})
+	                              .connection_segment_ids();
+	std::vector<ConnSegId> conn_ids;
+	for (ConnSegId csid : component_conn_ids) {
+		conn_ids.push_back(csid);
+	}
+	std::sort(conn_ids.begin(), conn_ids.end());
+	assert(conn_ids.size() == 2);
+
+	auto component_conn_entries =
+	    (TopologyView{g} | ComponentSelection{PartId{0}})
+	        .connection_segment_entries();
+	std::vector<ConnSegId> conn_entry_ids;
+	for (auto &entry : component_conn_entries) {
+		conn_entry_ids.push_back(entry.template key<ConnSegId>());
+		entry.value().wrapped().offset = Eigen::Vector2i{4, 0};
+	}
+	std::sort(conn_entry_ids.begin(), conn_entry_ids.end());
+	assert(conn_entry_ids == conn_ids);
+	for (ConnSegId csid : conn_ids) {
+		assert(view.connection_segment_at(csid).wrapped().offset ==
+		       Eigen::Vector2i(4, 0));
+	}
+
+	EnvTestView env_view{g, {1, 0, 2}, conn_ids};
+	auto env_part_ids = (env_view | EnvSelection{0}).part_ids();
+	std::vector<PartId> env_part_id_values;
+	for (PartId pid : env_part_ids) {
+		env_part_id_values.push_back(pid);
+	}
+	std::sort(env_part_id_values.begin(), env_part_id_values.end());
+	assert(env_part_id_values == part_ids);
+
+	auto env_part_entries = (env_view | EnvSelection{0}).part_entries();
+	std::vector<PartId> env_part_entry_ids;
+	for (TopologyView<G>::PartEntry entry : env_part_entries) {
+		env_part_entry_ids.push_back(entry.template key<PartId>());
+	}
+	std::sort(env_part_entry_ids.begin(), env_part_entry_ids.end());
+	assert(env_part_entry_ids == part_ids);
+
+	auto env_conn_ids = (env_view | EnvSelection{0}).connection_segment_ids();
+	std::vector<ConnSegId> env_conn_id_values;
+	for (ConnSegId csid : env_conn_ids) {
+		env_conn_id_values.push_back(csid);
+	}
+	std::sort(env_conn_id_values.begin(), env_conn_id_values.end());
+	assert(env_conn_id_values == conn_ids);
+
+	auto env_conn_entries =
+	    (env_view | EnvSelection{0}).connection_segment_entries();
+	std::vector<ConnSegId> env_conn_entry_ids;
+	for (auto &entry : env_conn_entries) {
+		env_conn_entry_ids.push_back(entry.template key<ConnSegId>());
+		entry.value().wrapped().offset = Eigen::Vector2i{5, 0};
+	}
+	std::sort(env_conn_entry_ids.begin(), env_conn_entry_ids.end());
+	assert(env_conn_entry_ids == conn_ids);
+	for (ConnSegId csid : conn_ids) {
+		assert(view.connection_segment_at(csid).wrapped().offset ==
+		       Eigen::Vector2i(5, 0));
+	}
+
+	auto env_roots = (env_view | EnvSelection{0}).roots();
+	std::vector<PartId> env_root_ids;
+	for (PartId pid : env_roots) {
+		env_root_ids.push_back(pid);
+	}
+	assert(env_root_ids.size() == 1);
+	assert(view.component_view(env_root_ids.front()).size() == 3);
+}
+
+static void test_topology_selection_entries() {
+	G g;
+	build_three_parts(g);
+
+	ConnectionSegment cs01{};
+	assert(g.connect(IR(0, 10), IR(1, 21), cs01));
+
+	TopologyView view(g);
+	auto all = view | AllSelection{};
+	std::vector<PartId> part_ids;
+	for (PartId pid : all.part_ids()) {
+		part_ids.push_back(pid);
+	}
+	std::sort(part_ids.begin(), part_ids.end());
+
+	std::vector<PartId> part_entry_ids;
+	for (auto entry : all.part_entries()) {
+		part_entry_ids.push_back(entry.template key<PartId>());
+	}
+	std::sort(part_entry_ids.begin(), part_entry_ids.end());
+	assert(part_entry_ids == part_ids);
+
+	std::vector<ConnSegId> conn_ids;
+	for (ConnSegId csid : all.connection_segment_ids()) {
+		conn_ids.push_back(csid);
+	}
+	std::sort(conn_ids.begin(), conn_ids.end());
+
+	std::vector<ConnSegId> conn_entry_ids;
+	for (auto &entry : all.connection_segment_entries()) {
+		conn_entry_ids.push_back(entry.template key<ConnSegId>());
+		entry.value().wrapped().offset = Eigen::Vector2i{1, 0};
+	}
+	std::sort(conn_entry_ids.begin(), conn_entry_ids.end());
+	assert(conn_entry_ids == conn_ids);
+	assert(view.connection_segment_at(conn_ids.front()).wrapped().offset ==
+	       Eigen::Vector2i(1, 0));
+
+	const TopologyView const_view(g);
+	const_view.connection_segment_at(conn_ids.front()).wrapped().offset =
+	    Eigen::Vector2i{2, 0};
+	assert(view.connection_segment_at(conn_ids.front()).wrapped().offset ==
+	       Eigen::Vector2i(2, 0));
+
+	const auto const_all = const_view | AllSelection{};
+	std::vector<PartId> const_part_entry_ids;
+	for (auto entry : const_all.part_entries()) {
+		const_part_entry_ids.push_back(entry.template key<PartId>());
+	}
+	std::sort(const_part_entry_ids.begin(), const_part_entry_ids.end());
+	assert(const_part_entry_ids == part_ids);
+
+	std::vector<ConnSegId> const_conn_entry_ids;
+	for (auto &entry : const_all.connection_segment_entries()) {
+		const_conn_entry_ids.push_back(entry.template key<ConnSegId>());
+		entry.value().wrapped().offset = Eigen::Vector2i{3, 0};
+	}
+	std::sort(const_conn_entry_ids.begin(), const_conn_entry_ids.end());
+	assert(const_conn_entry_ids == conn_ids);
+	assert(view.connection_segment_at(conn_ids.front()).wrapped().offset ==
+	       Eigen::Vector2i(3, 0));
+
+	const auto const_component = const_view | ComponentSelection{PartId{0}};
+	for (auto &entry : const_component.connection_segment_entries()) {
+		entry.value().wrapped().offset = Eigen::Vector2i{4, 0};
+	}
+	assert(view.connection_segment_at(conn_ids.front()).wrapped().offset ==
+	       Eigen::Vector2i(4, 0));
+
+	const G &read_graph = g;
+	TopologyView read_view(read_graph);
+	auto read_all = read_view | AllSelection{};
+	std::vector<ConnSegId> read_conn_entry_ids;
+	for (const auto &entry : read_all.connection_segment_entries()) {
+		read_conn_entry_ids.push_back(entry.template key<ConnSegId>());
+	}
+	std::sort(read_conn_entry_ids.begin(), read_conn_entry_ids.end());
+	assert(read_conn_entry_ids == conn_ids);
+
+	auto read_component = read_view | ComponentSelection{PartId{0}};
+	std::vector<PartId> read_component_entry_ids;
+	for (TopologyView<const G>::PartConstEntry entry :
+	     read_component.part_entries()) {
+		read_component_entry_ids.push_back(entry.template key<PartId>());
+	}
+	std::sort(read_component_entry_ids.begin(), read_component_entry_ids.end());
+	assert((read_component_entry_ids == std::vector<PartId>{0, 1}));
+
+	std::vector<ConnSegId> read_component_conn_entry_ids;
+	for (TopologyView<const G>::ConnSegConstEntry entry :
+	     read_component.connection_segment_entries()) {
+		read_component_conn_entry_ids.push_back(
+		    entry.template key<ConnSegId>());
+	}
+	assert(read_component_conn_entry_ids.size() == 1);
+	assert(read_component_conn_entry_ids.front() == conn_ids.front());
+
+	auto component = view | ComponentSelection{PartId{0}};
+	std::vector<PartId> component_entry_ids;
+	for (TopologyView<G>::PartEntry entry : component.part_entries()) {
+		component_entry_ids.push_back(entry.template key<PartId>());
+	}
+	std::sort(component_entry_ids.begin(), component_entry_ids.end());
+	assert((component_entry_ids == std::vector<PartId>{0, 1}));
+
+	std::vector<ConnSegId> component_conn_entry_ids;
+	for (auto &entry : component.connection_segment_entries()) {
+		component_conn_entry_ids.push_back(entry.template key<ConnSegId>());
+		entry.value().wrapped().offset = Eigen::Vector2i{5, 0};
+	}
+	assert(component_conn_entry_ids.size() == 1);
+	assert(component_conn_entry_ids.front() == conn_ids.front());
+	assert(view.connection_segment_at(conn_ids.front()).wrapped().offset ==
+	       Eigen::Vector2i(5, 0));
+
+	auto isolated = view | ComponentSelection{PartId{2}};
+	int isolated_conn_entries = 0;
+	for (auto &entry : isolated.connection_segment_entries()) {
+		(void)entry;
+		++isolated_conn_entries;
+	}
+	assert(isolated_conn_entries == 0);
 }
 
 // components(): empty graph and graph with isolated parts
@@ -679,6 +1132,9 @@ int main() {
 	test_part_bfs_invalid_and_isolated();
 	test_part_bfs_matches_lookup_topology_transform();
 	test_component_view_accepts_and_returns_part_keys();
+	test_topology_adaptor_generators_survive_temporaries();
+	test_topology_selection_generators_survive_temporaries();
+	test_topology_selection_entries();
 	test_components_empty_and_singletons();
 	test_components_with_connections();
 	test_components_after_removals();

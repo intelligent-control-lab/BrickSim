@@ -6,6 +6,8 @@ import bricksim.core.brick_part;
 import bricksim.core.units;
 import bricksim.core.topology;
 import bricksim.core.connections;
+import bricksim.core.topology_graph;
+import bricksim.core.topology_capabilities;
 import bricksim.usd.usd_graph;
 import bricksim.utils.type_list;
 import bricksim.utils.usd_envs;
@@ -277,7 +279,8 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 		    [&](PartId pid) { return g.part_env_id(pid) == env_id; },
 		    [&](ConnSegId csid) { return g.conn_env_id(csid) == env_id; });
 
-		for (auto cc : g.topology().components()) {
+		auto topology_view = TopologyView{g.topology()};
+		for (auto cc : topology_view.components()) {
 			PartId pid = cc.root();
 			if (g.part_env_id(pid) != env_id) {
 				continue;
@@ -474,9 +477,11 @@ aligned_generator<std::pair<PartId, Transformd>> structure_transforms(
 		co_return;
 	}
 	PartId root = it_root->second;
+	auto topology_view = TopologyView{g};
 	// 1. Visit the root CC, T_root_ref is not needed here
 	std::unordered_set<PartId> visited;
-	for (auto [u, T_root_u] : g.component_view(root).topology_transforms()) {
+	for (auto [u, T_root_u] :
+	     topology_view.component_view(root).topology_transforms()) {
 		visited.emplace(u);
 		co_yield {u, T_root_u};
 	}
@@ -488,7 +493,7 @@ aligned_generator<std::pair<PartId, Transformd>> structure_transforms(
 			continue;
 		}
 		PartId u = it_u->second;
-		if (auto T_root_u = g.lookup_topology_transform(root, u)) {
+		if (auto T_root_u = topology_view.lookup_topology_transform(root, u)) {
 			Transformd T_ref_u{as<Eigen::Quaterniond>(jph.rot),
 			                   as<Eigen::Vector3d>(jph.pos)};
 			T_root_ref = (*T_root_u) * inverse(T_ref_u);
@@ -513,7 +518,8 @@ aligned_generator<std::pair<PartId, Transformd>> structure_transforms(
 		Transformd T_ref_u{as<Eigen::Quaterniond>(jph.rot),
 		                   as<Eigen::Vector3d>(jph.pos)};
 		Transformd T_root_u = *T_root_ref * T_ref_u;
-		for (auto [v, T_u_v] : g.component_view(u).topology_transforms()) {
+		for (auto [v, T_u_v] :
+		     topology_view.component_view(u).topology_transforms()) {
 			visited.emplace(v);
 			Transformd T_root_v = T_root_u * T_u_v;
 			co_yield {v, T_root_v};

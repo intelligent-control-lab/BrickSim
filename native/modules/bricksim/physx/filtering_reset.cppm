@@ -2,23 +2,13 @@ export module bricksim.physx.filtering_reset;
 
 import std;
 import bricksim.core.topology;
+import bricksim.core.topology_capabilities;
 import bricksim.vendor;
 
 namespace bricksim {
 
-export template <class G> class FilteringResetAggregator {
-	static_assert(G::PartKeys::template contains<physx::PxRigidDynamic *>,
-	              "FilteringResetAggregator: G must have physx::PxRigidDynamic "
-	              "* as part key");
-
-  private:
-	const G &topology_;
-	std::unordered_set<PartId> reqs_;
-
+export class FilteringResetAggregator {
   public:
-	explicit FilteringResetAggregator(const G &topology)
-	    : topology_{topology} {}
-
 	void mark_for_reset(PartId pid) {
 		reqs_.insert(pid);
 	}
@@ -27,18 +17,20 @@ export template <class G> class FilteringResetAggregator {
 		reqs_.erase(pid);
 	}
 
-	void commit() {
+	template <TopologyViewCapability View>
+	    requires(View::PartKeys::template contains<physx::PxRigidDynamic *>)
+	void commit(const View &view) {
 		auto &q = reqs_; // alias
 		while (!q.empty()) {
 			PartId u = *q.begin();
 			q.erase(u);
-			if (!topology_.parts().contains(u)) {
+			if (!view.parts().contains(u)) {
 				throw std::runtime_error(
 				    std::format("Part {} not found in topology during "
 				                "filtering reset commit",
 				                u));
 			}
-			for (auto entry : topology_.component_view(u).parts()) {
+			for (auto entry : view.component_view(u).parts()) {
 				PartId v = entry.template key<PartId>();
 				q.erase(v);
 				auto actor = entry.template key<physx::PxRigidDynamic *>();
@@ -46,6 +38,9 @@ export template <class G> class FilteringResetAggregator {
 			}
 		}
 	}
+
+  private:
+	std::unordered_set<PartId> reqs_;
 };
 
 } // namespace bricksim

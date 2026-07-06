@@ -4,6 +4,7 @@ import std;
 import bricksim.core.parts;
 import bricksim.core.connections;
 import bricksim.core.topology;
+import bricksim.core.topology_capabilities;
 import bricksim.physx.face_overlap_detection;
 import bricksim.physx.polygon_clipping;
 import bricksim.physx.osqp;
@@ -658,10 +659,11 @@ export class BreakageChecker {
 	BreakageChecker(const BreakageThresholds &thresholds = {})
 	    : thresholds{thresholds} {}
 
-	template <class Graph>
-	BreakageSystem build_system(const Graph &g, PartId rep) const {
+	BreakageSystem
+	build_system(const TopologyViewCapability auto &topology_view,
+	             PartId rep) const {
 		BreakageSystem sys;
-		auto cc_view = g.component_view(rep);
+		auto cc_view = topology_view.component_view(rep);
 		sys.num_parts_ = static_cast<int>(cc_view.size());
 
 		// COMs in body frame
@@ -683,7 +685,7 @@ export class BreakageChecker {
 			T_CC_parts.emplace_back(T_CC_u);
 			sys.q_CC_.row(index_u) = q_CC_u.coeffs();
 
-			g.parts().visit(u, [&](const auto &pw) {
+			topology_view.parts().visit(u, [&](const auto &pw) {
 				const auto &part = pw.wrapped();
 
 				sys.c_CC_.row(index_u) = t_CC_u + q_CC_u * part.com();
@@ -719,54 +721,58 @@ export class BreakageChecker {
 		std::vector<Triplet<double>> H_triplets;
 		std::vector<Triplet<double>> V_triplets;
 
-		for_each_overlapping_face_pairs(g, rep, [&](const auto &pair) {
-			std::vector<Vector2d> intersection =
-			    convex_polygon_intersection(pair.polygon_u, pair.polygon_v);
-			if (intersection.empty()) {
-				return;
-			}
-			double area = polygon_area(intersection);
-			if (area < 1e-12) {
-				return;
-			}
+		for_each_overlapping_face_pairs(
+		    topology_view, rep, [&](const auto &pair) {
+			    std::vector<Vector2d> intersection =
+			        convex_polygon_intersection(pair.polygon_u, pair.polygon_v);
+			    if (intersection.empty()) {
+				    return;
+			    }
+			    double area = polygon_area(intersection);
+			    if (area < 1e-12) {
+				    return;
+			    }
 
-			PartId pid_i = pair.patch_u.part_id();
-			PartId pid_j = pair.patch_v.part_id();
-			int index_i = sys.pid_to_index_.at(pid_i);
-			int index_j = sys.pid_to_index_.at(pid_j);
+			    PartId pid_i = pair.patch_u.part_id();
+			    PartId pid_j = pair.patch_v.part_id();
+			    int index_i = sys.pid_to_index_.at(pid_i);
+			    int index_j = sys.pid_to_index_.at(pid_j);
 
-			const Transformd &T_CC_fu = pair.patch_u.transform();
-			const auto &[q_CC_fu, t_CC_fu] = T_CC_fu;
-			Vector3d n_hat = q_CC_fu * Vector3d::UnitZ();
-			Vector3d t_CC_com_i = sys.c_CC_.row(index_i);
-			Vector3d t_CC_com_j = sys.c_CC_.row(index_j);
+			    const Transformd &T_CC_fu = pair.patch_u.transform();
+			    const auto &[q_CC_fu, t_CC_fu] = T_CC_fu;
+			    Vector3d n_hat = q_CC_fu * Vector3d::UnitZ();
+			    Vector3d t_CC_com_i = sys.c_CC_.row(index_i);
+			    Vector3d t_CC_com_j = sys.c_CC_.row(index_j);
 
-			for (const Vector2d &vtx : intersection) {
-				int var_idx = static_cast<int>(sys.num_contact_vertices_++);
-				Vector3d x_f =
-				    t_CC_fu + q_CC_fu * Vector3d{vtx.x(), vtx.y(), 0.0};
-				Vector3d r_i = x_f - t_CC_com_i;
-				Vector3d r_j = x_f - t_CC_com_j;
-				Matrix<double, 6, 1> A_i_col;
-				A_i_col.head<3>() = -n_hat;
-				A_i_col.tail<3>() = -r_i.cross(n_hat);
-				Matrix<double, 6, 1> A_j_col;
-				A_j_col.head<3>() = n_hat;
-				A_j_col.tail<3>() = r_j.cross(n_hat);
-				if constexpr (EnableTorqueScaling) {
-					A_i_col.tail<3>() *= inv_L0;
-					A_j_col.tail<3>() *= inv_L0;
-				}
-				add_block_triplets(A_triplets, 6 * index_i, var_idx, A_i_col);
-				add_block_triplets(A_triplets, 6 * index_j, var_idx, A_j_col);
-				int ineq_idx = sys.num_ineq_++;
-				G_triplets.emplace_back(ineq_idx, var_idx, 1.0);
-				Q_triplets.emplace_back(var_idx, var_idx,
-				                        thresholds.ContactRegularization);
-			}
-		});
+			    for (const Vector2d &vtx : intersection) {
+				    int var_idx = static_cast<int>(sys.num_contact_vertices_++);
+				    Vector3d x_f =
+				        t_CC_fu + q_CC_fu * Vector3d{vtx.x(), vtx.y(), 0.0};
+				    Vector3d r_i = x_f - t_CC_com_i;
+				    Vector3d r_j = x_f - t_CC_com_j;
+				    Matrix<double, 6, 1> A_i_col;
+				    A_i_col.head<3>() = -n_hat;
+				    A_i_col.tail<3>() = -r_i.cross(n_hat);
+				    Matrix<double, 6, 1> A_j_col;
+				    A_j_col.head<3>() = n_hat;
+				    A_j_col.tail<3>() = r_j.cross(n_hat);
+				    if constexpr (EnableTorqueScaling) {
+					    A_i_col.tail<3>() *= inv_L0;
+					    A_j_col.tail<3>() *= inv_L0;
+				    }
+				    add_block_triplets(A_triplets, 6 * index_i, var_idx,
+				                       A_i_col);
+				    add_block_triplets(A_triplets, 6 * index_j, var_idx,
+				                       A_j_col);
+				    int ineq_idx = sys.num_ineq_++;
+				    G_triplets.emplace_back(ineq_idx, var_idx, 1.0);
+				    Q_triplets.emplace_back(var_idx, var_idx,
+				                            thresholds.ContactRegularization);
+			    }
+		    });
 
-		for (typename Graph::ConnSegConstEntry cs_entry :
+		for (typename std::remove_cvref_t<
+		         decltype(topology_view)>::ConnSegConstEntry cs_entry :
 		     cc_view.connection_segments()) {
 			int index_k = sys.num_clutches_++;
 			ConnSegId csid = cs_entry.template key<ConnSegId>();
@@ -777,8 +783,10 @@ export class BreakageChecker {
 			    cs_entry.template key<ConnSegRef>();
 			const auto &[stud_pid, stud_ifid] = stud_ifref;
 			const auto &[hole_pid, hole_ifid] = hole_ifref;
-			InterfaceSpec stud_spec = g.interface_spec_at(stud_ifref);
-			InterfaceSpec hole_spec = g.interface_spec_at(hole_ifref);
+			InterfaceSpec stud_spec =
+			    topology_view.interface_spec_at(stud_ifref);
+			InterfaceSpec hole_spec =
+			    topology_view.interface_spec_at(hole_ifref);
 			const ConnectionSegment &cs = cs_entry.value().wrapped();
 			ConnectionOverlap overlap =
 			    cs.compute_overlap(stud_spec, hole_spec);
