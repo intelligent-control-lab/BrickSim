@@ -2,8 +2,10 @@ export module bricksim.usd.arrange;
 
 import std;
 import bricksim.core.topology;
+import bricksim.core.pose_capabilities;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
+import bricksim.usd.usd_graph;
 import bricksim.usd.tokens;
 import bricksim.utils.transforms;
 import bricksim.utils.pack2d_maxrect;
@@ -94,6 +96,7 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 		    "arrange_parts_on_table: structure_ids size must match "
 		    "parts_to_arrange size.");
 	}
+	TopologyView view{g};
 
 	// Compute bin size in cells.
 	const auto &region = config.region;
@@ -109,7 +112,7 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 	// Determine environment id, ensure all parts are in the same env
 	std::optional<std::int64_t> env_id;
 	auto ensure_env = [&](PartId pid) {
-		std::int64_t e = g.part_env_id(pid);
+		std::int64_t e = view.part_env_id(pid);
 		if (env_id) {
 			if (e != *env_id) {
 				throw std::runtime_error(std::format(
@@ -175,11 +178,7 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 		cc.arranged_part_ids.emplace_back(u);
 
 		// Lookup root part pose
-		auto T_env_u = g.part_pose_relative_to_env(u);
-		if (!T_env_u) {
-			throw std::runtime_error(std::format(
-			    "arrange_parts_on_table: part id {} has no pose", u));
-		}
+		Transformd T_env_u = view.template part_pose<Frame::EnvLocal>(u);
 
 		cc.structure_id = structure_ids.empty() ? idx_u : structure_ids[idx_u];
 		StructureInfo *structure;
@@ -193,7 +192,7 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 			    StructureInfo{
 			        .root_cc_idx = cc_idx,
 			        .bbox = {.min = {inf, inf, inf}, .max = {-inf, -inf, -inf}},
-			        .T_env_s = *T_env_u,
+			        .T_env_s = T_env_u,
 			        .valid = false,
 			        .arranged_T_env_s = std::nullopt,
 			    });
@@ -206,7 +205,7 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 		} else {
 			// Compute relative transform to existing structure root
 			structure = &structures_it->second;
-			cc.T_s_root = inverse(structure->T_env_s) * (*T_env_u);
+			cc.T_s_root = inverse(structure->T_env_s) * T_env_u;
 		}
 
 		// Expand the structure's bbox
@@ -259,12 +258,8 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 	};
 	auto add_obstacle_part = [&](PartId pid) {
 		BBox3d bbox_local = get_part_bbox(g, pid);
-		auto T_env_part = g.part_pose_relative_to_env(pid);
-		if (!T_env_part) {
-			throw std::runtime_error(std::format(
-			    "arrange_parts_on_table: part id {} has no pose", pid));
-		}
-		BBox3d bbox_env = bbox_local.transform(*T_env_part);
+		Transformd T_env_part = view.template part_pose<Frame::EnvLocal>(pid);
+		BBox3d bbox_env = bbox_local.transform(T_env_part);
 		BBox2d bbox_env_2d = bbox_env.to_2d();
 		add_obstacle_bbox(bbox_env_2d);
 	};
@@ -272,7 +267,7 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 		add_obstacle_bbox(zone);
 	}
 	if (config.avoid_all_other_parts) {
-		for (PartId pid : g.parts_in_env(*env_id)) {
+		for (PartId pid : view.parts_in_env(*env_id)) {
 			if (!arranged_parts.contains(pid)) {
 				add_obstacle_part(pid);
 			}
@@ -342,7 +337,8 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 		}
 		Transformd T_env_s = *structure.arranged_T_env_s;
 		Transformd T_env_root = T_env_s * cc.T_s_root;
-		g.set_component_transform(cc.root_pid, T_env_root);
+		view.template set_component_pose<Frame::EnvLocal>(cc.root_pid,
+		                                                  T_env_root);
 		result.placed.insert(result.placed.end(), cc.arranged_part_ids.begin(),
 		                     cc.arranged_part_ids.end());
 	}

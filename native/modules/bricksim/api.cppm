@@ -7,11 +7,13 @@ import bricksim.core.units;
 import bricksim.core.topology;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
+import bricksim.core.pose_capabilities;
 import bricksim.core.connections;
 import bricksim.physx.assembly;
 import bricksim.physx.breakage;
 import bricksim.physx.physics_graph;
 import bricksim.usd.arrange;
+import bricksim.usd.usd_graph;
 import bricksim.omni.usd_physics_bridge;
 import bricksim.omni.lego_runtime;
 import bricksim.utils.conversions;
@@ -126,7 +128,8 @@ export PathStr allocate_brick_part(const std::array<BrickUnit, 3> &dimensions,
 	const auto &[pid, path] = *added;
 	if (rot || pos) {
 		Transformd T_env_part = transform_from_arrays(rot, pos);
-		usd_graph().set_component_transform(pid, T_env_part);
+		TopologyView view{usd_graph()};
+		view.set_component_pose<Frame::EnvLocal>(pid, T_env_part);
 	}
 	return path.GetAsString();
 }
@@ -204,13 +207,17 @@ export PathStr create_connection(const PathStr &stud_path, InterfaceId stud_if,
 	    .offset = as<Eigen::Vector2i>(offset),
 	    .yaw = to_c4(yaw),
 	};
-	auto connected = usd_graph().connect(stud_ref, hole_ref, seg);
+	TopologyView view{usd_graph()};
+	auto connected = view.connect(stud_ref, hole_ref, seg);
 	if (!connected) {
 		throw std::runtime_error(std::format(
 		    "Failed to create connection between stud {} and hole {}",
 		    stud_path, hole_path));
 	}
-	const auto &[csid, conn_path] = *connected;
+	ConnSegId csid = *connected;
+	const pxr::SdfPath &conn_path =
+	    usd_topology().connection_segments().template key_of<pxr::SdfPath>(
+	        csid);
 	return conn_path.GetAsString();
 }
 

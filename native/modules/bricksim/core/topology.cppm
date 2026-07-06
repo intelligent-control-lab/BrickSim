@@ -25,7 +25,8 @@ export enum class ConnectError {
 	SelfConnectionDisallowed, // Connecting a part to itself is not allowed.
 	NoOverlap, // The connection does not have positive overlap region.
 	InconsistentTransform, // Two parts are already in the same component, and the transform induced by this new connection doesn't agree with the existing transform.
-	Unspecified, // Any other unspecified error.
+	InconsistentEnv,       // The two parts are in different environments
+	Unspecified,           // Any other unspecified error
 };
 
 } // namespace bricksim

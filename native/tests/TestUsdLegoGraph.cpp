@@ -6,6 +6,8 @@ import bricksim.core.topology;
 import bricksim.core.connections;
 import bricksim.core.connection_bundles;
 import bricksim.core.connection_edit_capabilities;
+import bricksim.core.env_capabilities;
+import bricksim.core.pose_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
@@ -32,6 +34,33 @@ using Parts = PartList<BrickPart>;
 using PartAuthors = type_list<PrototypeBrickAuthor>;
 using PartParsers = type_list<BrickParser>;
 using G = UsdLegoGraph<Parts, PartAuthors, PartParsers>;
+
+template <class ViewArg, class Graph>
+concept TopologyViewConstructibleFrom =
+    requires(Graph &g) { TopologyView<ViewArg>{g}; };
+
+using V = TopologyView<G>;
+using CV = TopologyView<const G>;
+
+static_assert(TopologyViewCapability<V>);
+static_assert(TopologyViewConstructibleFrom<G, G>);
+static_assert(TopologyViewConstructibleFrom<const G, const G>);
+static_assert(!TopologyViewConstructibleFrom<G &, G>);
+static_assert(!TopologyViewConstructibleFrom<const G &, const G>);
+static_assert(!MutableTopologyViewCapability<V>);
+static_assert(EnvIdCapability<V>);
+static_assert(EnvOriginCapability<V>);
+static_assert(PoseReadCapability<V>);
+static_assert(PoseWriteCapability<V>);
+static_assert(ConnectCapability<V>);
+static_assert(DisconnectCapability<V>);
+static_assert(PoseReadCapability<CV>);
+static_assert(!PoseWriteCapability<CV>);
+static_assert(!ConnectCapability<CV>);
+static_assert(!DisconnectCapability<CV>);
+static_assert(PoseWriteCapability<const V>);
+static_assert(ConnectCapability<const V>);
+static_assert(DisconnectCapability<const V>);
 
 static pxr::UsdStageRefPtr make_stage() {
 	pxr::UsdStageRefPtr stage = pxr::UsdStage::CreateInMemory();
@@ -1006,9 +1035,9 @@ static void test_remove_part_with_unrealized_connection() {
 	assert(!contains_path(unreal_parts_after, hole_path));
 }
 
-// connect() should create a managed connection prim and corresponding
-// topology state; disconnect() should tear both down.
-static void test_connect_and_disconnect_realized_graph_api() {
+// TopologyView::connect() should create a managed connection prim and
+// corresponding topology state; disconnect() should tear both down.
+static void test_connect_and_disconnect_realized_view_api() {
 	auto stage = make_stage();
 
 	BrickColor red{255, 0, 0};
@@ -1035,9 +1064,12 @@ static void test_connect_and_disconnect_realized_graph_api() {
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
 
-	auto connPath_opt = g.connect(stud_if, hole_if, cs);
+	V view{g};
+	auto connPath_opt = view.connect(stud_if, hole_if, cs);
 	assert(connPath_opt.has_value());
-	auto [csid, connPath] = *connPath_opt;
+	ConnSegId csid = *connPath_opt;
+	const pxr::SdfPath &connPath =
+	    g.topology().connection_segments().template key_of<pxr::SdfPath>(csid);
 
 	// Graph topology should now have exactly one realized connection.
 	assert(g.topology().connection_segments().size() == 1);
@@ -1077,8 +1109,9 @@ static void test_connect_and_disconnect_realized_graph_api() {
 	assert(g.unrealized_connections().empty());
 }
 
-// connect() given InterfaceRefs that do not map to any existing parts in the
-// topology should return std::nullopt and author no USD connection prim.
+// TopologyView::connect() given InterfaceRefs that do not map to any
+// existing parts in the topology should fail and author no USD connection
+// prim.
 static void test_connect_invalid_interfaces_returns_nullopt() {
 	auto stage = make_stage();
 	G g(stage);
@@ -1087,8 +1120,10 @@ static void test_connect_invalid_interfaces_returns_nullopt() {
 	InterfaceRef bad_hole{PartId{456u}, BrickPart::HoleId};
 	ConnectionSegment cs{};
 
-	auto connPath_opt = g.connect(bad_stud, bad_hole, cs);
+	V view{g};
+	auto connPath_opt = view.connect(bad_stud, bad_hole, cs);
 	assert(!connPath_opt.has_value());
+	assert(connPath_opt.error() == ConnectError::NoSuchInterface);
 }
 
 static void test_connect_cross_env_returns_nullopt_without_pose_changes() {
@@ -1125,27 +1160,24 @@ static void test_connect_cross_env_returns_nullopt_without_pose_changes() {
 	Eigen::Vector3d tB(-0.2, 0.4, 0.1);
 	Transformd T_env_B{qB, tB};
 
-	assert(g.set_component_transform(*pidA, T_env_A) == 1);
-	assert(g.set_component_transform(*pidB, T_env_B) == 1);
-
-	std::optional<Transformd> poseA_before = g.part_pose_relative_to_env(*pidA);
-	std::optional<Transformd> poseB_before = g.part_pose_relative_to_env(*pidB);
-	assert(poseA_before.has_value());
-	assert(poseB_before.has_value());
+	V view{g};
+	view.set_component_pose<Frame::EnvLocal>(*pidA, T_env_A);
+	view.set_component_pose<Frame::EnvLocal>(*pidB, T_env_B);
+	Transformd poseA_before = view.part_pose<Frame::EnvLocal>(*pidA);
+	Transformd poseB_before = view.part_pose<Frame::EnvLocal>(*pidB);
 
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
 	auto connPath_opt =
-	    g.connect(stud_if, hole_if, cs, AlignPolicy::MoveHoleComponent);
+	    view.connect(stud_if, hole_if, cs, AlignPolicy::MoveHoleComponent);
 	assert(!connPath_opt.has_value());
+	assert(connPath_opt.error() == ConnectError::InconsistentEnv);
 
-	std::optional<Transformd> poseA_after = g.part_pose_relative_to_env(*pidA);
-	std::optional<Transformd> poseB_after = g.part_pose_relative_to_env(*pidB);
-	assert(poseA_after.has_value());
-	assert(poseB_after.has_value());
-	assert(SE3d{}.almost_equal(*poseA_before, *poseA_after));
-	assert(SE3d{}.almost_equal(*poseB_before, *poseB_after));
+	Transformd poseA_after = view.part_pose<Frame::EnvLocal>(*pidA);
+	Transformd poseB_after = view.part_pose<Frame::EnvLocal>(*pidB);
+	assert(SE3d{}.almost_equal(poseA_before, poseA_after));
+	assert(SE3d{}.almost_equal(poseB_before, poseB_after));
 
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
@@ -1193,34 +1225,23 @@ static void test_connect_align_move_hole_component() {
 	Eigen::Vector3d tA(0.1, -0.2, 0.3);
 	Transformd T_env_A{qA, tA};
 
-	std::size_t updated = g.set_component_transform(*pidA, T_env_A);
-	// Only A is in its component at this point.
-	assert(updated == 1);
+	V view{g};
+	view.set_component_pose<Frame::EnvLocal>(*pidA, T_env_A);
 
 	// Record the stud's env-local pose before connect.
-	std::optional<Transformd> poseA_before_opt =
-	    g.part_pose_relative_to_env(*pidA);
-	assert(poseA_before_opt.has_value());
-	const Transformd &T_env_A_before = *poseA_before_opt;
+	Transformd T_env_A_before = view.part_pose<Frame::EnvLocal>(*pidA);
 
 	// Connect A (stud) to B (hole) and let connect() move hole's CC.
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
 	auto connPath_opt =
-	    g.connect(stud_if, hole_if, cs, AlignPolicy::MoveHoleComponent);
+	    view.connect(stud_if, hole_if, cs, AlignPolicy::MoveHoleComponent);
 	assert(connPath_opt.has_value());
 
 	// After connect, A's env pose must be unchanged.
-	std::optional<Transformd> poseA_after_opt =
-	    g.part_pose_relative_to_env(*pidA);
-	std::optional<Transformd> poseB_after_opt =
-	    g.part_pose_relative_to_env(*pidB);
-	assert(poseA_after_opt.has_value());
-	assert(poseB_after_opt.has_value());
-
-	const Transformd &T_env_A_after = *poseA_after_opt;
-	const Transformd &T_env_B_after = *poseB_after_opt;
+	Transformd T_env_A_after = view.part_pose<Frame::EnvLocal>(*pidA);
+	Transformd T_env_B_after = view.part_pose<Frame::EnvLocal>(*pidB);
 
 	const auto &[qA_before, tA_before] = T_env_A_before;
 	const auto &[qA_after, tA_after] = T_env_A_after;
@@ -1281,32 +1302,20 @@ static void test_connect_align_move_stud_component() {
 	Eigen::Vector3d tB(-0.4, 0.5, 0.2);
 	Transformd T_env_B{qB, tB};
 
-	std::size_t updated = g.set_component_transform(*pidB, T_env_B);
-	// Only B is in its component at this point.
-	assert(updated == 1);
-
-	std::optional<Transformd> poseB_before_opt =
-	    g.part_pose_relative_to_env(*pidB);
-	assert(poseB_before_opt.has_value());
-	const Transformd &T_env_B_before = *poseB_before_opt;
+	V view{g};
+	view.set_component_pose<Frame::EnvLocal>(*pidB, T_env_B);
+	Transformd T_env_B_before = view.part_pose<Frame::EnvLocal>(*pidB);
 
 	// Connect A (stud) to B (hole) and let connect() move stud's CC.
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
 	auto connPath_opt =
-	    g.connect(stud_if, hole_if, cs, AlignPolicy::MoveStudComponent);
+	    view.connect(stud_if, hole_if, cs, AlignPolicy::MoveStudComponent);
 	assert(connPath_opt.has_value());
 
-	std::optional<Transformd> poseA_after_opt =
-	    g.part_pose_relative_to_env(*pidA);
-	std::optional<Transformd> poseB_after_opt =
-	    g.part_pose_relative_to_env(*pidB);
-	assert(poseA_after_opt.has_value());
-	assert(poseB_after_opt.has_value());
-
-	const Transformd &T_env_A_after = *poseA_after_opt;
-	const Transformd &T_env_B_after = *poseB_after_opt;
+	Transformd T_env_A_after = view.part_pose<Frame::EnvLocal>(*pidA);
+	Transformd T_env_B_after = view.part_pose<Frame::EnvLocal>(*pidB);
 
 	// Hole's env pose must be unchanged.
 	const auto &[qB_before, tB_before] = T_env_B_before;
@@ -1369,36 +1378,20 @@ static void test_connect_align_policy_none_preserves_env_poses() {
 	Eigen::Vector3d tB(-0.5, 0.4, 0.6);
 	Transformd T_env_B{qB, tB};
 
-	std::size_t updatedA = g.set_component_transform(*pidA, T_env_A);
-	std::size_t updatedB = g.set_component_transform(*pidB, T_env_B);
-	assert(updatedA == 1);
-	assert(updatedB == 1);
-
-	std::optional<Transformd> poseA_before_opt =
-	    g.part_pose_relative_to_env(*pidA);
-	std::optional<Transformd> poseB_before_opt =
-	    g.part_pose_relative_to_env(*pidB);
-	assert(poseA_before_opt.has_value());
-	assert(poseB_before_opt.has_value());
-
-	const Transformd &T_env_A_before = *poseA_before_opt;
-	const Transformd &T_env_B_before = *poseB_before_opt;
+	V view{g};
+	view.set_component_pose<Frame::EnvLocal>(*pidA, T_env_A);
+	view.set_component_pose<Frame::EnvLocal>(*pidB, T_env_B);
+	Transformd T_env_A_before = view.part_pose<Frame::EnvLocal>(*pidA);
+	Transformd T_env_B_before = view.part_pose<Frame::EnvLocal>(*pidB);
 
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
-	auto connPath_opt = g.connect(stud_if, hole_if, cs, AlignPolicy::None);
+	auto connPath_opt = view.connect(stud_if, hole_if, cs, AlignPolicy::None);
 	assert(connPath_opt.has_value());
 
-	std::optional<Transformd> poseA_after_opt =
-	    g.part_pose_relative_to_env(*pidA);
-	std::optional<Transformd> poseB_after_opt =
-	    g.part_pose_relative_to_env(*pidB);
-	assert(poseA_after_opt.has_value());
-	assert(poseB_after_opt.has_value());
-
-	const Transformd &T_env_A_after = *poseA_after_opt;
-	const Transformd &T_env_B_after = *poseB_after_opt;
+	Transformd T_env_A_after = view.part_pose<Frame::EnvLocal>(*pidA);
+	Transformd T_env_B_after = view.part_pose<Frame::EnvLocal>(*pidB);
 
 	const auto &[qA_before, tA_before] = T_env_A_before;
 	const auto &[qA_after, tA_after2] = T_env_A_after;
@@ -1451,9 +1444,10 @@ static void test_disconnect_nonexistent_or_unmanaged_returns_false() {
 	assert(!g2.disconnect(unmanaged_conn));
 }
 
-// set_component_transform on a single managed part should author translate,
-// orient and scale xformOps that match the requested env-local pose.
-static void test_set_component_transform_single_part() {
+// TopologyView::set_component_pose<Frame::EnvLocal> on a single managed part
+// should author translate, orient and scale xformOps that match the requested
+// env-local pose.
+static void test_usd_graph_view_set_component_pose_env_local_single_part() {
 	auto stage = make_stage();
 	G g(stage);
 
@@ -1473,8 +1467,8 @@ static void test_set_component_transform_single_part() {
 	Eigen::Vector3d t(0.1, -0.2, 0.3);
 	Transformd T_env{q, t};
 
-	std::size_t updated = g.set_component_transform(*pid, T_env);
-	assert(updated == 1);
+	V view{g};
+	view.set_component_pose<Frame::EnvLocal>(*pid, T_env);
 
 	pxr::UsdPrim prim = stage->GetPrimAtPath(path);
 	assert(prim.IsValid());
@@ -1503,9 +1497,10 @@ static void test_set_component_transform_single_part() {
 	assert(almost_equal(got_q, pxr::GfQuatd(1.0, 0.0, 0.0, 0.0)));
 }
 
-// set_component_transform on a connected component should move both parts
-// consistently with the gain-graph relative transform.
-static void test_set_component_transform_two_parts_connected() {
+// TopologyView::set_component_pose<Frame::EnvLocal> on a connected component
+// should move both parts consistently with the gain-graph relative transform.
+static void
+test_usd_graph_view_set_component_pose_env_local_two_parts_connected() {
 	auto stage = make_stage();
 	G g(stage);
 
@@ -1532,7 +1527,8 @@ static void test_set_component_transform_two_parts_connected() {
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
-	auto connPath_opt = g.connect(stud_if, hole_if, cs);
+	V view{g};
+	auto connPath_opt = view.connect(stud_if, hole_if, cs);
 	assert(connPath_opt.has_value());
 
 	// Choose a non-trivial env pose for A.
@@ -1541,9 +1537,7 @@ static void test_set_component_transform_two_parts_connected() {
 	Eigen::Vector3d tA(0.3, 0.4, 0.5);
 	Transformd T_env_A{qA, tA};
 
-	std::size_t updated = g.set_component_transform(*pidA, T_env_A);
-	// Both A and B should be updated.
-	assert(updated == 2);
+	view.set_component_pose<Frame::EnvLocal>(*pidA, T_env_A);
 
 	pxr::UsdPrim primA = stage->GetPrimAtPath(pathA);
 	pxr::UsdPrim primB = stage->GetPrimAtPath(pathB);
@@ -1595,9 +1589,9 @@ static void test_set_component_transform_two_parts_connected() {
 	assert(almost_equal(got_qB, exp_qB));
 }
 
-// part_pose_relative_to_env on a single managed part with default pose
-// should return identity (env-local) in SI.
-static void test_part_pose_relative_to_env_single_part() {
+// TopologyView::part_pose<Frame::EnvLocal> on a single managed part with
+// default pose should return identity in SI.
+static void test_usd_graph_view_part_pose_env_local_single_part() {
 	auto stage = make_stage();
 	G g(stage);
 
@@ -1612,9 +1606,8 @@ static void test_part_pose_relative_to_env_single_part() {
 	const PartId *pid = g.topology().parts().find_key<PartId>(path);
 	assert(pid);
 
-	std::optional<Transformd> pose_opt = g.part_pose_relative_to_env(*pid);
-	assert(pose_opt.has_value());
-	const Transformd &T = *pose_opt;
+	V view{g};
+	Transformd T = view.part_pose<Frame::EnvLocal>(*pid);
 
 	const auto &[q, t] = T;
 	// Identity rotation and zero translation in SI.
@@ -1622,9 +1615,9 @@ static void test_part_pose_relative_to_env_single_part() {
 	assert(almost_equal(as<pxr::GfVec3d>(t), pxr::GfVec3d(0.0, 0.0, 0.0)));
 }
 
-// part_pose_relative_to_env should agree with the gain-graph prediction
-// after set_component_transform on a connected component.
-static void test_part_pose_relative_to_env_two_parts_connected() {
+// TopologyView::part_pose<Frame::EnvLocal> should agree with the gain-graph
+// prediction after set_component_pose on a connected component.
+static void test_usd_graph_view_part_pose_env_local_two_parts_connected() {
 	auto stage = make_stage();
 	G g(stage);
 
@@ -1650,7 +1643,8 @@ static void test_part_pose_relative_to_env_two_parts_connected() {
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
-	auto connPath_opt = g.connect(stud_if, hole_if, cs);
+	V view{g};
+	auto connPath_opt = view.connect(stud_if, hole_if, cs);
 	assert(connPath_opt.has_value());
 
 	// Set a non-trivial env pose for A in SI.
@@ -1659,20 +1653,14 @@ static void test_part_pose_relative_to_env_two_parts_connected() {
 	Eigen::Vector3d tA(0.2, -0.1, 0.6);
 	Transformd T_env_A{qA, tA};
 
-	std::size_t updated = g.set_component_transform(*pidA, T_env_A);
-	assert(updated == 2);
+	view.set_component_pose<Frame::EnvLocal>(*pidA, T_env_A);
 
-	// Read back env-local poses via part_pose_relative_to_env.
-	std::optional<Transformd> poseA_opt = g.part_pose_relative_to_env(*pidA);
-	std::optional<Transformd> poseB_opt = g.part_pose_relative_to_env(*pidB);
-	assert(poseA_opt.has_value());
-	assert(poseB_opt.has_value());
-
-	const Transformd &T_env_A_read = *poseA_opt;
-	const Transformd &T_env_B_read = *poseB_opt;
+	// Read back env-local poses via TopologyView.
+	Transformd T_env_A_read = view.part_pose<Frame::EnvLocal>(*pidA);
+	Transformd T_env_B_read = view.part_pose<Frame::EnvLocal>(*pidB);
 
 	// Build expected env-local transform for A using the same USD
-	// pipeline as set_component_transform (SI -> stage -> GfTransform).
+	// pipeline as set_component_pose (SI -> stage -> GfTransform).
 	MetricSystem metricsA(stage);
 	Transformd T_env_A_stage = metricsA.from_m(T_env_A);
 	pxr::GfTransform env_A_tf =
@@ -1707,6 +1695,364 @@ static void test_part_pose_relative_to_env_two_parts_connected() {
 
 	assert(almost_equal(as<pxr::GfQuatd>(qB_read), qB_exp_gf));
 	assert(almost_equal(as<pxr::GfVec3d>(tB_read), as<pxr::GfVec3d>(tB_exp_m)));
+}
+
+static void test_usd_graph_view_env_origin_and_pose_frames() {
+	auto stage = make_stage();
+	G g(stage);
+
+	BrickColor red{255, 0, 0};
+	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, red);
+
+	std::int64_t env_id = 61;
+	create_env_root(stage, env_id);
+
+	pxr::UsdPrim env_prim = stage->GetPrimAtPath(path_for_env(env_id));
+	assert(env_prim);
+	Eigen::Vector3d t_world_env(1.25, -0.5, 0.75);
+	pxr::UsdGeomXformable env_xf(env_prim);
+	env_xf.AddTranslateOp().Set(
+	    as<pxr::GfVec3d>(MetricSystem(stage).from_m(t_world_env)));
+
+	auto path_opt = g.add_part(env_id, brick);
+	assert(path_opt.has_value());
+	[[maybe_unused]] auto [ignored_pid_view_pose, path] = *path_opt;
+
+	const PartId *pid = g.topology().parts().find_key<PartId>(path);
+	assert(pid);
+
+	V view{g};
+	assert(view.part_env_id(*pid) == env_id);
+
+	bool part_seen = false;
+	for (PartId part : view.parts_in_env(env_id)) {
+		if (part == *pid) {
+			part_seen = true;
+		}
+	}
+	assert(part_seen);
+
+	assert(SE3d{}.almost_equal(view.env_origin(RootEnvId), SE3d{}.identity()));
+	Transformd T_world_env{Eigen::Quaterniond::Identity(), t_world_env};
+	assert(SE3d{}.almost_equal(view.env_origin(env_id), T_world_env));
+
+	Eigen::Quaterniond q_env_part(
+	    Eigen::AngleAxisd(0.15 * std::numbers::pi, Eigen::Vector3d::UnitZ()));
+	Eigen::Vector3d t_env_part(0.2, -0.1, 0.35);
+	Transformd T_env_part{q_env_part, t_env_part};
+	view.set_part_pose<Frame::EnvLocal>(*pid, T_env_part);
+
+	assert(
+	    SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(*pid), T_env_part));
+	assert(SE3d{}.almost_equal(view.part_pose<Frame::World>(*pid),
+	                           T_world_env * T_env_part));
+
+	Eigen::Quaterniond q_env_target(
+	    Eigen::AngleAxisd(-0.2 * std::numbers::pi, Eigen::Vector3d::UnitX()));
+	Eigen::Vector3d t_env_target(-0.15, 0.4, 0.25);
+	Transformd T_env_target{q_env_target, t_env_target};
+	Transformd T_world_target = T_world_env * T_env_target;
+	view.set_part_pose<Frame::World>(*pid, T_world_target);
+
+	assert(SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(*pid),
+	                           T_env_target));
+	assert(SE3d{}.almost_equal(view.part_pose<Frame::World>(*pid),
+	                           T_world_target));
+}
+
+static void test_usd_graph_view_set_part_pose_moves_only_one_part() {
+	auto stage = make_stage();
+	G g(stage);
+
+	BrickColor red{255, 0, 0};
+	BrickColor green{0, 255, 0};
+	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
+	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
+
+	std::int64_t env_id = 62;
+	create_env_root(stage, env_id);
+
+	auto pathA_opt = g.add_part(env_id, brickA);
+	auto pathB_opt = g.add_part(env_id, brickB);
+	assert(pathA_opt.has_value() && pathB_opt.has_value());
+	[[maybe_unused]] auto [ignored_pidA_view_part, pathA] = *pathA_opt;
+	[[maybe_unused]] auto [ignored_pidB_view_part, pathB] = *pathB_opt;
+
+	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
+	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	assert(pidA && pidB);
+
+	V view{g};
+
+	Eigen::Quaterniond qB(
+	    Eigen::AngleAxisd(0.1 * std::numbers::pi, Eigen::Vector3d::UnitY()));
+	Eigen::Vector3d tB(0.45, -0.2, 0.15);
+	Transformd T_env_B{qB, tB};
+	view.set_part_pose<Frame::EnvLocal>(*pidB, T_env_B);
+
+	InterfaceRef stud_if{*pidA, BrickPart::StudId};
+	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
+	ConnectionSegment cs{};
+	auto connected = view.connect(stud_if, hole_if, cs, AlignPolicy::None);
+	assert(connected.has_value());
+
+	Transformd T_env_B_before = view.part_pose<Frame::EnvLocal>(*pidB);
+
+	Eigen::Quaterniond qA(
+	    Eigen::AngleAxisd(-0.25 * std::numbers::pi, Eigen::Vector3d::UnitZ()));
+	Eigen::Vector3d tA(-0.1, 0.25, 0.5);
+	Transformd T_env_A{qA, tA};
+	view.set_part_pose<Frame::EnvLocal>(*pidA, T_env_A);
+
+	assert(
+	    SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(*pidA), T_env_A));
+	assert(SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(*pidB),
+	                           T_env_B_before));
+}
+
+static void test_usd_graph_view_set_component_pose_world() {
+	auto stage = make_stage();
+	G g(stage);
+
+	BrickColor red{255, 0, 0};
+	BrickColor green{0, 255, 0};
+	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
+	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
+
+	std::int64_t env_id = 63;
+	create_env_root(stage, env_id);
+
+	pxr::UsdPrim env_prim = stage->GetPrimAtPath(path_for_env(env_id));
+	assert(env_prim);
+	Eigen::Vector3d t_world_env(-0.75, 0.3, 0.8);
+	pxr::UsdGeomXformable env_xf(env_prim);
+	env_xf.AddTranslateOp().Set(
+	    as<pxr::GfVec3d>(MetricSystem(stage).from_m(t_world_env)));
+
+	auto pathA_opt = g.add_part(env_id, brickA);
+	auto pathB_opt = g.add_part(env_id, brickB);
+	assert(pathA_opt.has_value() && pathB_opt.has_value());
+	[[maybe_unused]] auto [ignored_pidA_view_component, pathA] = *pathA_opt;
+	[[maybe_unused]] auto [ignored_pidB_view_component, pathB] = *pathB_opt;
+
+	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
+	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	assert(pidA && pidB);
+
+	V view{g};
+	InterfaceRef stud_if{*pidA, BrickPart::StudId};
+	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
+	ConnectionSegment cs{};
+	auto connected = view.connect(stud_if, hole_if, cs, AlignPolicy::None);
+	assert(connected.has_value());
+
+	auto T_A_B_opt =
+	    TopologyView{g.topology()}.lookup_topology_transform<PartId>(*pidA,
+	                                                                 *pidB);
+	assert(T_A_B_opt.has_value());
+
+	Eigen::Quaterniond q_env_A(
+	    Eigen::AngleAxisd(0.2 * std::numbers::pi, Eigen::Vector3d::UnitX()));
+	Eigen::Vector3d t_env_A(0.35, -0.15, 0.45);
+	Transformd T_env_A{q_env_A, t_env_A};
+	Transformd T_world_A = view.env_origin(env_id) * T_env_A;
+	view.set_component_pose<Frame::World>(*pidA, T_world_A);
+
+	assert(
+	    SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(*pidA), T_env_A));
+	assert(SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(*pidB),
+	                           T_env_A * *T_A_B_opt));
+}
+
+static void test_usd_graph_view_connect_disconnect_and_errors() {
+	auto stage = make_stage();
+	G g(stage);
+
+	BrickColor red{255, 0, 0};
+	BrickColor green{0, 255, 0};
+	BrickColor blue{0, 0, 255};
+	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
+	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
+	BrickPart brickC = make_brick(2, 4, BrickHeightPerPlate, blue);
+
+	std::int64_t env_id = 64;
+	std::int64_t other_env_id = 65;
+	create_env_root(stage, env_id);
+	create_env_root(stage, other_env_id);
+
+	auto pathA_opt = g.add_part(env_id, brickA);
+	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathC_opt = g.add_part(other_env_id, brickC);
+	assert(pathA_opt.has_value() && pathB_opt.has_value() &&
+	       pathC_opt.has_value());
+	[[maybe_unused]] auto [ignored_pidA_view_conn, pathA] = *pathA_opt;
+	[[maybe_unused]] auto [ignored_pidB_view_conn, pathB] = *pathB_opt;
+	[[maybe_unused]] auto [ignored_pidC_view_conn, pathC] = *pathC_opt;
+
+	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
+	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidC = g.topology().parts().find_key<PartId>(pathC);
+	assert(pidA && pidB && pidC);
+
+	V view{g};
+	InterfaceRef stud_if{*pidA, BrickPart::StudId};
+	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
+	ConnectionSegment cs{};
+	auto connected = view.connect(stud_if, hole_if, cs, AlignPolicy::None);
+	assert(connected.has_value());
+	ConnSegId csid = *connected;
+	assert(view.conn_env_id(csid) == env_id);
+
+	bool conn_seen = false;
+	for (ConnSegId env_csid : view.conns_in_env(env_id)) {
+		if (env_csid == csid) {
+			conn_seen = true;
+		}
+	}
+	assert(conn_seen);
+
+	const pxr::SdfPath &conn_path =
+	    g.topology().connection_segments().template key_of<pxr::SdfPath>(csid);
+	assert(stage->GetPrimAtPath(conn_path).IsValid());
+
+	auto duplicate = view.connect(stud_if, hole_if, cs, AlignPolicy::None);
+	assert(!duplicate.has_value());
+	assert(duplicate.error() == ConnectError::AlreadyConnected);
+	assert(stage->GetPrimAtPath(conn_path).IsValid());
+	assert(g.topology().connection_segments().size() == 1);
+
+	assert(view.disconnect(csid));
+	assert(!stage->GetPrimAtPath(conn_path).IsValid());
+	assert(!view.disconnect(csid));
+
+	InterfaceRef other_hole_if{*pidC, BrickPart::HoleId};
+	auto cross_env =
+	    view.connect(stud_if, other_hole_if, cs, AlignPolicy::None);
+	assert(!cross_env.has_value());
+	assert(cross_env.error() == ConnectError::InconsistentEnv);
+	assert(g.topology().connection_segments().size() == 0);
+}
+
+static void test_usd_graph_view_connect_allows_consistent_cycle_edge() {
+	auto stage = make_stage();
+	G g(stage);
+
+	BrickColor red{255, 0, 0};
+	BrickColor green{0, 255, 0};
+	BrickColor blue{0, 0, 255};
+	BrickPart brickA = make_brick(2, 4, 0, red);
+	BrickPart brickB = make_brick(2, 4, 0, green);
+	BrickPart brickC = make_brick(2, 4, 0, blue);
+
+	std::int64_t env_id = 66;
+	create_env_root(stage, env_id);
+
+	auto pathA_opt = g.add_part(env_id, brickA);
+	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathC_opt = g.add_part(env_id, brickC);
+	assert(pathA_opt.has_value() && pathB_opt.has_value() &&
+	       pathC_opt.has_value());
+	PartId pidA = std::get<0>(*pathA_opt);
+	PartId pidB = std::get<0>(*pathB_opt);
+	PartId pidC = std::get<0>(*pathC_opt);
+
+	V view{g};
+	ConnectionSegment cs{};
+	assert(view.connect({pidA, BrickPart::StudId}, {pidB, BrickPart::HoleId},
+	                    cs, AlignPolicy::None)
+	           .has_value());
+	assert(view.connect({pidB, BrickPart::StudId}, {pidC, BrickPart::HoleId},
+	                    cs, AlignPolicy::None)
+	           .has_value());
+	assert(TopologyView{g.topology()}.is_connected(pidA, pidC));
+
+	auto cycle_edge =
+	    view.connect({pidA, BrickPart::StudId}, {pidC, BrickPart::HoleId}, cs,
+	                 AlignPolicy::None);
+	assert(cycle_edge.has_value());
+	assert(g.topology().connection_segments().size() == 3);
+
+	const pxr::SdfPath &conn_path =
+	    g.topology().connection_segments().template key_of<pxr::SdfPath>(
+	        *cycle_edge);
+	assert(stage->GetPrimAtPath(conn_path).IsValid());
+}
+
+static void test_usd_graph_view_connect_preserves_topology_errors() {
+	auto stage = make_stage();
+	G g(stage);
+
+	BrickColor red{255, 0, 0};
+	BrickColor green{0, 255, 0};
+	BrickColor blue{0, 0, 255};
+	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
+	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
+	BrickPart brickC = make_brick(2, 4, BrickHeightPerPlate, blue);
+
+	std::int64_t env_id = 67;
+	create_env_root(stage, env_id);
+
+	auto pathA_opt = g.add_part(env_id, brickA);
+	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathC_opt = g.add_part(env_id, brickC);
+	assert(pathA_opt.has_value() && pathB_opt.has_value() &&
+	       pathC_opt.has_value());
+	PartId pidA = std::get<0>(*pathA_opt);
+	PartId pidB = std::get<0>(*pathB_opt);
+	PartId pidC = std::get<0>(*pathC_opt);
+
+	V view{g};
+	ConnectionSegment cs{};
+
+	auto no_interface =
+	    view.connect({pidA, InterfaceId{999}}, {pidB, BrickPart::HoleId}, cs,
+	                 AlignPolicy::None);
+	assert(!no_interface.has_value());
+	assert(no_interface.error() == ConnectError::NoSuchInterface);
+
+	auto wrong_types =
+	    view.connect({pidA, BrickPart::HoleId}, {pidB, BrickPart::StudId}, cs,
+	                 AlignPolicy::None);
+	assert(!wrong_types.has_value());
+	assert(wrong_types.error() == ConnectError::IncompatibleInterfaces);
+
+	auto self_connection =
+	    view.connect({pidA, BrickPart::StudId}, {pidA, BrickPart::HoleId}, cs,
+	                 AlignPolicy::None);
+	assert(!self_connection.has_value());
+	assert(self_connection.error() == ConnectError::SelfConnectionDisallowed);
+
+	ConnectionSegment no_overlap;
+	no_overlap.offset = Eigen::Vector2i{0, brickA.W()};
+	auto zero_overlap =
+	    view.connect({pidA, BrickPart::StudId}, {pidB, BrickPart::HoleId},
+	                 no_overlap, AlignPolicy::None);
+	assert(!zero_overlap.has_value());
+	assert(zero_overlap.error() == ConnectError::NoOverlap);
+	assert(g.topology().connection_segments().size() == 0);
+
+	assert(view.connect({pidA, BrickPart::StudId}, {pidB, BrickPart::HoleId},
+	                    cs, AlignPolicy::None)
+	           .has_value());
+
+	auto duplicate =
+	    view.connect({pidA, BrickPart::StudId}, {pidB, BrickPart::HoleId}, cs,
+	                 AlignPolicy::None);
+	assert(!duplicate.has_value());
+	assert(duplicate.error() == ConnectError::AlreadyConnected);
+
+	assert(view.connect({pidB, BrickPart::StudId}, {pidC, BrickPart::HoleId},
+	                    cs, AlignPolicy::None)
+	           .has_value());
+
+	ConnectionSegment inconsistent;
+	inconsistent.offset = Eigen::Vector2i{1, 0};
+	auto inconsistent_transform =
+	    view.connect({pidA, BrickPart::StudId}, {pidC, BrickPart::HoleId},
+	                 inconsistent, AlignPolicy::None);
+	assert(!inconsistent_transform.has_value());
+	assert(inconsistent_transform.error() ==
+	       ConnectError::InconsistentTransform);
 }
 
 // --------------------------- hook tests ---------------------------
@@ -1876,9 +2222,12 @@ static void test_usd_lego_graph_hooks_connection_lifecycle() {
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
 
-	auto connPath_opt = g.connect(stud_if, hole_if, cs);
+	TopologyView view{g};
+	auto connPath_opt = view.connect(stud_if, hole_if, cs);
 	assert(connPath_opt.has_value());
-	auto [csid, connPath] = *connPath_opt;
+	ConnSegId csid = *connPath_opt;
+	const pxr::SdfPath &connPath =
+	    g.topology().connection_segments().template key_of<pxr::SdfPath>(csid);
 
 	// First realized connection between this pair creates a bundle and a segment.
 	assert(hooks.bundle_created_calls == 1);
@@ -1919,17 +2268,23 @@ int main() {
 	test_authored_mass_properties_roundtrip_inertia_tensor();
 	test_unrealized_helpers_for_managed_connection_only();
 	test_remove_part_with_unrealized_connection();
-	test_connect_and_disconnect_realized_graph_api();
+	test_connect_and_disconnect_realized_view_api();
 	test_connect_invalid_interfaces_returns_nullopt();
 	test_connect_cross_env_returns_nullopt_without_pose_changes();
 	test_connect_align_move_hole_component();
 	test_connect_align_move_stud_component();
 	test_connect_align_policy_none_preserves_env_poses();
 	test_disconnect_nonexistent_or_unmanaged_returns_false();
-	test_set_component_transform_single_part();
-	test_set_component_transform_two_parts_connected();
-	test_part_pose_relative_to_env_single_part();
-	test_part_pose_relative_to_env_two_parts_connected();
+	test_usd_graph_view_set_component_pose_env_local_single_part();
+	test_usd_graph_view_set_component_pose_env_local_two_parts_connected();
+	test_usd_graph_view_part_pose_env_local_single_part();
+	test_usd_graph_view_part_pose_env_local_two_parts_connected();
+	test_usd_graph_view_env_origin_and_pose_frames();
+	test_usd_graph_view_set_part_pose_moves_only_one_part();
+	test_usd_graph_view_set_component_pose_world();
+	test_usd_graph_view_connect_disconnect_and_errors();
+	test_usd_graph_view_connect_allows_consistent_cycle_edge();
+	test_usd_graph_view_connect_preserves_topology_errors();
 	test_usd_lego_graph_hooks_part_added_and_get_set();
 	test_usd_lego_graph_hooks_connection_lifecycle();
 	return 0;

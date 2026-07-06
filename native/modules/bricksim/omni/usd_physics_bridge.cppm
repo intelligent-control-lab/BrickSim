@@ -5,6 +5,7 @@ import bricksim.core.parts;
 import bricksim.core.topology;
 import bricksim.core.connection_edit_capabilities;
 import bricksim.core.topology_storage;
+import bricksim.core.topology_capabilities;
 import bricksim.core.connections;
 import bricksim.physx.shape_mapping;
 import bricksim.physx.physics_graph;
@@ -359,9 +360,10 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		    pid_mapping_.key_of<UsdPartId>(PhysicsPartId{physics_hole_pid})
 		        .value();
 		SuppressUsdCallbacks _suppress_cbk{this};
-		auto usd_conn_opt = usd_graph_->connect({usd_stud_pid, stud_ifid},
-		                                        {usd_hole_pid, hole_ifid},
-		                                        conn_seg, align_policy_);
+		TopologyView usd_view{*usd_graph_};
+		auto usd_conn_opt = usd_view.connect({usd_stud_pid, stud_ifid},
+		                                     {usd_hole_pid, hole_ifid},
+		                                     conn_seg, align_policy_);
 		if (!usd_conn_opt) {
 			// This happens on graph divergence
 			if (warn_divergence_) {
@@ -372,7 +374,7 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 			}
 			return false;
 		}
-		const auto &[usd_csid, usd_conn_path] = *usd_conn_opt;
+		ConnSegId usd_csid = *usd_conn_opt;
 		UsdConnSegId t_usd_csid{usd_csid};
 		if (!csid_mapping_.emplace(t_physics_csid, t_usd_csid)) [[unlikely]] {
 			log_error("UsdPhysicsBridge: failed to map physics conn seg id {} "

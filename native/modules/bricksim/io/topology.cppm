@@ -7,6 +7,7 @@ import bricksim.core.units;
 import bricksim.core.topology;
 import bricksim.core.connections;
 import bricksim.core.connection_edit_capabilities;
+import bricksim.core.pose_capabilities;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
 import bricksim.usd.usd_graph;
@@ -275,22 +276,20 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 	             typename Graph::TopologyGraph::PartTypeList>)
 	JsonTopology export_usd_graph(const Graph &g,
 	                              std::int64_t env_id = kNoEnv) const {
+		TopologyView view{g};
 		JsonTopology result = export_graph(
 		    g.topology(),
-		    [&](PartId pid) { return g.part_env_id(pid) == env_id; },
-		    [&](ConnSegId csid) { return g.conn_env_id(csid) == env_id; });
+		    [&](PartId pid) { return view.part_env_id(pid) == env_id; },
+		    [&](ConnSegId csid) { return view.conn_env_id(csid) == env_id; });
 
 		auto topology_view = TopologyView{g.topology()};
 		for (auto cc : topology_view.components()) {
 			PartId pid = cc.root();
-			if (g.part_env_id(pid) != env_id) {
+			if (view.part_env_id(pid) != env_id) {
 				continue;
 			}
-			auto pose = g.part_pose_relative_to_env(pid);
-			if (!pose) {
-				continue;
-			}
-			const auto &[q, t] = *pose;
+			Transformd pose = view.template part_pose<Frame::EnvLocal>(pid);
+			const auto &[q, t] = pose;
 			result.pose_hints.push_back(JsonPoseHint{
 			    .part = static_cast<std::int64_t>(pid),
 			    .pos = as_array<double, 3>(t),
@@ -369,6 +368,7 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 	                 std::int64_t env_id = kNoEnv,
 	                 const Transformd &T_env_ref = SE3d{}.identity()) const {
 		ImportedMapping imported;
+		TopologyView view{g};
 		{
 			pxr::SdfChangeBlock _usd_changes;
 			// 1) Import parts
@@ -418,7 +418,7 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 				    .offset = as<Eigen::Vector2i>(jc.offset),
 				    .yaw = to_c4(static_cast<int>(jc.yaw)),
 				};
-				auto connected = g.connect(
+				auto connected = view.connect(
 				    stud_if, hole_if, std::move(conn_seg), AlignPolicy::None);
 				if (!connected) {
 					log_warn("TopologySerializer: failed to import connection "
@@ -427,8 +427,7 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 					         jc.hole_iface);
 					continue;
 				}
-				const auto &[csid, conn_path] = *connected;
-				imported.conns.emplace(jc.id, csid);
+				imported.conns.emplace(jc.id, *connected);
 			}
 		}
 
@@ -443,7 +442,7 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 			Transformd T_ref_part{as<Eigen::Quaterniond>(jph.rot),
 			                      as<Eigen::Vector3d>(jph.pos)};
 			Transformd T_env_part = T_env_ref * T_ref_part;
-			g.set_component_transform(pid, T_env_part);
+			view.template set_component_pose<Frame::EnvLocal>(pid, T_env_part);
 		}
 		return imported;
 	}

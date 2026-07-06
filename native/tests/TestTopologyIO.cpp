@@ -5,6 +5,7 @@ import bricksim.core.units;
 import bricksim.core.topology;
 import bricksim.core.connections;
 import bricksim.core.connection_edit_capabilities;
+import bricksim.core.pose_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
@@ -699,7 +700,8 @@ static void test_topology_serializer_export_usd_graph_env_and_pose_hints() {
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
-	auto connPath_opt = g.connect(stud_if, hole_if, cs, AlignPolicy::None);
+	TopologyView view{g};
+	auto connPath_opt = view.connect(stud_if, hole_if, cs, AlignPolicy::None);
 	assert(connPath_opt.has_value());
 
 	TopologySerializer<BrickSerializer> ser;
@@ -714,9 +716,8 @@ static void test_topology_serializer_export_usd_graph_env_and_pose_hints() {
 	const JsonPoseHint &hint = topo.pose_hints[0];
 
 	PartId root_pid = static_cast<PartId>(hint.part);
-	auto pose_opt = g.part_pose_relative_to_env(root_pid);
-	assert(pose_opt.has_value());
-	const auto &[q, t] = *pose_opt;
+	Transformd pose = view.part_pose<Frame::EnvLocal>(root_pid);
+	const auto &[q, t] = pose;
 
 	auto expected_pos = as_array<double, 3>(t);
 	auto expected_rot = as_array<double>(q);
@@ -752,7 +753,8 @@ static void test_topology_serializer_export_usd_graph_env_filtering() {
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
-	assert(g.connect(stud_if, hole_if, cs, AlignPolicy::None).has_value());
+	TopologyView view{g};
+	assert(view.connect(stud_if, hole_if, cs, AlignPolicy::None).has_value());
 
 	// One part in a different env; should be excluded when exporting env_keep.
 	BrickPart brickC = make_brick(2, 4, BrickHeightPerPlate, red);
@@ -869,7 +871,9 @@ test_topology_serializer_export_import_usd_graph_roundtrip_with_env_transform() 
 	InterfaceRef stud_if{pidA_src, BrickPart::StudId};
 	InterfaceRef hole_if{pidB_src, BrickPart::HoleId};
 	ConnectionSegment cs{};
-	assert(g_src.connect(stud_if, hole_if, cs, AlignPolicy::None).has_value());
+	TopologyView view_src{g_src};
+	assert(
+	    view_src.connect(stud_if, hole_if, cs, AlignPolicy::None).has_value());
 
 	TopologySerializer<BrickSerializer> ser;
 	JsonTopology topo = ser.export_usd_graph(g_src, env_src);

@@ -5,6 +5,8 @@ import bricksim.core.parts;
 import bricksim.core.topology;
 import bricksim.core.connection_bundles;
 import bricksim.core.connection_edit_capabilities;
+import bricksim.core.env_capabilities;
+import bricksim.core.pose_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
@@ -51,6 +53,8 @@ export template <class... Ps, class... PAs, class... PPs, class Hooks>
 class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
                    Hooks> {
   public:
+	static constexpr bool IsUsdLegoGraph = true;
+
 	using PartAuthorList = type_list<PAs...>;
 	using PartParserList = type_list<PPs...>;
 	static_assert((PartAuthor<PAs> && ...),
@@ -316,7 +320,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		return true;
 	}
 
-	std::optional<std::tuple<ConnSegId, pxr::SdfPath>>
+	std::expected<std::tuple<ConnSegId, pxr::SdfPath>, ConnectError>
 	connect(const InterfaceRef &stud_if, const InterfaceRef &hole_if,
 	        ConnectionSegment conn_seg,
 	        AlignPolicy align_policy = AlignPolicy::MoveHoleComponent) {
@@ -327,7 +331,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		const pxr::SdfPath *hole_path_ptr =
 		    topology_.parts().template find_key<pxr::SdfPath>(hole_pid);
 		if (!stud_path_ptr || !hole_path_ptr) {
-			return std::nullopt;
+			return std::unexpected{ConnectError::NoSuchInterface};
 		}
 		const pxr::SdfPath &stud_path = *stud_path_ptr;
 		const pxr::SdfPath &hole_path = *hole_path_ptr;
@@ -340,7 +344,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 			         "part {} at {} across different environments",
 			         stud_pid, stud_path.GetText(), hole_pid,
 			         hole_path.GetText());
-			return std::nullopt;
+			return std::unexpected{ConnectError::InconsistentEnv};
 		}
 
 		pxr::SdfChangeBlock _changes;
@@ -353,7 +357,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 				log_warn("UsdLegoGraph: failed to get interface specs when "
 				         "connecting stud {} to hole {}",
 				         stud_pid, hole_pid);
-				return std::nullopt;
+				return std::unexpected{ConnectError::NoSuchInterface};
 			}
 			Transformd T_stud_hole =
 			    conn_seg.compute_transform(*stud_spec, *hole_spec);
@@ -365,7 +369,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 					    "UsdLegoGraph: failed to get env-relative pose "
 					    "for hole part {} when connecting stud {} to hole {}",
 					    hole_pid, stud_pid, hole_pid);
-					return std::nullopt;
+					return std::unexpected{ConnectError::Unspecified};
 				}
 				auto T_env_stud = (*T_env_hole) * inverse(T_stud_hole);
 				set_component_transform(stud_pid, T_env_stud);
@@ -377,7 +381,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 					    "UsdLegoGraph: failed to get env-relative pose "
 					    "for stud part {} when connecting stud {} to hole {}",
 					    stud_pid, stud_pid, hole_pid);
-					return std::nullopt;
+					return std::unexpected{ConnectError::Unspecified};
 				}
 				auto T_env_hole = (*T_env_stud) * T_stud_hole;
 				set_component_transform(hole_pid, T_env_hole);
@@ -392,7 +396,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 			allocator_.deallocate_managed_conn(conn_path);
 			log_warn("UsdLegoGraph: failed to add connection for prim {}",
 			         conn_path.GetText());
-			return std::nullopt;
+			return std::unexpected{csid.error()};
 		}
 
 		UsdConnInfo &conn_info = conn_path_table_[conn_path];
@@ -1348,6 +1352,224 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		    pid, [&]<PartLike P>(const UsdPartWrapper<P> &pw) {
 			    return collect_connections(pw);
 		    });
+	}
+};
+
+export template <class G>
+    requires(!std::is_reference_v<G> && std::remove_cv_t<G>::IsUsdLegoGraph)
+class TopologyView<G>
+    : public TopologyView<const typename std::remove_cv_t<G>::TopologyGraph> {
+  public:
+	explicit TopologyView(G &g) noexcept
+	    : TopologyView<const typename std::remove_cv_t<G>::TopologyGraph>{
+	          g.topology()},
+	      g_{&g} {}
+
+	EnvId part_env_id(PartId pid) const {
+		return g_->part_env_id(pid);
+	}
+
+	EnvId conn_env_id(ConnSegId csid) const {
+		return g_->conn_env_id(csid);
+	}
+
+	decltype(auto) parts_in_env(EnvId env_id) const {
+		return g_->parts_in_env(env_id);
+	}
+
+	decltype(auto) conns_in_env(EnvId env_id) const {
+		return g_->conns_in_env(env_id);
+	}
+
+	Transformd env_origin(EnvId env_id) const {
+		std::optional<Transformd> origin = try_env_origin(env_id);
+		if (!origin) {
+			throw std::runtime_error(std::format(
+			    "TopologyView::env_origin: env {} not found", env_id));
+		}
+		return *origin;
+	}
+
+	template <Frame F> Transformd part_pose(PartId pid) const {
+		if constexpr (F == Frame::EnvLocal) {
+			std::optional<Transformd> pose = g_->part_pose_relative_to_env(pid);
+			if (!pose) {
+				throw std::runtime_error(std::format(
+				    "TopologyView::part_pose: failed to read env-local pose "
+				    "for part {}",
+				    pid));
+			}
+			return *pose;
+		} else {
+			return env_origin(part_env_id(pid)) *
+			       part_pose<Frame::EnvLocal>(pid);
+		}
+	}
+
+	template <Frame F>
+	void set_part_pose(PartId pid, const Transformd &pose) const
+	    requires(!std::is_const_v<G>)
+	{
+		const pxr::SdfPath *part_path =
+		    g_->topology().parts().template find_key<pxr::SdfPath>(pid);
+		if (!part_path) {
+			log_warn("TopologyView::set_part_pose: part {} has no associated "
+			         "SdfPath",
+			         pid);
+			return;
+		}
+
+		std::optional<EnvId> env_id = env_id_from_path(*part_path);
+		if (!env_id) {
+			log_warn("TopologyView::set_part_pose: prim {} is outside any "
+			         "known env",
+			         part_path->GetText());
+			return;
+		}
+
+		std::optional<Transformd> T_world_env = try_env_origin(*env_id);
+		if (!T_world_env) {
+			log_warn("TopologyView::set_part_pose: env {} not found for "
+			         "part {}",
+			         *env_id, pid);
+			return;
+		}
+
+		Transformd T_env_part = pose;
+		if constexpr (F == Frame::World) {
+			T_env_part = SE3d{}.project(inverse(*T_world_env) * pose);
+		}
+
+		pxr::UsdStageRefPtr stage = g_->stage();
+		pxr::UsdPrim env_prim = stage->GetPrimAtPath(path_for_env(*env_id));
+		if (!env_prim) {
+			log_warn("TopologyView::set_part_pose: env prim for env {} not "
+			         "found",
+			         *env_id);
+			return;
+		}
+
+		pxr::SdfLayerHandle layer = stage->GetEditTarget().GetLayer();
+		if (!layer) {
+			log_error("TopologyView::set_part_pose: edit target layer is null");
+			return;
+		}
+
+		// Convert to stage units.
+		MetricSystem metrics(stage);
+		Transformd T_env_part_stage = metrics.from_m(T_env_part);
+
+		pxr::UsdPrim part_prim = stage->GetPrimAtPath(*part_path);
+		if (!part_prim) {
+			log_warn("TopologyView::set_part_pose: prim {} not found on "
+			         "stage; skipping",
+			         part_path->GetText());
+			return;
+		}
+
+		// Compute the current env->parent transform for the part's parent.
+		pxr::UsdPrim parent_prim = part_prim.GetParent();
+		pxr::GfMatrix4d M_env_parent(1.0);
+
+		if (parent_prim && parent_prim != env_prim) {
+			M_env_parent = ComputeRelativeTransform(parent_prim, env_prim);
+		}
+
+		// Desired env->part matrix in stage units.
+		pxr::GfTransform env_part_tf = as<pxr::GfTransform>(
+		    T_env_part_stage.first, T_env_part_stage.second);
+		pxr::GfMatrix4d M_env_part = env_part_tf.GetMatrix();
+
+		// Solve for parent->part local transform:
+		//   M_env_part = M_env_parent * M_parent_part
+		// => M_parent_part = M_env_parent^{-1} * M_env_part
+		pxr::GfMatrix4d M_parent_part = M_env_parent.GetInverse() * M_env_part;
+
+		// Decompose into translate + rotate (+ unit scale), and author
+		// using separate xformOps.
+		pxr::GfVec3d translate = M_parent_part.ExtractTranslation();
+		pxr::GfQuatd orient = M_parent_part.ExtractRotationQuat();
+		pxr::GfVec3f scale(1.0f, 1.0f, 1.0f);
+
+		pxr::SdfChangeBlock _changes;
+		pxr::SdfPrimSpecHandle prim_spec = layer->GetPrimAtPath(*part_path);
+		if (!prim_spec) {
+			prim_spec = pxr::SdfCreatePrimInLayer(layer, *part_path);
+			prim_spec->SetSpecifier(pxr::SdfSpecifierDef);
+		}
+
+		SetAttr<pxr::GfVec3d>(prim_spec, xformOpTranslate, translate);
+		SetAttr<pxr::GfQuatd>(prim_spec, xformOpOrient, orient);
+		SetAttr<pxr::GfVec3f>(prim_spec, xformOpScale, scale);
+		SetAttr<pxr::VtTokenArray>(
+		    prim_spec, pxr::UsdGeomTokens->xformOpOrder,
+		    {xformOpTranslate, xformOpOrient, xformOpScale});
+	}
+
+	template <Frame F>
+	void set_component_pose(PartId pid, const Transformd &pose) const
+	    requires(!std::is_const_v<G>)
+	{
+		Transformd T_env_part = pose;
+		if constexpr (F == Frame::World) {
+			EnvId env_id = part_env_id(pid);
+			std::optional<Transformd> T_world_env = try_env_origin(env_id);
+			if (!T_world_env) {
+				log_warn("TopologyView::set_component_pose: env {} not "
+				         "found for part {}",
+				         env_id, pid);
+				return;
+			}
+			T_env_part = SE3d{}.project(inverse(*T_world_env) * pose);
+		}
+		(void)g_->set_component_transform(pid, T_env_part);
+	}
+
+	std::expected<ConnSegId, ConnectError>
+	connect(const InterfaceRef &stud_if, const InterfaceRef &hole_if,
+	        const ConnectionSegment &conn_seg,
+	        AlignPolicy align_policy = AlignPolicy::MoveHoleComponent) const
+	    requires(!std::is_const_v<G>)
+	{
+		auto connected = g_->connect(stud_if, hole_if, conn_seg, align_policy);
+		if (!connected) {
+			return std::unexpected{connected.error()};
+		}
+		const auto &[csid, _] = *connected;
+		return csid;
+	}
+
+	bool disconnect(ConnSegId csid) const
+	    requires(!std::is_const_v<G>)
+	{
+		const pxr::SdfPath *conn_path =
+		    g_->topology()
+		        .connection_segments()
+		        .template find_key<pxr::SdfPath>(csid);
+		if (!conn_path) {
+			return false;
+		}
+		return g_->disconnect(*conn_path);
+	}
+
+  private:
+	G *g_;
+
+	std::optional<Transformd> try_env_origin(EnvId env_id) const {
+		if (env_id == RootEnvId) {
+			return SE3d{}.identity();
+		}
+
+		pxr::UsdStageRefPtr stage = g_->stage();
+		pxr::UsdPrim world_prim = stage->GetPrimAtPath(path_for_env(RootEnvId));
+		pxr::UsdPrim env_prim = stage->GetPrimAtPath(path_for_env(env_id));
+		if (!world_prim || !env_prim) {
+			return std::nullopt;
+		}
+
+		pxr::GfMatrix4d M_world_env =
+		    ComputeRelativeTransform(env_prim, world_prim);
+		return MetricSystem(stage).to_m(as<Transformd>(M_world_env));
 	}
 };
 
