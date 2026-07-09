@@ -1192,6 +1192,63 @@ static void test_connect_cross_env_returns_nullopt_without_pose_changes() {
 	assert(connection_prim_count == 0);
 }
 
+static void test_rejected_aligned_connect_preserves_poses() {
+	auto stage = make_stage();
+	G g(stage);
+
+	BrickColor red{255, 0, 0};
+	BrickColor green{0, 255, 0};
+	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
+	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
+
+	std::int64_t env_id = 53;
+	create_env_root(stage, env_id);
+	auto addedA = g.add_part(env_id, brickA);
+	auto addedB = g.add_part(env_id, brickB);
+	assert(addedA.has_value() && addedB.has_value());
+	PartId pidA = std::get<0>(*addedA);
+	PartId pidB = std::get<0>(*addedB);
+
+	Eigen::Quaterniond qA(
+	    Eigen::AngleAxisd(0.25 * std::numbers::pi, Eigen::Vector3d::UnitY()));
+	Eigen::Vector3d tA(0.3, -0.1, 0.2);
+	Transformd T_env_A{qA, tA};
+	Eigen::Quaterniond qB(
+	    Eigen::AngleAxisd(-0.15 * std::numbers::pi, Eigen::Vector3d::UnitZ()));
+	Eigen::Vector3d tB(-0.2, 0.4, 0.1);
+	Transformd T_env_B{qB, tB};
+
+	V view{g};
+	view.set_component_pose<Frame::EnvLocal>(pidA, T_env_A);
+	view.set_component_pose<Frame::EnvLocal>(pidB, T_env_B);
+	Transformd poseA_before = view.part_pose<Frame::EnvLocal>(pidA);
+	Transformd poseB_before = view.part_pose<Frame::EnvLocal>(pidB);
+
+	ConnectionSegment no_overlap{};
+	no_overlap.offset = Eigen::Vector2i{0, brickA.W()};
+	auto connected =
+	    view.connect({pidA, BrickPart::StudId}, {pidB, BrickPart::HoleId},
+	                 no_overlap, AlignPolicy::MoveHoleComponent);
+	assert(!connected.has_value());
+	assert(connected.error() == ConnectError::NoOverlap);
+
+	Transformd poseA_after = view.part_pose<Frame::EnvLocal>(pidA);
+	Transformd poseB_after = view.part_pose<Frame::EnvLocal>(pidB);
+	assert(SE3d{}.almost_equal(poseA_before, poseA_after));
+	assert(SE3d{}.almost_equal(poseB_before, poseB_after));
+	assert(g.topology().connection_segments().empty());
+	assert(g.topology().connection_bundles().empty());
+	assert(g.unrealized_connections().empty());
+
+	std::size_t connection_prim_count = 0;
+	for (pxr::UsdPrim prim : stage->Traverse()) {
+		if (prim.GetTypeName() == LegoTokens->Connection) {
+			connection_prim_count++;
+		}
+	}
+	assert(connection_prim_count == 0);
+}
+
 // connect() with AlignPolicy::MoveHoleComponent should:
 // - keep the stud's connected component pose fixed (when it already has
 //   an env-local pose),
@@ -2271,6 +2328,7 @@ int main() {
 	test_connect_and_disconnect_realized_view_api();
 	test_connect_invalid_interfaces_returns_nullopt();
 	test_connect_cross_env_returns_nullopt_without_pose_changes();
+	test_rejected_aligned_connect_preserves_poses();
 	test_connect_align_move_hole_component();
 	test_connect_align_move_stud_component();
 	test_connect_align_policy_none_preserves_env_poses();

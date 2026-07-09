@@ -347,21 +347,15 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 			return std::unexpected{ConnectError::InconsistentEnv};
 		}
 
-		pxr::SdfChangeBlock _changes;
-		auto topology_view = TopologyView{topology_};
-		bool connected_before = topology_view.is_connected(stud_pid, hole_pid);
-		if (!connected_before && align_policy != AlignPolicy::None) {
-			auto stud_spec = topology_view.find_interface_spec(stud_if);
-			auto hole_spec = topology_view.find_interface_spec(hole_if);
-			if (!stud_spec || !hole_spec) {
-				log_warn("UsdLegoGraph: failed to get interface specs when "
-				         "connecting stud {} to hole {}",
-				         stud_pid, hole_pid);
-				return std::unexpected{ConnectError::NoSuchInterface};
-			}
-			Transformd T_stud_hole =
-			    conn_seg.compute_transform(*stud_spec, *hole_spec);
+		auto prepared = topology_.prepare_connect(stud_if, hole_if, conn_seg);
+		if (!prepared) {
+			return std::unexpected{prepared.error()};
+		}
 
+		pxr::SdfChangeBlock _changes;
+		if (!prepared->parts_already_connected() &&
+		    align_policy != AlignPolicy::None) {
+			const Transformd &T_stud_hole = prepared->stud_hole_transform();
 			if (align_policy == AlignPolicy::MoveStudComponent) {
 				auto T_env_hole = part_pose_relative_to_env(hole_pid);
 				if (!T_env_hole) {
@@ -389,8 +383,7 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		}
 		pxr::SdfPath conn_path = allocator_.allocate_conn_managed(
 		    stud_path, stud_ifid, hole_path, hole_ifid, conn_seg);
-		auto csid =
-		    topology_.connect(stud_if, hole_if, conn_path, std::move(conn_seg));
+		auto csid = prepared->commit(conn_path);
 		if (!csid) [[unlikely]] {
 			// rollback
 			allocator_.deallocate_managed_conn(conn_path);
