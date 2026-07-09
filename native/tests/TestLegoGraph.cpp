@@ -12,6 +12,7 @@ import bricksim.core.custom_part;
 import bricksim.core.units;
 import bricksim.core.connections;
 import bricksim.utils.transforms;
+import bricksim.utils.type_list;
 import bricksim.vendor;
 
 #include <cassert>
@@ -20,9 +21,9 @@ using namespace bricksim;
 
 namespace {
 
-static void
-assert_connect_error(const std::expected<ConnSegId, ConnectError> &result,
-                     ConnectError expected_error) {
+template <class T>
+static void assert_connect_error(const std::expected<T, ConnectError> &result,
+                                 ConnectError expected_error) {
 	assert(!result.has_value());
 	assert(result.error() == expected_error);
 }
@@ -44,6 +45,44 @@ static InterfaceSpec mk_hole(InterfaceId id, BrickUnit L, BrickUnit W,
 }
 
 using G = LegoGraph<PartList<CustomPart>>; // single-type graph (CustomPart)
+
+struct MoveOnlyConnSegWrapper {
+	using wrapped_type = ConnectionSegment;
+
+	explicit MoveOnlyConnSegWrapper(ConnectionSegment conn_seg,
+	                                int *construction_count)
+	    : conn_seg_{std::move(conn_seg)} {
+		++*construction_count;
+	}
+
+	MoveOnlyConnSegWrapper(const MoveOnlyConnSegWrapper &) = delete;
+	MoveOnlyConnSegWrapper &operator=(const MoveOnlyConnSegWrapper &) = delete;
+	MoveOnlyConnSegWrapper(MoveOnlyConnSegWrapper &&) = default;
+	MoveOnlyConnSegWrapper &operator=(MoveOnlyConnSegWrapper &&) = default;
+
+	ConnectionSegment &wrapped() noexcept {
+		return conn_seg_;
+	}
+
+	const ConnectionSegment &wrapped() const noexcept {
+		return conn_seg_;
+	}
+
+  private:
+	ConnectionSegment conn_seg_;
+};
+
+static_assert(ConnSegWrapperLike<MoveOnlyConnSegWrapper>);
+
+using KeyedMoveOnlyGraph =
+    LegoGraph<PartList<CustomPart>, SimplePartWrapper, type_list<>, type_list<>,
+              type_list<>, MoveOnlyConnSegWrapper, type_list<std::string>,
+              type_list<std::hash<std::string>>, type_list<std::equal_to<>>>;
+
+static_assert(!std::is_copy_constructible_v<G::PreparedConnection>);
+static_assert(std::is_move_constructible_v<G::PreparedConnection>);
+static_assert(!std::is_move_assignable_v<G::PreparedConnection>);
+
 struct MissingTopologyViewCapability {};
 struct FalseTopologyViewCapability {
 	static constexpr bool HasTopologyViewCapability = false;
@@ -133,13 +172,13 @@ static_assert(EnvIdCapability<EnvTestView>);
 static_assert(TopologySelectionFor<EnvSelection, EnvTestView>);
 
 // Build a tiny graph with two parts (pid 0 and 1) and optional third isolated
-static void build_three_parts(G &g) {
+template <class Graph> static void build_three_parts(Graph &g) {
 	// Part 0: has one Stud(10) and one Hole(20)
 	auto ifs0 = std::initializer_list<InterfaceSpec>{
 	    mk_stud(10, 2, 2), mk_stud(12, 2, 2), mk_hole(20, 2, 2),
 	    mk_hole(22, 2, 2)};
 	[[maybe_unused]] auto ok0 =
-	    g.add_part<CustomPart>(0.1, BrickColor{255, 0, 0}, ifs0);
+	    g.template add_part<CustomPart>(0.1, BrickColor{255, 0, 0}, ifs0);
 	assert(ok0);
 
 	// Part 1: also one Stud(11) and one Hole(21)
@@ -147,14 +186,14 @@ static void build_three_parts(G &g) {
 	    mk_stud(11, 2, 2), mk_stud(13, 2, 2), mk_hole(21, 2, 2),
 	    mk_hole(23, 2, 2)};
 	[[maybe_unused]] auto ok1 =
-	    g.add_part<CustomPart>(0.2, BrickColor{0, 255, 0}, ifs1);
+	    g.template add_part<CustomPart>(0.2, BrickColor{0, 255, 0}, ifs1);
 	assert(ok1);
 
 	// Part 2: isolated; only a stud(12)
 	auto ifs2 = std::initializer_list<InterfaceSpec>{mk_stud(30, 1, 1),
 	                                                 mk_hole(31, 1, 1)};
 	[[maybe_unused]] auto ok2 =
-	    g.add_part<CustomPart>(0.3, BrickColor{0, 0, 255}, ifs2);
+	    g.template add_part<CustomPart>(0.3, BrickColor{0, 0, 255}, ifs2);
 	assert(ok2);
 }
 
@@ -804,6 +843,183 @@ static void test_topology_view_connection_edit_capabilities() {
 	assert(!view.is_connected(PartId{0}, PartId{1}));
 }
 
+static void test_prepare_connect_errors_and_abandonment() {
+	G g;
+	build_three_parts(g);
+	ConnectionSegment cs{};
+
+	assert_connect_error(g.prepare_connect(IR(9999, 10), IR(1, 21), cs),
+	                     ConnectError::NoSuchInterface);
+	assert_connect_error(g.prepare_connect(IR(0, 10), IR(1, 999), cs),
+	                     ConnectError::NoSuchInterface);
+	assert_connect_error(g.prepare_connect(IR(0, 20), IR(1, 11), cs),
+	                     ConnectError::IncompatibleInterfaces);
+	assert_connect_error(g.prepare_connect(IR(0, 10), IR(0, 20), cs),
+	                     ConnectError::SelfConnectionDisallowed);
+
+	ConnectionSegment no_overlap{};
+	no_overlap.offset = Eigen::Vector2i{0, 2};
+	assert_connect_error(g.prepare_connect(IR(0, 10), IR(1, 21), no_overlap),
+	                     ConnectError::NoOverlap);
+	assert(g.connection_segments().empty());
+	assert(g.connection_bundles().empty());
+
+	{
+		auto abandoned = g.prepare_connect(IR(0, 10), IR(1, 21), cs);
+		assert(abandoned);
+		assert(g.connection_segments().empty());
+		assert(g.connection_bundles().empty());
+	}
+
+	auto connected = g.connect(IR(0, 10), IR(1, 21), cs);
+	assert(connected && *connected == ConnSegId{0});
+	assert_connect_error(g.prepare_connect(IR(0, 10), IR(1, 21), cs),
+	                     ConnectError::AlreadyConnected);
+
+	ConnectionSegment inconsistent{};
+	inconsistent.offset = Eigen::Vector2i{1, 0};
+	assert_connect_error(g.prepare_connect(IR(0, 12), IR(1, 23), inconsistent),
+	                     ConnectError::InconsistentTransform);
+	assert(g.connection_segments().size() == 1);
+	assert(g.connection_bundles().size() == 1);
+}
+
+static void test_prepared_connection_accessors_and_lifetime() {
+	G g;
+	build_three_parts(g);
+	ConnectionSegment cs{};
+
+	auto prepared = g.prepare_connect(IR(0, 10), IR(1, 21), cs);
+	assert(prepared);
+	assert(!prepared->parts_already_connected());
+	assert(SE3d{}.almost_equal(prepared->stud_hole_transform(),
+	                           SE3d{}.identity()));
+	assert(g.connection_segments().empty());
+
+	G::PreparedConnection moved{std::move(prepared.value())};
+	bool moved_from_threw = false;
+	try {
+		[[maybe_unused]] auto result = prepared->commit();
+	} catch (const std::logic_error &) {
+		moved_from_threw = true;
+	}
+	assert(moved_from_threw);
+
+	auto committed = moved.commit();
+	assert(committed && *committed == ConnSegId{0});
+	assert(g.connection_segments().size() == 1);
+	assert(g.connection_bundles().size() == 1);
+
+	bool consumed_threw = false;
+	try {
+		[[maybe_unused]] auto result = moved.commit();
+	} catch (const std::logic_error &) {
+		consumed_threw = true;
+	}
+	assert(consumed_threw);
+
+	G cycle_graph;
+	build_three_parts(cycle_graph);
+	assert(cycle_graph.connect(IR(0, 10), IR(1, 21), cs));
+	assert(cycle_graph.connect(IR(1, 11), IR(2, 31), cs));
+	auto cycle = cycle_graph.prepare_connect(IR(0, 12), IR(2, 31), cs);
+	assert(cycle);
+	assert(cycle->parts_already_connected());
+	assert(cycle->commit());
+	assert(cycle_graph.connection_bundles().size() == 3);
+}
+
+static void test_prepared_connection_detects_stale_graph() {
+	ConnectionSegment cs{};
+
+	G id_changed_graph;
+	build_three_parts(id_changed_graph);
+	auto id_changed =
+	    id_changed_graph.prepare_connect(IR(0, 10), IR(1, 21), cs);
+	assert(id_changed);
+	assert(id_changed_graph.connect(IR(1, 11), IR(2, 31), cs));
+	bool id_changed_threw = false;
+	try {
+		[[maybe_unused]] auto result = id_changed->commit();
+	} catch (const std::logic_error &) {
+		id_changed_threw = true;
+	}
+	assert(id_changed_threw);
+
+	G endpoint_removed_graph;
+	build_three_parts(endpoint_removed_graph);
+	auto endpoint_removed =
+	    endpoint_removed_graph.prepare_connect(IR(0, 10), IR(1, 21), cs);
+	assert(endpoint_removed);
+	assert(endpoint_removed_graph.remove_part(PartId{0}));
+	bool endpoint_removed_threw = false;
+	try {
+		[[maybe_unused]] auto result = endpoint_removed->commit();
+	} catch (const std::logic_error &) {
+		endpoint_removed_threw = true;
+	}
+	assert(endpoint_removed_threw);
+}
+
+static void test_prepared_connection_key_collision_retry() {
+	KeyedMoveOnlyGraph g;
+	build_three_parts(g);
+	ConnectionSegment cs{};
+	int construction_count = 0;
+
+	auto first =
+	    g.prepare_connect(IR(0, 10), IR(1, 21), cs, &construction_count);
+	assert(first);
+	assert(construction_count == 1);
+	auto first_id = first->commit(std::string{"shared"});
+	assert(first_id && *first_id == ConnSegId{0});
+	assert(construction_count == 1);
+
+	auto second =
+	    g.prepare_connect(IR(0, 12), IR(1, 23), cs, &construction_count);
+	assert(second);
+	assert(second->parts_already_connected());
+	assert(construction_count == 2);
+	auto collision = second->commit(std::string{"shared"});
+	assert_connect_error(collision, ConnectError::KeyCollision);
+	assert(g.connection_segments().size() == 1);
+	assert(g.connection_bundles().size() == 1);
+	assert(construction_count == 2);
+
+	auto second_id = second->commit(std::string{"second"});
+	assert(second_id && *second_id == ConnSegId{1});
+	assert(g.connection_segments().size() == 2);
+	assert(g.connection_bundles().size() == 1);
+	assert(construction_count == 2);
+	assert(g.connection_segments().template key_of<std::string>(*second_id) ==
+	       "second");
+}
+
+static void test_connect_matches_explicit_prepare_commit() {
+	G atomic_graph;
+	G prepared_graph;
+	build_three_parts(atomic_graph);
+	build_three_parts(prepared_graph);
+	ConnectionSegment cs{};
+
+	auto atomic_id = atomic_graph.connect(IR(0, 10), IR(1, 21), cs);
+	auto prepared = prepared_graph.prepare_connect(IR(0, 10), IR(1, 21), cs);
+	assert(prepared);
+	auto prepared_id = prepared->commit();
+	assert(atomic_id && prepared_id && *atomic_id == *prepared_id);
+	assert(atomic_graph.connection_segments().size() ==
+	       prepared_graph.connection_segments().size());
+	assert(atomic_graph.connection_bundles().size() ==
+	       prepared_graph.connection_bundles().size());
+
+	const ConnectionBundle &atomic_bundle =
+	    atomic_graph.connection_bundles().at({0, 1}).wrapped();
+	const ConnectionBundle &prepared_bundle =
+	    prepared_graph.connection_bundles().at({0, 1}).wrapped();
+	assert(SE3d{}.almost_equal(atomic_bundle.T_a_b, prepared_bundle.T_a_b));
+	assert(SE3d{}.almost_equal(atomic_bundle.T_b_a, prepared_bundle.T_b_a));
+}
+
 // components(): empty graph and graph with isolated parts
 static void test_components_empty_and_singletons() {
 	{
@@ -1183,6 +1399,11 @@ int main() {
 	test_topology_selection_generators_survive_temporaries();
 	test_topology_selection_entries();
 	test_topology_view_connection_edit_capabilities();
+	test_prepare_connect_errors_and_abandonment();
+	test_prepared_connection_accessors_and_lifetime();
+	test_prepared_connection_detects_stale_graph();
+	test_prepared_connection_key_collision_retry();
+	test_connect_matches_explicit_prepare_commit();
 	test_components_empty_and_singletons();
 	test_components_with_connections();
 	test_components_after_removals();

@@ -186,8 +186,14 @@ static void test_connected_hook() {
 	build_three_parts(g);
 	ConnectionSegment cs{}; // identity transform
 	ConnSegRef ab_ref{IR(0, 10), IR(1, 21)};
-	assert(g.connect(ab_ref.first, ab_ref.second, cs));
+	auto prepared = g.prepare_connect(ab_ref.first, ab_ref.second, cs);
+	assert(prepared);
+	assert(hooks.connected_calls == 0);
+	assert(hooks.bundle_created_calls == 0);
+	assert(g.connection_segments().empty());
+	assert(prepared->commit());
 	assert(hooks.connected_calls == 1);
+	assert(hooks.bundle_created_calls == 1);
 	const ConnSegId *stored_csid =
 	    g.connection_segments().find_key<ConnSegId>(ab_ref);
 	assert(stored_csid && *stored_csid == hooks.last_csid);

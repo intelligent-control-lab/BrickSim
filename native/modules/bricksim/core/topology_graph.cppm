@@ -194,6 +194,181 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 	    };
 
   public:
+	// The owner graph must outlive this value. Structural topology mutation
+	// between preparation and commit violates the commit precondition.
+	class PreparedConnection {
+	  public:
+		PreparedConnection(const PreparedConnection &) = delete;
+		PreparedConnection &operator=(const PreparedConnection &) = delete;
+
+		PreparedConnection(PreparedConnection &&other)
+		    : graph_{other.graph_}, wrapper_{std::move(other.wrapper_)},
+		      conn_seg_ref_{other.conn_seg_ref_},
+		      stud_spec_{std::move(other.stud_spec_)},
+		      hole_spec_{std::move(other.hole_spec_)},
+		      stud_hole_transform_{std::move(other.stud_hole_transform_)},
+		      bundle_key_{other.bundle_key_},
+		      bundle_existed_{other.bundle_existed_},
+		      parts_already_connected_{other.parts_already_connected_},
+		      conn_seg_id_{other.conn_seg_id_} {
+			other.graph_ = nullptr;
+			other.wrapper_.reset();
+		}
+
+		PreparedConnection &operator=(PreparedConnection &&) = delete;
+
+		bool parts_already_connected() const noexcept {
+			return parts_already_connected_;
+		}
+
+		const Transformd &stud_hole_transform() const noexcept {
+			return stud_hole_transform_;
+		}
+
+		// Returns KeyCollision only when a caller-supplied extra connection key
+		// is already in use. A KeyCollision leaves this value valid for retry.
+		template <class... ExtraKeys>
+		    requires(sizeof...(ExtraKeys) == sizeof...(CSEKs) &&
+		             type_list<ExtraKeys...>::template convertible_to<CSEKs...>)
+		std::expected<ConnSegId, ConnectError>
+		commit(ExtraKeys &&...extra_keys) {
+			if (graph_ == nullptr || !wrapper_.has_value()) [[unlikely]] {
+				throw std::logic_error("PreparedConnection::commit: connection "
+				                       "is no longer valid");
+			}
+
+			LegoGraph &graph = *graph_;
+			const auto &[stud_if, hole_if] = conn_seg_ref_;
+			const auto &[stud_pid, stud_ifid] = stud_if;
+			const auto &[hole_pid, hole_ifid] = hole_if;
+			if (!graph.parts_.contains(stud_pid) ||
+			    !graph.parts_.contains(hole_pid)) [[unlikely]] {
+				throw std::logic_error("PreparedConnection::commit: endpoint "
+				                       "part no longer exists");
+			}
+			if (graph.conn_segs_.contains(conn_seg_ref_)) [[unlikely]] {
+				throw std::logic_error("PreparedConnection::commit: connection "
+				                       "reference is now in use");
+			}
+
+			auto conn_bundle_it = graph.conn_bundles_.find(bundle_key_);
+			bool bundle_exists = conn_bundle_it != graph.conn_bundles_.end();
+			if (bundle_exists != bundle_existed_) [[unlikely]] {
+				throw std::logic_error("PreparedConnection::commit: connection "
+				                       "bundle state changed");
+			}
+			if (graph.next_conn_seg_id_ != conn_seg_id_ ||
+			    graph.conn_segs_.contains(conn_seg_id_)) [[unlikely]] {
+				throw std::logic_error("PreparedConnection::commit: generated "
+				                       "connection id changed");
+			}
+
+			std::tuple<CSEKs...> extra_key_values{
+			    std::forward<ExtraKeys>(extra_keys)...};
+			bool extra_key_collision = false;
+			if constexpr (sizeof...(CSEKs) > 0) {
+				extra_key_collision = std::apply(
+				    [&graph](const CSEKs &...keys) {
+					    return (graph.conn_segs_.contains(keys) || ...);
+				    },
+				    extra_key_values);
+			}
+			if (extra_key_collision) {
+				return std::unexpected{ConnectError::KeyCollision};
+			}
+
+			auto keys =
+			    std::tuple_cat(std::make_tuple(conn_seg_id_, conn_seg_ref_),
+			                   std::move(extra_key_values));
+			if (!graph.conn_segs_.emplace(std::move(keys),
+			                              std::move(wrapper_.value())))
+			    [[unlikely]] {
+				throw std::logic_error(
+				    "PreparedConnection::commit: checked insertion failed");
+			}
+			graph.next_conn_seg_id_++;
+
+			if (!bundle_exists) {
+				auto [new_it, _] = graph.conn_bundles_.emplace(
+				    bundle_key_, ConnBundleWrapper{});
+				conn_bundle_it = new_it;
+				ConnectionBundle &bundle = conn_bundle_it->second.wrapped();
+				if (stud_pid < hole_pid) {
+					bundle.T_a_b = stud_hole_transform_;
+					bundle.T_b_a = inverse(stud_hole_transform_);
+				} else {
+					bundle.T_b_a = stud_hole_transform_;
+					bundle.T_a_b = inverse(stud_hole_transform_);
+				}
+
+				DgVertexId stud_dgid =
+				    graph.parts_.template key_of<DgVertexId>(stud_pid);
+				DgVertexId hole_dgid =
+				    graph.parts_.template key_of<DgVertexId>(hole_pid);
+				graph.dynamic_graph_.add_edge(stud_dgid.value(),
+				                              hole_dgid.value());
+			}
+
+			ConnectionBundle &bundle = conn_bundle_it->second.wrapped();
+			bundle.conn_seg_ids.add(conn_seg_id_);
+			graph.parts_.visit(stud_pid, [&](auto &stud_pw) {
+				stud_pw.outgoings().add(conn_seg_id_);
+				stud_pw.neighbor_parts().add(hole_pid);
+			});
+			graph.parts_.visit(hole_pid, [&](auto &hole_pw) {
+				hole_pw.incomings().add(conn_seg_id_);
+				hole_pw.neighbor_parts().add(stud_pid);
+			});
+
+			graph_ = nullptr;
+			wrapper_.reset();
+
+			if constexpr (HasOnBundleCreatedHook) {
+				if (!bundle_exists && graph.hooks_) {
+					graph.hooks_->on_bundle_created(*conn_bundle_it);
+				}
+			}
+			if constexpr (HasOnConnectedHook) {
+				if (graph.hooks_) {
+					graph.hooks_->on_connected(
+					    graph.conn_segs_.entry_of(conn_seg_id_),
+					    *conn_bundle_it, stud_spec_, hole_spec_);
+				}
+			}
+			return conn_seg_id_;
+		}
+
+	  private:
+		LegoGraph *graph_;
+		std::optional<ConnSegWrapper> wrapper_;
+		ConnSegRef conn_seg_ref_;
+		InterfaceSpec stud_spec_;
+		InterfaceSpec hole_spec_;
+		Transformd stud_hole_transform_;
+		ConnectionBundleKey bundle_key_;
+		bool bundle_existed_;
+		bool parts_already_connected_;
+		ConnSegId conn_seg_id_;
+
+		PreparedConnection(LegoGraph *graph, ConnSegWrapper wrapper,
+		                   ConnSegRef conn_seg_ref, InterfaceSpec stud_spec,
+		                   InterfaceSpec hole_spec,
+		                   Transformd stud_hole_transform,
+		                   ConnectionBundleKey bundle_key, bool bundle_existed,
+		                   bool parts_already_connected, ConnSegId conn_seg_id)
+		    : graph_{graph}, wrapper_{std::move(wrapper)},
+		      conn_seg_ref_{std::move(conn_seg_ref)},
+		      stud_spec_{std::move(stud_spec)},
+		      hole_spec_{std::move(hole_spec)},
+		      stud_hole_transform_{std::move(stud_hole_transform)},
+		      bundle_key_{std::move(bundle_key)},
+		      bundle_existed_{bundle_existed},
+		      parts_already_connected_{parts_already_connected},
+		      conn_seg_id_{conn_seg_id} {}
+
+		friend class LegoGraph;
+	};
+
 	explicit LegoGraph(Hooks *hooks = nullptr) : hooks_{hooks} {}
 
 	const PartStore &parts() const noexcept {
@@ -408,18 +583,15 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		return pid;
 	}
 
-	template <class... Args>
-	    requires(sizeof...(Args) >= sizeof...(CSEKs) &&
-	             type_list<Args...>::template take_front<
-	                 sizeof...(CSEKs)>::template convertible_to<CSEKs...> &&
-	             type_list<Args...>::template drop_front<
-	                 sizeof...(CSEKs)>::template can_construct<ConnSegWrapper>)
-	std::expected<ConnSegId, ConnectError> connect(const InterfaceRef &stud_if,
-	                                               const InterfaceRef &hole_if,
-	                                               Args &&...args) {
+	// Returns only AlreadyConnected, NoSuchInterface, IncompatibleInterfaces,
+	// SelfConnectionDisallowed, NoOverlap, or InconsistentTransform.
+	template <class... WrapperArgs>
+	    requires std::constructible_from<ConnSegWrapper, WrapperArgs...>
+	std::expected<PreparedConnection, ConnectError>
+	prepare_connect(const InterfaceRef &stud_if, const InterfaceRef &hole_if,
+	                WrapperArgs &&...wrapper_args) {
 		ConnSegRef csref{stud_if, hole_if};
 		if (conn_segs_.contains(csref)) {
-			// already connected
 			return std::unexpected{ConnectError::AlreadyConnected};
 		}
 		TopologyView<LegoGraph> view(*this);
@@ -428,29 +600,22 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		std::optional<InterfaceSpec> hole_spec =
 		    view.find_interface_spec(hole_if);
 		if (!stud_spec || !hole_spec) {
-			// part or interface not found
 			return std::unexpected{ConnectError::NoSuchInterface};
 		}
 		if (!(stud_spec->type == InterfaceType::Stud &&
 		      hole_spec->type == InterfaceType::Hole)) {
-			// invalid interface types
 			return std::unexpected{ConnectError::IncompatibleInterfaces};
 		}
 
 		const auto &[stud_pid, stud_ifid] = stud_if;
 		const auto &[hole_pid, hole_ifid] = hole_if;
 		if (stud_pid == hole_pid) {
-			// self-connection not allowed
 			return std::unexpected{ConnectError::SelfConnectionDisallowed};
 		}
 
-		auto csw = std::make_from_tuple<ConnSegWrapper>(
-		    select_forward_as_tuple<typename type_list<
-		        Args...>::template drop_front_seq<sizeof...(CSEKs)>>(
-		        std::forward<Args>(args)...));
+		ConnSegWrapper csw{std::forward<WrapperArgs>(wrapper_args)...};
 
 		if (!csw.wrapped().compute_overlap(*stud_spec, *hole_spec).is_valid()) {
-			// no overlap
 			return std::unexpected{ConnectError::NoOverlap};
 		}
 
@@ -477,58 +642,48 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 			}
 		}
 
-		ConnSegId csid = next_conn_seg_id_;
-		if (!conn_segs_.emplace(
-		        std::tuple_cat(std::make_tuple(csid, csref),
-		                       select_forward_as_tuple<
-		                           std::make_index_sequence<sizeof...(CSEKs)>>(
-		                           std::forward<Args>(args)...)),
-		        std::move(csw))) {
-			return std::unexpected{ConnectError::Unspecified};
-		}
-		next_conn_seg_id_++;
+		return PreparedConnection{
+		    this,
+		    std::move(csw),
+		    std::move(csref),
+		    std::move(stud_spec.value()),
+		    std::move(hole_spec.value()),
+		    std::move(new_transform),
+		    std::move(bundle_key),
+		    bundle_exists,
+		    existent_transform.has_value(),
+		    next_conn_seg_id_,
+		};
+	}
 
-		if (!bundle_exists) {
-			auto [new_it, _] =
-			    conn_bundles_.emplace(bundle_key, ConnBundleWrapper{});
-			conn_bundle_it = new_it;
-			ConnectionBundle &bundle = conn_bundle_it->second.wrapped();
-			if (stud_pid < hole_pid) {
-				bundle.T_a_b = new_transform;
-				bundle.T_b_a = inverse(new_transform);
-			} else {
-				bundle.T_b_a = new_transform;
-				bundle.T_a_b = inverse(new_transform);
-			}
-
-			DgVertexId stud_dgid = parts_.template key_of<DgVertexId>(stud_pid);
-			DgVertexId hole_dgid = parts_.template key_of<DgVertexId>(hole_pid);
-			dynamic_graph_.add_edge(stud_dgid.value(), hole_dgid.value());
+	template <class... Args>
+	    requires(sizeof...(Args) >= sizeof...(CSEKs) &&
+	             type_list<Args...>::template take_front<
+	                 sizeof...(CSEKs)>::template convertible_to<CSEKs...> &&
+	             type_list<Args...>::template drop_front<
+	                 sizeof...(CSEKs)>::template can_construct<ConnSegWrapper>)
+	std::expected<ConnSegId, ConnectError> connect(const InterfaceRef &stud_if,
+	                                               const InterfaceRef &hole_if,
+	                                               Args &&...args) {
+		using ArgsList = type_list<Args...>;
+		auto prepared = select_invoke<
+		    typename ArgsList::template drop_front_seq<sizeof...(CSEKs)>>(
+		    [this, &stud_if,
+		     &hole_if]<class... WrapperArgs>(WrapperArgs &&...wrapper_args) {
+			    return this->prepare_connect(
+			        stud_if, hole_if,
+			        std::forward<WrapperArgs>(wrapper_args)...);
+		    },
+		    std::forward<Args>(args)...);
+		if (!prepared) {
+			return std::unexpected{prepared.error()};
 		}
-		ConnectionBundle &bundle = conn_bundle_it->second.wrapped();
-		bundle.conn_seg_ids.add(csid);
-
-		parts_.visit(stud_pid, [&](auto &stud_pw) {
-			stud_pw.outgoings().add(csid);
-			stud_pw.neighbor_parts().add(hole_pid);
-		});
-
-		parts_.visit(hole_pid, [&](auto &hole_pw) {
-			hole_pw.incomings().add(csid);
-			hole_pw.neighbor_parts().add(stud_pid);
-		});
-		if constexpr (HasOnBundleCreatedHook) {
-			if (!bundle_exists && hooks_) {
-				hooks_->on_bundle_created(*conn_bundle_it);
-			}
-		}
-		if constexpr (HasOnConnectedHook) {
-			if (hooks_) {
-				hooks_->on_connected(conn_segs_.entry_of(csid), *conn_bundle_it,
-				                     *stud_spec, *hole_spec);
-			}
-		}
-		return csid;
+		return select_invoke<
+		    typename ArgsList::template front_seq<sizeof...(CSEKs)>>(
+		    [&prepared]<class... ExtraKeys>(ExtraKeys &&...extra_keys) {
+			    return prepared->commit(std::forward<ExtraKeys>(extra_keys)...);
+		    },
+		    std::forward<Args>(args)...);
 	}
 
 	// Returns nullopt if connection segment not found

@@ -26,7 +26,8 @@ export enum class ConnectError {
 	NoOverlap, // The connection does not have positive overlap region.
 	InconsistentTransform, // Two parts are already in the same component, and the transform induced by this new connection doesn't agree with the existing transform.
 	InconsistentEnv,       // The two parts are in different environments
-	Unspecified,           // Any other unspecified error
+	KeyCollision, // A caller-supplied extra connection key is already in use.
+	Unspecified,  // Any other unspecified error
 };
 
 } // namespace bricksim
