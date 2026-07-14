@@ -17,23 +17,135 @@ import bricksim.usd.parse;
 import bricksim.usd.interface_colliders;
 import bricksim.utils.conversions;
 import bricksim.utils.metric_system;
+import bricksim.utils.sdf;
+import bricksim.utils.sdf_path_map;
 import bricksim.utils.transforms;
 import bricksim.utils.type_list;
 import bricksim.utils.unique_set;
-import bricksim.utils.sdf_path_map;
 import bricksim.utils.usd_envs;
-import bricksim.utils.sdf;
-import bricksim.utils.logging;
 import bricksim.vendor;
 
 namespace bricksim {
 
+struct UsdConnEndpoint {
+	pxr::SdfPath part_path;
+	InterfaceId interface_id;
+
+	bool operator==(const UsdConnEndpoint &) const = default;
+};
+
+struct UsdConnPayload {
+	UsdConnEndpoint stud;
+	UsdConnEndpoint hole;
+	ConnectionSegment segment;
+
+	// Stores one directly specified graph connection payload.
+	UsdConnPayload(UsdConnEndpoint stud, UsdConnEndpoint hole,
+	               ConnectionSegment segment)
+	    : stud{std::move(stud)}, hole{std::move(hole)},
+	      segment{std::move(segment)} {}
+
+	// Consumes one successful composed-prim parse into stored graph state.
+	explicit UsdConnPayload(ConnectionPrimParseResult &&parsed)
+	    : stud{std::move(parsed.stud_path), parsed.stud_interface},
+	      hole{std::move(parsed.hole_path), parsed.hole_interface},
+	      segment{std::move(parsed.conn_seg)} {}
+
+	bool operator==(const UsdConnPayload &) const = default;
+};
+
+struct UsdPartRecord {
+	std::optional<PartId> pid;
+	OrderedVecSet<pxr::SdfPath> unrealized_connections;
+};
+
+struct UsdConnRecord {
+	std::optional<ConnSegId> csid;
+	UsdConnPayload payload;
+};
+
+// Returns whether a composed prim has the same active, loaded, defined, and
+// non-abstract eligibility used by default USD traversal.
+bool is_projection_eligible(const pxr::UsdPrim &prim) {
+	return prim && prim.IsActive() && prim.IsLoaded() && prim.IsDefined() &&
+	       !prim.IsAbstract();
+}
+
+// Reads the default-time transform from `prim` into `ancestor` as rigid
+// {}^ancestor T_prim in SI meters. USD matrices use row-vector composition and
+// stage-unit translation. Every local xform is checked independently so scale
+// or shear cannot be hidden by a cancelling descendant transform.
+std::optional<Transformd>
+try_compute_rigid_relative_transform(const pxr::UsdPrim &prim,
+                                     const pxr::UsdPrim &ancestor,
+                                     const MetricSystem &metrics) {
+	constexpr double tolerance = 1e-6;
+	pxr::GfMatrix4d relative{1.0};
+	pxr::UsdPrim current = prim;
+	for (; current && current != ancestor; current = current.GetParent()) {
+		pxr::UsdGeomXformable xformable{current};
+		if (!xformable) {
+			continue;
+		}
+
+		pxr::GfMatrix4d local{1.0};
+		bool resets_xform_stack = false;
+		if (!xformable.GetLocalTransformation(&local, &resets_xform_stack,
+		                                      pxr::UsdTimeCode::Default()) ||
+		    resets_xform_stack) {
+			return std::nullopt;
+		}
+		const std::span<const double, 16> local_values{local.data(), 16};
+		Transformd local_rigid = SE3d{}.project(as<Transformd>(local));
+		pxr::GfMatrix4d reconstructed =
+		    as<pxr::GfTransform>(local_rigid.first, local_rigid.second)
+		        .GetMatrix();
+		const std::span<const double, 16> reconstructed_values{
+		    reconstructed.data(), 16};
+		for (std::size_t i = 0; i < local_values.size(); ++i) {
+			double error = std::abs(local_values[i] - reconstructed_values[i]);
+			if (!(error <= tolerance)) {
+				return std::nullopt;
+			}
+		}
+		relative *= local;
+	}
+	if (current != ancestor) {
+		return std::nullopt;
+	}
+	return metrics.to_m(SE3d{}.project(as<Transformd>(relative)));
+}
+
+// Projects independent part and connection roots. Caller-owned Sdf change
+// blocks may combine graph calls, but raw edits to metrics, environment or
+// transform ancestry, or affected graph objects must reach the graph through a
+// completed notice before dependent graph calls. Nesting one recognized
+// graph-object root beneath another is unsupported.
+//
+// Graph authoring supports ordinary local session/root sublayers. The current
+// edit target must be a local layer with no stronger same-path spec; composition
+// arcs, layer muting, and reordered or expression-based sublayers are
+// unsupported.
+//
+// For each authored part type, its author and matching parser must round-trip
+// the supplied part value and returned collider locators in the same order. A
+// newly authored part root must compose to a rigid identity transform at
+// default time without resetting the xform stack; use set_part_pose() for
+// placement. These requirements preserve immediate projection, including
+// within a caller-owned SdfChangeBlock.
+export template <class Parts, class PartAuthors, class PartParsers,
+                 class Hooks = NoHooks>
+class UsdGraph;
+
 export template <PartLike P> struct UsdPartWrapper : SimplePartWrapper<P> {
 	template <class... Args>
 	explicit UsdPartWrapper(std::vector<InterfaceColliderPair> colliders,
+	                        Transformd T_env_parent, Transformd T_parent_part,
 	                        Args &&...args)
 	    : SimplePartWrapper<P>(std::forward<Args>(args)...),
-	      colliders_{std::move(colliders)} {}
+	      colliders_{std::move(colliders)},
+	      T_env_parent_{std::move(T_env_parent)},
+	      T_parent_part_{std::move(T_parent_part)} {}
 
 	std::span<const InterfaceColliderPair> colliders() const {
 		return colliders_;
@@ -41,32 +153,38 @@ export template <PartLike P> struct UsdPartWrapper : SimplePartWrapper<P> {
 
   private:
 	std::vector<InterfaceColliderPair> colliders_;
+	Transformd T_env_parent_;
+	Transformd T_parent_part_;
+
+	template <class, class, class, class> friend class UsdGraph;
 };
 
-template <class T> using GetPartType = T::PartType;
-
-export template <class Parts, class PartAuthors, class PartParsers,
-                 class Hooks = NoHooks>
-class UsdLegoGraph;
+template <class T> using PartTypeOf = T::PartType;
 
 export template <class... Ps, class... PAs, class... PPs, class Hooks>
-class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
-                   Hooks> {
+class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
   public:
-	static constexpr bool IsUsdLegoGraph = true;
+	static constexpr bool IsUsdGraph = true;
 
+	using PartTypes = type_list<Ps...>;
 	using PartAuthorList = type_list<PAs...>;
 	using PartParserList = type_list<PPs...>;
 	static_assert((PartAuthor<PAs> && ...),
-	              "UsdLegoGraph: all PAs... must satisfy PartAuthor concept");
-	using PartAuthorPartTypes = PartAuthorList::template map<GetPartType>;
-	static_assert(PartAuthorPartTypes::unique,
-	              "UsdLegoGraph: all PAs... must have unique PartType");
+	              "UsdGraph: all PAs... must satisfy PartAuthor concept");
+	using AuthoredPartTypes = PartAuthorList::template map<PartTypeOf>;
+	static_assert(AuthoredPartTypes::unique,
+	              "UsdGraph: all PAs... must have unique PartType");
 	static_assert((PartParser<PPs> && ...),
-	              "UsdLegoGraph: all PPs... must satisfy PartParser concept");
-	using PartParserPartTypes = PartParserList::template map<GetPartType>;
-	static_assert(PartParserPartTypes::unique,
-	              "UsdLegoGraph: all PPs... must have unique PartType");
+	              "UsdGraph: all PPs... must satisfy PartParser concept");
+	using ParsedPartTypes = PartParserList::template map<PartTypeOf>;
+	static_assert(ParsedPartTypes::unique,
+	              "UsdGraph: all PPs... must have unique PartType");
+	static_assert(AuthoredPartTypes::template is_subset_of<PartTypes>,
+	              "UsdGraph: authored part types must belong to Parts");
+	static_assert(ParsedPartTypes::template is_subset_of<PartTypes>,
+	              "UsdGraph: parsed part types must belong to Parts");
+	static_assert(AuthoredPartTypes::template is_subset_of<ParsedPartTypes>,
+	              "UsdGraph: every authored part type requires a parser");
 
 	using TopologyGraph =
 	    LegoGraph<type_list<Ps...>, UsdPartWrapper, type_list<pxr::SdfPath>,
@@ -75,52 +193,40 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 	              type_list<pxr::SdfPath::Hash>, type_list<std::equal_to<>>,
 	              SimpleWrapper<ConnectionBundle>, Hooks>;
 
-	// Re-export hook detection traits
 	static constexpr bool HasOnPartAddedHook =
 	    TopologyGraph::HasOnPartAddedHook;
-
 	static constexpr bool HasOnPartRemovingHook =
 	    TopologyGraph::HasOnPartRemovingHook;
-
 	static constexpr bool HasOnBundleCreatedHook =
 	    TopologyGraph::HasOnBundleCreatedHook;
-
 	static constexpr bool HasOnBundleRemovingHook =
 	    TopologyGraph::HasOnBundleRemovingHook;
-
 	static constexpr bool HasOnConnectedHook =
 	    TopologyGraph::HasOnConnectedHook;
-
 	static constexpr bool HasOnDisconnectingHook =
 	    TopologyGraph::HasOnDisconnectingHook;
 
 	template <PartLike P>
-	    requires PartAuthorPartTypes::template
+	    requires AuthoredPartTypes::template
 	contains<P> using PartAuthorFor =
-	    PartAuthorList::template at<PartAuthorPartTypes::template index_of<P>>;
+	    PartAuthorList::template at<AuthoredPartTypes::template index_of<P>>;
 
-	template <PartLike P>
-	    requires PartParserPartTypes::template
-	contains<P> using PartParserFor =
-	    PartParserList::template at<PartParserPartTypes::template index_of<P>>;
-
-	explicit UsdLegoGraph(pxr::UsdStageRefPtr stage)
-	    : stage_(std::move(stage)), allocator_(stage_) {
-		notice_sink_ = std::make_unique<UsdNoticeSink>(this);
-		initial_sync();
-		notice_sink_->connect();
+	explicit UsdGraph(pxr::UsdStageRefPtr stage)
+	    : stage_{std::move(stage)}, allocator_{stage_}, metrics_{stage_},
+	      notice_sink_{this} {
+		initialize_from_stage();
+		notice_sink_.connect();
 	}
-	~UsdLegoGraph() = default;
-	UsdLegoGraph(const UsdLegoGraph &) = delete;
-	UsdLegoGraph &operator=(const UsdLegoGraph &) = delete;
-	UsdLegoGraph(UsdLegoGraph &&) = delete;
-	UsdLegoGraph &operator=(UsdLegoGraph &&) = delete;
+
+	UsdGraph(const UsdGraph &) = delete;
+	UsdGraph &operator=(const UsdGraph &) = delete;
+	UsdGraph(UsdGraph &&) = delete;
+	UsdGraph &operator=(UsdGraph &&) = delete;
 
 	pxr::UsdStageRefPtr stage() const {
 		return stage_;
 	}
 
-	// Direct edit to topology is disallowed.
 	const TopologyGraph &topology() const {
 		return topology_;
 	}
@@ -129,225 +235,842 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		return allocator_;
 	}
 
-	void update_part_prototypes() {
-		pxr::SdfChangeBlock _changes;
-		[this]<class PA>(PA author) {
-			if constexpr (PrototypePartAuthorLike<PA>) {
-				author.update_prototypes(stage_);
+	// Returns endpoint paths retained only by unrealized connection records.
+	std::vector<pxr::SdfPath> unresolved_endpoint_paths() const {
+		std::vector<pxr::SdfPath> paths;
+		for (const auto &[path, record] : part_records_) {
+			if (!record.pid) {
+				paths.push_back(path);
 			}
-		}(PAs{}...);
+		}
+		return paths;
+	}
+
+	// Returns paths of parsed connections without topology IDs.
+	std::vector<pxr::SdfPath> unrealized_connection_paths() const {
+		std::vector<pxr::SdfPath> paths;
+		for (const auto &[path, record] : conn_records_) {
+			if (!record.csid) {
+				paths.push_back(path);
+			}
+		}
+		return paths;
 	}
 
 	Hooks *get_hooks() noexcept {
 		return topology_.get_hooks();
 	}
 
+	// Hooks observe LegoGraph's topology transition phases. They may inspect their
+	// callback arguments and topology state for that phase, but must not query
+	// record-backed UsdGraph state, reenter this graph, query downstream Usd state,
+	// or throw.
 	void set_hooks(Hooks *hooks) noexcept {
 		topology_.set_hooks(hooks);
 	}
 
-	std::vector<pxr::SdfPath> unrealized_parts() const {
-		std::vector<pxr::SdfPath> result;
-		for (const auto &[path, part_info] : part_path_table_) {
-			if (!part_info.pid.has_value()) {
-				result.push_back(path);
-			}
-		}
-		return result;
-	}
-
-	std::vector<pxr::SdfPath> unrealized_connections() const {
-		std::vector<pxr::SdfPath> result;
-		for (const auto &[path, conn_info] : conn_path_table_) {
-			if (!conn_info.csid.has_value()) {
-				result.push_back(path);
-			}
-		}
-		return result;
-	}
-
+	// Authors and immediately projects one managed part at identity
+	// environment-local pose.
 	template <PartLike P>
-	    requires PartAuthorPartTypes::template
-	contains<P> std::optional<std::tuple<PartId, pxr::SdfPath>>
-	add_part(std::int64_t env_id, P part) {
-		using Author = PartAuthorFor<P>;
-		pxr::SdfChangeBlock _changes;
-		auto [path, colliders] =
-		    allocator_.allocate_part_managed<Author>(env_id, part);
-		std::optional<PartId> part_id = topology_.template add_part<P>(
-		    path, std::move(colliders), std::move(part));
-		if (!part_id) [[unlikely]] {
-			// rollback
-			allocator_.deallocate_managed_part(path);
-			log_warn("UsdLegoGraph: failed to add part for prim {}",
-			         path.GetText());
+	    requires AuthoredPartTypes::template
+	contains<P> std::optional<PartId> add_part(EnvId env_id, P part) {
+		if (!env_records_.contains(env_id)) {
 			return std::nullopt;
 		}
 
-		UsdPartInfo &part_info = part_path_table_[path];
-		part_info.pid = *part_id;
-		try_realize_unrealized_conns_for(path, part_info);
-		return {{*part_id, path}};
+		pxr::SdfChangeBlock _changes;
+		auto [path, colliders] =
+		    allocator_.template allocate_part_managed<PartAuthorFor<P>>(env_id,
+		                                                                part);
+		UsdPartRecord &record = part_records_[path];
+		if (record.pid) {
+			throw std::logic_error(
+			    "UsdGraph::add_part: generated path already exists");
+		}
+
+		std::optional<PartId> pid = topology_.template add_part<P>(
+		    path, std::move(colliders), SE3d{}.identity(), SE3d{}.identity(),
+		    std::move(part));
+		if (!pid) {
+			throw std::logic_error(
+			    "UsdGraph::add_part: topology insertion failed");
+		}
+
+		record.pid = *pid;
+		OrderedVecSet<pxr::SdfPath> connection_paths =
+		    record.unrealized_connections;
+		for (const pxr::SdfPath &conn_path : connection_paths) {
+			UsdConnRecord &conn_record = conn_records_.at(conn_path);
+			const UsdConnPayload &payload = conn_record.payload;
+			std::optional<EnvId> conn_env = env_id_from_path(conn_path);
+			if (!conn_env ||
+			    env_id_from_path(payload.stud.part_path) != conn_env ||
+			    env_id_from_path(payload.hole.part_path) != conn_env) {
+				continue;
+			}
+
+			UsdPartRecord &stud_part = part_records_.at(payload.stud.part_path);
+			UsdPartRecord &hole_part = part_records_.at(payload.hole.part_path);
+			if (!stud_part.pid || !hole_part.pid) {
+				continue;
+			}
+
+			InterfaceRef stud_ref{*stud_part.pid, payload.stud.interface_id};
+			InterfaceRef hole_ref{*hole_part.pid, payload.hole.interface_id};
+			auto prepared =
+			    topology_.prepare_connect(stud_ref, hole_ref, payload.segment);
+			if (!prepared) {
+				if (prepared.error() == ConnectError::AlreadyConnected ||
+				    prepared.error() == ConnectError::InconsistentTransform) {
+					conns_blocked_by_topo_.insert(conn_path);
+				}
+				continue;
+			}
+
+			conn_record.csid = prepared->commit(conn_path).value();
+			stud_part.unrealized_connections.remove(conn_path);
+			hole_part.unrealized_connections.remove(conn_path);
+		}
+		return pid;
 	}
 
-	bool remove_part(const pxr::SdfPath &path) {
-		pxr::SdfChangeBlock _changes;
-		// Remove the part from USD
-		bool part_removed_from_usd = allocator_.deallocate_managed_part(path);
-		if (!part_removed_from_usd) {
-			// Part not exists, or
-			// this is not a managed part, it can't be removed
+	// Removes one realized managed part. Managed incident connections are
+	// deallocated; unmanaged incident connections remain unrealized.
+	bool remove_part(PartId pid) {
+		const pxr::SdfPath *path_ptr =
+		    topology_.parts().template find_key<pxr::SdfPath>(pid);
+		if (!path_ptr) {
 			return false;
 		}
-		auto part_info_it = part_path_table_.find(path);
-		if (part_info_it != part_path_table_.end()) {
-			UsdPartInfo &part_info = part_info_it->second;
-			// Make a copy because we may modify the original
-			OrderedVecSet<pxr::SdfPath> unrealized_conns =
-			    part_info.unrealized_conns;
-			if (part_info.pid.has_value()) {
-				// Remove relevant realized connections from both topology and USD
-				PartId pid = *part_info.pid;
-				auto remove_and_deallocate_realized_conn =
-				    [&](const pxr::SdfPath &conn_path) {
-					    // Now, remove from USD
-					    bool usd_removed =
-					        allocator_.deallocate_managed_conn(conn_path);
-					    if (usd_removed) [[likely]] {
-						    // Success because it's a managed one
-						    // Remove from bookkeeping tables
-						    bool removed = conn_path_table_.erase(conn_path);
-						    if (!removed) [[unlikely]] {
-							    log_error("UsdLegoGraph: failed to erase "
-							              "connection "
-							              "path {} from connection path "
-							              "table during part removal of "
-							              "path {}",
-							              conn_path.GetText(), path.GetText());
-						    }
-					    } else [[unlikely]] {
-						    // If it's an unmanaged one, keep it in bookkeeping table
-						    // And mark it as unrealized
-						    UsdConnInfo &conn_info =
-						        conn_path_table_.at(conn_path);
-						    conn_info.csid = std::nullopt;
-						    // Add to unrealized_conns to both involving parts
-						    // Because the part was realized before, these entries must exist
-						    // in part_path_table_ already, no insert happens here.
-						    part_path_table_.at(conn_info.hole)
-						        .unrealized_conns.add(conn_path);
-						    part_path_table_.at(conn_info.stud)
-						        .unrealized_conns.add(conn_path);
-					    }
-				    };
-				std::vector<pxr::SdfPath> affected_realized_conns =
-				    collect_connections(pid);
-				// Now remove the part from topology
-				bool removed = topology_.remove_part(pid).has_value();
-				if (!removed) [[unlikely]] {
-					// This should not happen, actually
-					log_error("UsdLegoGraph: failed to remove part id {} "
-					          "from topology during part removal of path {}",
-					          pid, path.GetText());
-					return false;
-				}
-				// Now remove relevant realized connections from USD
-				for (const pxr::SdfPath &conn_path : affected_realized_conns) {
-					remove_and_deallocate_realized_conn(conn_path);
-				}
-				// Unset pid
-				part_info.pid = std::nullopt;
-				// So far, all realized connections are removed from both topology and USD.
-				// The part is removed from topology
-				// Fall through to remove unrealized connections and finally the part prim itself.
+		pxr::SdfPath path = *path_ptr;
+		pxr::SdfChangeBlock _changes;
+		if (!allocator_.deallocate_managed_part(path)) {
+			return false;
+		}
+
+		UsdPartRecord &part_record = part_records_.at(path);
+		if (part_record.pid != pid) {
+			throw std::logic_error(
+			    "UsdGraph::remove_part: part record does not match topology");
+		}
+		std::set<pxr::SdfPath> incident_connections{
+		    part_record.unrealized_connections.begin(),
+		    part_record.unrealized_connections.end()};
+		topology_.parts().visit(pid, [&](const auto &wrapper) {
+			for (ConnSegId csid : wrapper.incomings()) {
+				incident_connections.insert(
+				    topology_.connection_segments()
+				        .template key_of<pxr::SdfPath>(csid));
 			}
-			if (part_info.unrealized_conns.empty()) {
-				// No unrealized connections left, remove the part entry itself
-				bool removed = part_path_table_.erase(path);
-				if (!removed) [[unlikely]] {
-					log_error("UsdLegoGraph: failed to erase part path {} "
-					          "from part path table during part removal",
-					          path.GetText());
-					return false;
-				}
-			} else {
-				// Remove unrealized connections involving this part.
-				// We are skipping unrealized connections that are added during the above process,
-				// They are the unmanaged ones, and still can't be removed.
-				// This entry will be removed in remove_unrealized_conn_from_part
-				// if all unrealized connections are gone.
-				for (const pxr::SdfPath &conn_path : unrealized_conns) {
-					// Remove it from USD
-					bool usd_removed =
-					    allocator_.deallocate_managed_conn(conn_path);
-					if (usd_removed) [[likely]] {
-						// Success because it's a managed one
-						// Then remove from bookkeeping tables
-						auto conn_info_it = conn_path_table_.find(conn_path);
-						if (conn_info_it == conn_path_table_.end())
-						    [[unlikely]] {
-							log_error("UsdLegoGraph: failed to find "
-							          "connection path {} in connection "
-							          "path table during part removal of "
-							          "path {}",
-							          conn_path.GetText(), path.GetText());
+			for (ConnSegId csid : wrapper.outgoings()) {
+				incident_connections.insert(
+				    topology_.connection_segments()
+				        .template key_of<pxr::SdfPath>(csid));
+			}
+		});
+
+		if (!topology_.remove_part(pid)) {
+			throw std::logic_error(
+			    "UsdGraph::remove_part: topology part is absent");
+		}
+		part_record.pid.reset();
+
+		for (const pxr::SdfPath &conn_path : incident_connections) {
+			auto conn_it = conn_records_.find(conn_path);
+			if (conn_it == conn_records_.end()) {
+				throw std::logic_error(
+				    "UsdGraph::remove_part: connection record is absent");
+			}
+			bool was_realized = conn_it->second.csid.has_value();
+			const UsdConnPayload &payload = conn_it->second.payload;
+			conns_blocked_by_topo_.erase(conn_path);
+			if (allocator_.deallocate_managed_conn(conn_path)) {
+				if (!was_realized) {
+					for (const pxr::SdfPath *endpoint_path :
+					     {&payload.stud.part_path, &payload.hole.part_path}) {
+						auto endpoint = part_records_.find(*endpoint_path);
+						if (endpoint == part_records_.end()) {
 							continue;
 						}
-						UsdConnInfo &conn_info = conn_info_it->second;
-						remove_unrealized_conn_and_cleanup(conn_info.stud,
-						                                   conn_path);
-						remove_unrealized_conn_and_cleanup(conn_info.hole,
-						                                   conn_path);
-						bool removed = conn_path_table_.erase(conn_path);
-						if (!removed) [[unlikely]] {
-							log_error("UsdLegoGraph: failed to erase "
-							          "connection path {} from connection "
-							          "path table during part removal of "
-							          "path {}",
-							          conn_path.GetText(), path.GetText());
-							continue;
+						endpoint->second.unrealized_connections.remove(
+						    conn_path);
+						if (*endpoint_path != path && !endpoint->second.pid &&
+						    endpoint->second.unrealized_connections.empty()) {
+							part_records_.erase(endpoint);
 						}
-					} else [[unlikely]] {
-						// If it's an unmanaged one, keep it in bookkeeping table
-						// Nothing more to do
 					}
-					// One endpoint is gone
-					conns_to_retry_.erase(conn_path);
+				}
+				conn_records_.erase(conn_it);
+			} else {
+				if (was_realized) {
+					conn_it->second.csid.reset();
+					part_records_.at(payload.stud.part_path)
+					    .unrealized_connections.add(conn_path);
+					part_records_.at(payload.hole.part_path)
+					    .unrealized_connections.add(conn_path);
 				}
 			}
 		}
-		// We delay conn_to_retry_ re-processing to usd notice handling
+
+		auto removed_part = part_records_.find(path);
+		if (removed_part != part_records_.end() && !removed_part->second.pid &&
+		    removed_part->second.unrealized_connections.empty()) {
+			part_records_.erase(removed_part);
+		}
 		return true;
 	}
 
-	std::expected<std::tuple<ConnSegId, pxr::SdfPath>, ConnectError>
+  private:
+	class UsdNoticeSink : public pxr::TfWeakBase {
+	  public:
+		explicit UsdNoticeSink(UsdGraph *owner) : owner_{owner} {}
+
+		~UsdNoticeSink() {
+			if (objects_key_) {
+				pxr::TfNotice::Revoke(objects_key_);
+			}
+		}
+		UsdNoticeSink(const UsdNoticeSink &) = delete;
+		UsdNoticeSink &operator=(const UsdNoticeSink &) = delete;
+		UsdNoticeSink(UsdNoticeSink &&) = delete;
+		UsdNoticeSink &operator=(UsdNoticeSink &&) = delete;
+
+		// Registers only after the owner's initial projection is coherent.
+		void connect() {
+			pxr::TfWeakPtr<UsdNoticeSink> weak_this =
+			    pxr::TfCreateWeakPtr(this);
+			objects_key_ = pxr::TfNotice::Register(
+			    weak_this, &UsdNoticeSink::on_objects_changed, owner_->stage_);
+		}
+
+		void on_objects_changed(
+		    const pxr::UsdNotice::ObjectsChanged &notice,
+		    [[maybe_unused]] const pxr::UsdStageWeakPtr &sender) {
+			owner_->sync_from_notice(notice.GetResyncedPaths(),
+			                         notice.GetChangedInfoOnlyPaths());
+		}
+
+	  private:
+		UsdGraph *owner_;
+		pxr::TfNotice::Key objects_key_;
+	};
+
+	pxr::UsdStageRefPtr stage_;
+	TopologyGraph topology_;
+	LegoAllocator allocator_;
+
+	MetricSystem metrics_;
+	std::unordered_map<EnvId, Transformd> env_records_;
+	std::map<pxr::SdfPath, UsdPartRecord> part_records_;
+	std::map<pxr::SdfPath, UsdConnRecord> conn_records_;
+	std::set<pxr::SdfPath> conns_blocked_by_topo_;
+
+	// Declared last so notice revocation precedes callback-state destruction.
+	UsdNoticeSink notice_sink_;
+
+	friend class TopologyView<UsdGraph>;
+	friend class TopologyView<const UsdGraph>;
+
+	// Builds the empty topology projection from the composed stage before
+	// notice registration: environments, parts, then connections.
+	void initialize_from_stage() {
+		pxr::UsdPrim world_prim = stage_->GetPrimAtPath(WorldPath);
+		if (is_projection_eligible(world_prim)) {
+			env_records_.emplace(RootEnvId, SE3d{}.identity());
+			pxr::UsdPrim env_roots_prim = stage_->GetPrimAtPath(EnvRootsPath);
+			if (is_projection_eligible(env_roots_prim)) {
+				for (const pxr::UsdPrim &env_prim :
+				     env_roots_prim.GetChildren()) {
+					std::optional<EnvId> env_id =
+					    env_id_from_path(env_prim.GetPath());
+					if (!env_id ||
+					    env_prim.GetPath() != path_for_env(*env_id)) {
+						continue;
+					}
+					if (auto T_world_env = try_compute_rigid_relative_transform(
+					        env_prim, world_prim, metrics_)) {
+						env_records_.emplace(*env_id, std::move(*T_world_env));
+					}
+				}
+			}
+		}
+
+		for (const pxr::UsdPrim &prim : stage_->Traverse()) {
+			const pxr::SdfPath &part_path = prim.GetPath();
+			std::optional<EnvId> env_id = env_id_from_path(part_path);
+			if (env_id && env_records_.contains(*env_id) &&
+			    part_path != path_for_env(*env_id)) {
+				(void)([&]<PartParser PP>(PP parser) -> bool {
+					auto result = parser(prim);
+					if (!result) {
+						return false;
+					}
+
+					pxr::UsdPrim env_prim =
+					    stage_->GetPrimAtPath(path_for_env(*env_id));
+					pxr::UsdPrim parent_prim = prim.GetParent();
+					std::optional<Transformd> T_env_parent =
+					    try_compute_rigid_relative_transform(
+					        parent_prim, env_prim, metrics_);
+					std::optional<Transformd> T_parent_part =
+					    try_compute_rigid_relative_transform(prim, parent_prim,
+					                                         metrics_);
+					if (!T_env_parent || !T_parent_part) {
+						return true;
+					}
+
+					using P = typename PP::PartType;
+					auto [part, colliders] = std::move(*result);
+					std::optional<PartId> pid = topology_.template add_part<P>(
+					    part_path, std::move(colliders), *T_env_parent,
+					    *T_parent_part, std::move(part));
+					if (!pid) {
+						throw std::logic_error(
+						    "UsdGraph: initial part insertion failed");
+					}
+					part_records_[part_path].pid = *pid;
+					return true;
+				}(PPs{}) || ...);
+			}
+
+			auto parsed = parse_connection_prim(prim);
+			if (!parsed) {
+				continue;
+			}
+			pxr::SdfPath conn_path = prim.GetPath();
+			auto conn_it =
+			    conn_records_
+			        .emplace(conn_path,
+			                 UsdConnRecord{
+			                     .csid = std::nullopt,
+			                     .payload = UsdConnPayload{std::move(*parsed)}})
+			        .first;
+			const UsdConnPayload &payload = conn_it->second.payload;
+			part_records_[payload.stud.part_path].unrealized_connections.add(
+			    conn_path);
+			part_records_[payload.hole.part_path].unrealized_connections.add(
+			    conn_path);
+		}
+
+		for (auto &[conn_path, conn_record] : conn_records_) {
+			const UsdConnPayload &payload = conn_record.payload;
+			std::optional<EnvId> conn_env = env_id_from_path(conn_path);
+			if (!conn_env ||
+			    env_id_from_path(payload.stud.part_path) != conn_env ||
+			    env_id_from_path(payload.hole.part_path) != conn_env) {
+				continue;
+			}
+			UsdPartRecord &stud_part = part_records_.at(payload.stud.part_path);
+			UsdPartRecord &hole_part = part_records_.at(payload.hole.part_path);
+			if (!stud_part.pid || !hole_part.pid) {
+				continue;
+			}
+
+			InterfaceRef stud_ref{*stud_part.pid, payload.stud.interface_id};
+			InterfaceRef hole_ref{*hole_part.pid, payload.hole.interface_id};
+			auto prepared =
+			    topology_.prepare_connect(stud_ref, hole_ref, payload.segment);
+			if (!prepared) {
+				if (prepared.error() == ConnectError::AlreadyConnected ||
+				    prepared.error() == ConnectError::InconsistentTransform) {
+					conns_blocked_by_topo_.insert(conn_path);
+				}
+				continue;
+			}
+
+			conn_record.csid = prepared->commit(conn_path).value();
+			stud_part.unrealized_connections.remove(conn_path);
+			hole_part.unrealized_connections.remove(conn_path);
+		}
+	}
+
+	// Applies one composed-stage notice in metric/environment, part,
+	// connection-record, and final topology-connection order.
+	void sync_from_notice(
+	    pxr::UsdNotice::ObjectsChanged::PathRange resynced_paths,
+	    pxr::UsdNotice::ObjectsChanged::PathRange changed_info_only_paths) {
+		pxr::SdfPathVector resync_roots;
+		std::set<pxr::SdfPath> changed_paths;
+		for (const pxr::SdfPath &path : resynced_paths) {
+			resync_roots.push_back(path.GetPrimPath());
+		}
+		for (const pxr::SdfPath &path : changed_info_only_paths) {
+			changed_paths.insert(path.GetPrimPath());
+		}
+		pxr::SdfPath::RemoveDescendentPaths(&resync_roots);
+
+		std::set<pxr::SdfPath> notice_paths{resync_roots.begin(),
+		                                    resync_roots.end()};
+		notice_paths.insert(changed_paths.begin(), changed_paths.end());
+
+		MetricSystem next_metrics{stage_};
+		bool metrics_changed = next_metrics.mpu() != metrics_.mpu();
+		metrics_ = std::move(next_metrics);
+
+		bool sync_all_environments = metrics_changed;
+		std::set<EnvId> environment_candidates;
+		for (const pxr::SdfPath &path : notice_paths) {
+			if (path == pxr::SdfPath::AbsoluteRootPath() || path == WorldPath ||
+			    path == EnvRootsPath) {
+				sync_all_environments = true;
+			} else if (std::optional<EnvId> env_id = env_id_from_path(path);
+			           env_id && path == path_for_env(*env_id)) {
+				environment_candidates.insert(*env_id);
+			}
+		}
+		if (sync_all_environments) {
+			environment_candidates.insert(RootEnvId);
+			for (const auto &entry : env_records_) {
+				environment_candidates.insert(entry.first);
+			}
+			pxr::UsdPrim env_roots_prim = stage_->GetPrimAtPath(EnvRootsPath);
+			if (is_projection_eligible(env_roots_prim)) {
+				for (const pxr::UsdPrim &env_prim :
+				     env_roots_prim.GetChildren()) {
+					std::optional<EnvId> env_id =
+					    env_id_from_path(env_prim.GetPath());
+					if (env_id && env_prim.GetPath() == path_for_env(*env_id)) {
+						environment_candidates.insert(*env_id);
+					}
+				}
+			}
+		}
+
+		std::set<EnvId> environments_with_presence_changes;
+		pxr::UsdPrim world_prim = stage_->GetPrimAtPath(WorldPath);
+		bool world_is_eligible = is_projection_eligible(world_prim);
+		for (EnvId env_id : environment_candidates) {
+			bool existed = env_records_.contains(env_id);
+			std::optional<Transformd> observed;
+			if (env_id == RootEnvId) {
+				if (world_is_eligible) {
+					observed = SE3d{}.identity();
+				}
+			} else if (world_is_eligible) {
+				pxr::UsdPrim env_prim =
+				    stage_->GetPrimAtPath(path_for_env(env_id));
+				if (is_projection_eligible(env_prim)) {
+					if (auto T_world_env = try_compute_rigid_relative_transform(
+					        env_prim, world_prim, metrics_)) {
+						observed = std::move(*T_world_env);
+					}
+				}
+			}
+
+			bool is_present = observed.has_value();
+			if (observed) {
+				env_records_.insert_or_assign(env_id, std::move(*observed));
+			} else {
+				env_records_.erase(env_id);
+			}
+			if (existed != is_present) {
+				environments_with_presence_changes.insert(env_id);
+			}
+		}
+
+		pxr::SdfPathVector part_roots;
+		if (metrics_changed) {
+			part_roots.push_back(WorldPath);
+		}
+		for (EnvId env_id : environments_with_presence_changes) {
+			part_roots.push_back(path_for_env(env_id));
+		}
+		for (const pxr::SdfPath &path : resync_roots) {
+			if (path == pxr::SdfPath::AbsoluteRootPath()) {
+				part_roots.push_back(WorldPath);
+			} else if (path.HasPrefix(WorldPath)) {
+				part_roots.push_back(path);
+			}
+		}
+		for (const pxr::SdfPath &path : changed_paths) {
+			if (path == pxr::SdfPath::AbsoluteRootPath()) {
+				part_roots.push_back(WorldPath);
+				continue;
+			}
+			std::optional<EnvId> env_id = env_id_from_path(path);
+			bool is_environment_root = env_id && path == path_for_env(*env_id);
+			if (path.HasPrefix(WorldPath) && path != EnvRootsPath &&
+			    !is_environment_root) {
+				part_roots.push_back(path);
+			}
+		}
+		pxr::SdfPath::RemoveDescendentPaths(&part_roots);
+
+		std::set<pxr::SdfPath> part_paths;
+		for (const pxr::SdfPath &root : part_roots) {
+			for (const auto &[path, record] :
+			     subtree_range(part_records_, root)) {
+				if (record.pid) {
+					part_paths.insert(path);
+				}
+			}
+			pxr::UsdPrim root_prim = stage_->GetPrimAtPath(root);
+			if (is_projection_eligible(root_prim)) {
+				for (const pxr::UsdPrim &prim : pxr::UsdPrimRange{root_prim}) {
+					part_paths.insert(prim.GetPath());
+				}
+			}
+		}
+
+		std::set<pxr::SdfPath> connection_candidates;
+
+		// Removes one realized part from topology and converts its realized
+		// incident connections into endpoint-indexed unrealized records.
+		auto remove_part_from_topology = [&](const pxr::SdfPath &part_path) {
+			auto part_it = part_records_.find(part_path);
+			if (part_it == part_records_.end() || !part_it->second.pid) {
+				return;
+			}
+
+			PartId pid = *part_it->second.pid;
+			std::vector<pxr::SdfPath> realized_connections;
+			topology_.parts().visit(pid, [&](const auto &wrapper) {
+				for (ConnSegId csid : wrapper.incomings()) {
+					realized_connections.push_back(
+					    topology_.connection_segments()
+					        .template key_of<pxr::SdfPath>(csid));
+				}
+				for (ConnSegId csid : wrapper.outgoings()) {
+					realized_connections.push_back(
+					    topology_.connection_segments()
+					        .template key_of<pxr::SdfPath>(csid));
+				}
+			});
+			if (!topology_.remove_part(pid)) {
+				throw std::logic_error("UsdGraph: notice part removal failed");
+			}
+			part_it->second.pid.reset();
+			for (const pxr::SdfPath &conn_path : realized_connections) {
+				UsdConnRecord &conn_record = conn_records_.at(conn_path);
+				conn_record.csid.reset();
+				part_records_.at(conn_record.payload.stud.part_path)
+				    .unrealized_connections.add(conn_path);
+				part_records_.at(conn_record.payload.hole.part_path)
+				    .unrealized_connections.add(conn_path);
+			}
+		};
+
+		// Synchronizes one named possible part path without inspecting its
+		// ancestors; unchanged identity preserves the topology part ID.
+		auto sync_part_from_stage = [&](const pxr::SdfPath &part_path) {
+			pxr::UsdPrim prim = stage_->GetPrimAtPath(part_path);
+			bool projected = false;
+			if (is_projection_eligible(prim)) {
+				std::optional<EnvId> env_id = env_id_from_path(part_path);
+				if (env_id && env_records_.contains(*env_id) &&
+				    part_path != path_for_env(*env_id)) {
+					(void)([&]<PartParser PP>(PP parser) -> bool {
+						auto result = parser(prim);
+						if (!result) {
+							return false;
+						}
+
+						pxr::UsdPrim env_prim =
+						    stage_->GetPrimAtPath(path_for_env(*env_id));
+						pxr::UsdPrim parent_prim = prim.GetParent();
+						std::optional<Transformd> T_env_parent =
+						    try_compute_rigid_relative_transform(
+						        parent_prim, env_prim, metrics_);
+						std::optional<Transformd> T_parent_part =
+						    try_compute_rigid_relative_transform(
+						        prim, parent_prim, metrics_);
+						if (!T_env_parent || !T_parent_part) {
+							return true;
+						}
+
+						using P = typename PP::PartType;
+						auto [part, colliders] = std::move(*result);
+						auto part_it = part_records_.find(part_path);
+						if (part_it != part_records_.end() &&
+						    part_it->second.pid) {
+							auto entry =
+							    topology_.part_entry_at(*part_it->second.pid);
+							if (entry.template is<UsdPartWrapper<P>>()) {
+								auto &wrapper =
+								    entry.template value<UsdPartWrapper<P>>();
+								if (wrapper.wrapped() == part &&
+								    wrapper.colliders_ == colliders) {
+									wrapper.T_env_parent_ = *T_env_parent;
+									wrapper.T_parent_part_ = *T_parent_part;
+									projected = true;
+									return true;
+								}
+							}
+							remove_part_from_topology(part_path);
+						}
+
+						UsdPartRecord &record = part_records_[part_path];
+						std::optional<PartId> pid =
+						    topology_.template add_part<P>(
+						        part_path, std::move(colliders),
+						        std::move(*T_env_parent),
+						        std::move(*T_parent_part), std::move(part));
+						if (!pid) {
+							throw std::logic_error(
+							    "UsdGraph: notice part insertion failed");
+						}
+						record.pid = *pid;
+						connection_candidates.insert(
+						    record.unrealized_connections.begin(),
+						    record.unrealized_connections.end());
+						projected = true;
+						return true;
+					}(PPs{}) || ...);
+				}
+			}
+
+			if (!projected) {
+				remove_part_from_topology(part_path);
+				auto part_it = part_records_.find(part_path);
+				if (part_it != part_records_.end() && !part_it->second.pid &&
+				    part_it->second.unrealized_connections.empty()) {
+					part_records_.erase(part_it);
+				}
+			}
+		};
+
+		for (const pxr::SdfPath &part_path : part_paths) {
+			sync_part_from_stage(part_path);
+		}
+
+		std::map<pxr::SdfPath, std::optional<UsdConnPayload>>
+		    connection_observations;
+		for (const pxr::SdfPath &root : resync_roots) {
+			if (root == pxr::SdfPath::AbsoluteRootPath()) {
+				for (const auto &entry : conn_records_) {
+					connection_observations.try_emplace(entry.first,
+					                                    std::nullopt);
+				}
+				for (const pxr::UsdPrim &prim : stage_->Traverse()) {
+					auto parsed = parse_connection_prim(prim);
+					if (!parsed) {
+						continue;
+					}
+					connection_observations.insert_or_assign(
+					    prim.GetPath(), UsdConnPayload{std::move(*parsed)});
+				}
+				continue;
+			}
+
+			for (const auto &entry : subtree_range(conn_records_, root)) {
+				connection_observations.try_emplace(entry.first, std::nullopt);
+			}
+			pxr::UsdPrim root_prim = stage_->GetPrimAtPath(root);
+			if (!is_projection_eligible(root_prim)) {
+				continue;
+			}
+			for (const pxr::UsdPrim &prim : pxr::UsdPrimRange{root_prim}) {
+				auto parsed = parse_connection_prim(prim);
+				if (!parsed) {
+					continue;
+				}
+				connection_observations.insert_or_assign(
+				    prim.GetPath(), UsdConnPayload{std::move(*parsed)});
+			}
+		}
+
+		for (const pxr::SdfPath &path : changed_paths) {
+			bool covered = std::ranges::any_of(
+			    resync_roots,
+			    [&](const pxr::SdfPath &root) { return path.HasPrefix(root); });
+			if (covered) {
+				continue;
+			}
+			pxr::UsdPrim prim = stage_->GetPrimAtPath(path);
+			std::optional<ConnectionPrimParseResult> parsed;
+			if (is_projection_eligible(prim)) {
+				parsed = parse_connection_prim(prim);
+			}
+			if (parsed) {
+				connection_observations.insert_or_assign(
+				    path, UsdConnPayload{std::move(*parsed)});
+			} else if (conn_records_.contains(path)) {
+				connection_observations.try_emplace(path, std::nullopt);
+			}
+		}
+
+		for (auto &[conn_path, observed] : connection_observations) {
+			auto current = conn_records_.find(conn_path);
+			if (current == conn_records_.end()) {
+				if (!observed) {
+					continue;
+				}
+				auto inserted = conn_records_.emplace(
+				    conn_path, UsdConnRecord{.csid = std::nullopt,
+				                             .payload = std::move(*observed)});
+				const UsdConnPayload &payload = inserted.first->second.payload;
+				part_records_[payload.stud.part_path]
+				    .unrealized_connections.add(conn_path);
+				part_records_[payload.hole.part_path]
+				    .unrealized_connections.add(conn_path);
+				connection_candidates.insert(conn_path);
+				continue;
+			}
+			if (observed && current->second.payload == *observed) {
+				continue;
+			}
+
+			const UsdConnPayload &old_payload = current->second.payload;
+			bool was_realized = current->second.csid.has_value();
+			bool endpoints_changed =
+			    !observed ||
+			    old_payload.stud.part_path != observed->stud.part_path ||
+			    old_payload.hole.part_path != observed->hole.part_path;
+			if (was_realized) {
+				if (!topology_.disconnect(*current->second.csid)) {
+					throw std::logic_error(
+					    "UsdGraph: notice connection removal failed");
+				}
+			} else if (endpoints_changed) {
+				for (const pxr::SdfPath *endpoint_path :
+				     {&old_payload.stud.part_path,
+				      &old_payload.hole.part_path}) {
+					auto endpoint = part_records_.find(*endpoint_path);
+					if (endpoint == part_records_.end()) {
+						continue;
+					}
+					endpoint->second.unrealized_connections.remove(conn_path);
+					if (!endpoint->second.pid &&
+					    endpoint->second.unrealized_connections.empty()) {
+						part_records_.erase(endpoint);
+					}
+				}
+			}
+
+			if (!observed) {
+				conn_records_.erase(current);
+				continue;
+			}
+
+			current->second.csid.reset();
+			current->second.payload = std::move(*observed);
+			if (was_realized || endpoints_changed) {
+				part_records_[current->second.payload.stud.part_path]
+				    .unrealized_connections.add(conn_path);
+				part_records_[current->second.payload.hole.part_path]
+				    .unrealized_connections.add(conn_path);
+			}
+			connection_candidates.insert(conn_path);
+		}
+
+		connection_candidates.insert(conns_blocked_by_topo_.begin(),
+		                             conns_blocked_by_topo_.end());
+		conns_blocked_by_topo_.clear();
+		for (const pxr::SdfPath &conn_path : connection_candidates) {
+			auto conn_it = conn_records_.find(conn_path);
+			if (conn_it == conn_records_.end()) {
+				continue;
+			}
+
+			const UsdConnPayload &payload = conn_it->second.payload;
+			std::optional<EnvId> conn_env = env_id_from_path(conn_path);
+			if (!conn_env ||
+			    env_id_from_path(payload.stud.part_path) != conn_env ||
+			    env_id_from_path(payload.hole.part_path) != conn_env) {
+				continue;
+			}
+			UsdPartRecord &stud_part = part_records_.at(payload.stud.part_path);
+			UsdPartRecord &hole_part = part_records_.at(payload.hole.part_path);
+			if (!stud_part.pid || !hole_part.pid) {
+				continue;
+			}
+
+			InterfaceRef stud_ref{*stud_part.pid, payload.stud.interface_id};
+			InterfaceRef hole_ref{*hole_part.pid, payload.hole.interface_id};
+			auto prepared =
+			    topology_.prepare_connect(stud_ref, hole_ref, payload.segment);
+			if (!prepared) {
+				if (prepared.error() == ConnectError::AlreadyConnected ||
+				    prepared.error() == ConnectError::InconsistentTransform) {
+					conns_blocked_by_topo_.insert(conn_path);
+				}
+				continue;
+			}
+
+			conn_it->second.csid = prepared->commit(conn_path).value();
+			stud_part.unrealized_connections.remove(conn_path);
+			hole_part.unrealized_connections.remove(conn_path);
+		}
+	}
+
+	// Returns a part's cached rigid environment-local pose without stage reads.
+	Transformd part_pose_env(PartId pid) const {
+		auto entry = topology_.parts().find(pid);
+		if (!entry) {
+			throw std::out_of_range(
+			    std::format("UsdGraph: unknown part ID {}", pid));
+		}
+		return entry->visit([](const auto &wrapper) {
+			return wrapper.T_env_parent_ * wrapper.T_parent_part_;
+		});
+	}
+
+	// Authors and caches one rigid T_env_part in SI metres in the strongest
+	// local edit layer while preserving the part's cached parent transform.
+	void set_part_pose_env(PartId pid, const Transformd &T_env_part) {
+		const pxr::SdfPath *part_path =
+		    topology_.parts().template find_key<pxr::SdfPath>(pid);
+		if (!part_path) {
+			throw std::out_of_range(
+			    std::format("UsdGraph: unknown part ID {}", pid));
+		}
+		(void)validate_prim_authoring(stage_, *part_path);
+		AuthoringContext context{stage_};
+		pxr::SdfChangeBlock _changes;
+		topology_.part_entry_at(pid).visit([&](auto &wrapper) {
+			Transformd T_parent_part = SE3d{}.project(
+			    inverse(wrapper.T_env_parent_) * SE3d{}.project(T_env_part));
+			Transformd T_parent_part_stage =
+			    context.metrics.from_m(T_parent_part);
+			pxr::SdfPrimSpecHandle prim_spec =
+			    context.layer->GetPrimAtPath(*part_path);
+			if (!prim_spec) {
+				prim_spec =
+				    pxr::SdfCreatePrimInLayer(context.layer, *part_path);
+			}
+			SetAttr<pxr::GfVec3d>(prim_spec, xformOpTranslate,
+			                      T_parent_part_stage.second);
+			SetAttr<pxr::GfQuatd>(prim_spec, xformOpOrient,
+			                      T_parent_part_stage.first);
+			SetAttr<pxr::GfVec3f>(prim_spec, xformOpScale, {1.0F, 1.0F, 1.0F});
+			SetAttr<pxr::VtTokenArray>(
+			    prim_spec, pxr::UsdGeomTokens->xformOpOrder,
+			    {xformOpTranslate, xformOpOrient, xformOpScale});
+			wrapper.T_parent_part_ = std::move(T_parent_part);
+		});
+	}
+
+	// Authors one connected component from rigid T_env_anchor in SI metres; the
+	// outer change block coalesces the nested per-part authoring notices.
+	void set_component_pose_env(PartId anchor, const Transformd &T_env_anchor) {
+		pxr::SdfChangeBlock _changes;
+		Transformd T_env_anchor_rigid = SE3d{}.project(T_env_anchor);
+		TopologyView topology_view{topology_};
+		for (auto [pid, T_anchor_part] :
+		     topology_view.component_view(anchor)
+		         .template topology_transforms<PartId>()) {
+			set_part_pose_env(pid, T_env_anchor_rigid * T_anchor_part);
+		}
+	}
+
+	// Validates, optionally aligns, authors, and commits one managed connection.
+	std::expected<ConnSegId, ConnectError>
 	connect(const InterfaceRef &stud_if, const InterfaceRef &hole_if,
-	        ConnectionSegment conn_seg,
-	        AlignPolicy align_policy = AlignPolicy::MoveHoleComponent) {
-		auto [stud_pid, stud_ifid] = stud_if;
-		auto [hole_pid, hole_ifid] = hole_if;
-		const pxr::SdfPath *stud_path_ptr =
+	        const ConnectionSegment &segment, AlignPolicy align_policy) {
+		const auto &[stud_pid, stud_ifid] = stud_if;
+		const auto &[hole_pid, hole_ifid] = hole_if;
+		const pxr::SdfPath *stud_path =
 		    topology_.parts().template find_key<pxr::SdfPath>(stud_pid);
-		const pxr::SdfPath *hole_path_ptr =
+		const pxr::SdfPath *hole_path =
 		    topology_.parts().template find_key<pxr::SdfPath>(hole_pid);
-		if (!stud_path_ptr || !hole_path_ptr) {
+		if (!stud_path || !hole_path) {
 			return std::unexpected{ConnectError::NoSuchInterface};
 		}
-		const pxr::SdfPath &stud_path = *stud_path_ptr;
-		const pxr::SdfPath &hole_path = *hole_path_ptr;
-
-		std::optional<std::int64_t> stud_env = env_id_from_path(stud_path);
-		std::optional<std::int64_t> hole_env = env_id_from_path(hole_path);
-		if (!stud_env.has_value() || !hole_env.has_value() ||
-		    stud_env.value() != hole_env.value()) [[unlikely]] {
-			log_warn("UsdLegoGraph: cannot connect stud part {} at {} to hole "
-			         "part {} at {} across different environments",
-			         stud_pid, stud_path.GetText(), hole_pid,
-			         hole_path.GetText());
+		if (env_id_from_path(*stud_path).value() !=
+		    env_id_from_path(*hole_path).value()) {
 			return std::unexpected{ConnectError::InconsistentEnv};
 		}
-
-		auto prepared = topology_.prepare_connect(stud_if, hole_if, conn_seg);
+		auto prepared = topology_.prepare_connect(stud_if, hole_if, segment);
 		if (!prepared) {
 			return std::unexpected{prepared.error()};
 		}
@@ -357,999 +1080,62 @@ class UsdLegoGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>,
 		    align_policy != AlignPolicy::None) {
 			const Transformd &T_stud_hole = prepared->stud_hole_transform();
 			if (align_policy == AlignPolicy::MoveStudComponent) {
-				auto T_env_hole = part_pose_relative_to_env(hole_pid);
-				if (!T_env_hole) {
-					log_warn(
-					    "UsdLegoGraph: failed to get env-relative pose "
-					    "for hole part {} when connecting stud {} to hole {}",
-					    hole_pid, stud_pid, hole_pid);
-					return std::unexpected{ConnectError::Unspecified};
-				}
-				auto T_env_stud = (*T_env_hole) * inverse(T_stud_hole);
-				set_component_transform(stud_pid, T_env_stud);
-
+				set_component_pose_env(stud_pid, part_pose_env(hole_pid) *
+				                                     inverse(T_stud_hole));
 			} else if (align_policy == AlignPolicy::MoveHoleComponent) {
-				auto T_env_stud = part_pose_relative_to_env(stud_pid);
-				if (!T_env_stud) {
-					log_warn(
-					    "UsdLegoGraph: failed to get env-relative pose "
-					    "for stud part {} when connecting stud {} to hole {}",
-					    stud_pid, stud_pid, hole_pid);
-					return std::unexpected{ConnectError::Unspecified};
-				}
-				auto T_env_hole = (*T_env_stud) * T_stud_hole;
-				set_component_transform(hole_pid, T_env_hole);
+				set_component_pose_env(hole_pid,
+				                       part_pose_env(stud_pid) * T_stud_hole);
+			} else {
+				throw std::logic_error("UsdGraph: unknown alignment policy");
 			}
 		}
-		pxr::SdfPath conn_path = allocator_.allocate_conn_managed(
-		    stud_path, stud_ifid, hole_path, hole_ifid, conn_seg);
-		auto csid = prepared->commit(conn_path);
-		if (!csid) [[unlikely]] {
-			// rollback
-			allocator_.deallocate_managed_conn(conn_path);
-			log_warn("UsdLegoGraph: failed to add connection for prim {}",
-			         conn_path.GetText());
-			return std::unexpected{csid.error()};
-		}
 
-		UsdConnInfo &conn_info = conn_path_table_[conn_path];
-		conn_info.csid = *csid;
-		conn_info.stud = stud_path;
-		conn_info.hole = hole_path;
-		return {{*csid, conn_path}};
+		pxr::SdfPath conn_path = allocator_.allocate_conn_managed(
+		    *stud_path, stud_ifid, *hole_path, hole_ifid, segment);
+		ConnSegId csid = prepared->commit(conn_path).value();
+		UsdConnPayload payload{
+		    {*stud_path, stud_ifid}, {*hole_path, hole_ifid}, segment};
+		bool inserted =
+		    conn_records_
+		        .emplace(
+		            conn_path,
+		            UsdConnRecord{.csid = csid, .payload = std::move(payload)})
+		        .second;
+		if (!inserted) {
+			throw std::logic_error("UsdGraph::connect: generated connection "
+			                       "path already recorded");
+		}
+		return csid;
 	}
 
-	bool disconnect(const pxr::SdfPath &conn_path) {
-		pxr::SdfChangeBlock _changes;
-		// Remove the connection from USD
-		bool conn_removed_from_usd =
-		    allocator_.deallocate_managed_conn(conn_path);
-		if (!conn_removed_from_usd) {
-			// Connection not exists, or
-			// this is not a managed connection, it can't be removed
+	// Authors composed removal for one managed realized connection without
+	// retrying others; the ensuing USD notice owns topology-blocked retries.
+	bool disconnect(ConnSegId csid) {
+		const pxr::SdfPath *conn_path_ptr =
+		    topology_.connection_segments().template find_key<pxr::SdfPath>(
+		        csid);
+		if (!conn_path_ptr) {
 			return false;
 		}
-		auto conn_info_it = conn_path_table_.find(conn_path);
-		if (conn_info_it != conn_path_table_.end()) {
-			UsdConnInfo &conn_info = conn_info_it->second;
-			if (conn_info.csid.has_value()) {
-				// This is a realized connection
-				ConnSegId csid = *conn_info.csid;
-				bool disconnected = topology_.disconnect(csid).has_value();
-				if (!disconnected) [[unlikely]] {
-					// This should not happen, actually
-					log_error("UsdLegoGraph: failed to disconnect "
-					          "connection seg id {} from topology during "
-					          "connection removal of path {}",
-					          csid, conn_path.GetText());
-					return false;
-				}
-				// Unset csid
-				conn_info.csid = std::nullopt;
-			} else {
-				// This is an unrealized connection
-				// Remove from unrealized_conns of both involving parts
-				remove_unrealized_conn_and_cleanup(conn_info.stud, conn_path);
-				remove_unrealized_conn_and_cleanup(conn_info.hole, conn_path);
-				conns_to_retry_.erase(conn_path);
-			}
-			// Finally, remove the conn entry itself
-			bool removed = conn_path_table_.erase(conn_path);
-			if (!removed) [[unlikely]] {
-				log_error("UsdLegoGraph: failed to erase connection path {} "
-				          "from connection path table during connection "
-				          "removal",
-				          conn_path.GetText());
-			}
+		pxr::SdfPath conn_path = *conn_path_ptr;
+		pxr::SdfChangeBlock _changes;
+		if (!allocator_.deallocate_managed_conn(conn_path)) {
+			return false;
+		}
+		if (!topology_.disconnect(csid)) {
+			throw std::logic_error(
+			    "UsdGraph::disconnect: topology connection is absent");
+		}
+		if (conn_records_.erase(conn_path) != 1) {
+			throw std::logic_error(
+			    "UsdGraph::disconnect: connection record is absent");
 		}
 		return true;
-	}
-
-	auto parts_in_env(std::int64_t env_id) const {
-		pxr::SdfPath env_path = path_for_env(env_id);
-		return std::ranges::transform_view{
-		    std::ranges::filter_view{
-		        subtree_range(part_path_table_, env_path),
-		        [](const auto &entry) { return entry.second.pid.has_value(); }},
-		    [](const auto &entry) { return *entry.second.pid; }};
-	}
-
-	auto conns_in_env(std::int64_t env_id) const {
-		pxr::SdfPath env_path = path_for_env(env_id);
-		return std::ranges::transform_view{
-		    std::ranges::filter_view{subtree_range(conn_path_table_, env_path),
-		                             [](const auto &entry) {
-			                             return entry.second.csid.has_value();
-		                             }},
-		    [](const auto &entry) { return *entry.second.csid; }};
-	}
-
-	std::int64_t part_env_id(PartId pid) const {
-		auto env_id = env_id_from_path(
-		    topology_.parts().template key_of<pxr::SdfPath>(pid));
-		if (!env_id) {
-			throw std::runtime_error(std::format(
-			    "UsdLegoGraph: part id {} is outside any known env", pid));
-		}
-		return *env_id;
-	}
-
-	std::int64_t conn_env_id(ConnSegId csid) const {
-		auto env_id = env_id_from_path(
-		    topology_.connection_segments().template key_of<pxr::SdfPath>(
-		        csid));
-		if (!env_id) {
-			throw std::runtime_error(std::format(
-			    "UsdLegoGraph: connection id {} is outside any known env",
-			    csid));
-		}
-		return *env_id;
-	}
-
-	// Returns {}^{env}T_part in SI units (meters), if the part has
-	// a prim path that can be resolved into an env root.
-	std::optional<Transformd> part_pose_relative_to_env(PartId pid) const {
-		// 1. Map part id -> prim path
-		const pxr::SdfPath *prim_path_ptr =
-		    topology_.parts().template find_key<pxr::SdfPath>(pid);
-		if (!prim_path_ptr) {
-			// No USD prim for this part
-			return std::nullopt;
-		}
-		const pxr::SdfPath &prim_path = *prim_path_ptr;
-
-		// 2. Determine env id and env root path (/World or /World/envs/env_X)
-		auto env_id_opt = env_id_from_path(prim_path);
-		if (!env_id_opt) {
-			// Part is not under a known env root
-			return std::nullopt;
-		}
-		std::int64_t env_id = *env_id_opt;
-		pxr::SdfPath env_path = path_for_env(env_id);
-
-		// 3. Look up prims on the stage
-		pxr::UsdPrim prim = stage_->GetPrimAtPath(prim_path);
-		pxr::UsdPrim env_prim = stage_->GetPrimAtPath(env_path);
-		if (!prim || !env_prim) {
-			return std::nullopt;
-		}
-
-		// 4. Compose env->part matrix in STAGE UNITS using USD's xform ops.
-		pxr::GfMatrix4d M_env_part = ComputeRelativeTransform(prim, env_prim);
-
-		// 5. Convert matrix to SE(3) in STAGE UNITS
-		auto T_stage = as<Transformd>(M_env_part);
-
-		// 6. Convert translation from stage units to meters (SI).
-		return MetricSystem(stage_).to_m(T_stage);
-	}
-
-	// Set the transform of a part w.r.t. its env in USD.
-	// And propagate the transforms to its connected component.
-	std::size_t set_component_transform(PartId u0, const Transformd &T_u0) {
-		// Look up the anchor part's prim path.
-		const pxr::SdfPath *u0_path_ptr =
-		    topology_.parts().template find_key<pxr::SdfPath>(u0);
-		if (!u0_path_ptr) {
-			log_warn("UsdLegoGraph::set_component_transform: anchor part {} "
-			         "has no associated SdfPath",
-			         u0);
-			return 0;
-		}
-		const pxr::SdfPath &u0_path = *u0_path_ptr;
-
-		// Resolve env root for this part.
-		auto env_id_opt = env_id_from_path(u0_path);
-		if (!env_id_opt.has_value()) {
-			log_warn("UsdLegoGraph::set_component_transform: anchor prim {} is "
-			         "outside any known env",
-			         u0_path.GetText());
-			return 0;
-		}
-		std::int64_t env_id = *env_id_opt;
-		pxr::SdfPath env_path = path_for_env(env_id);
-
-		pxr::UsdPrim env_prim = stage_->GetPrimAtPath(env_path);
-		if (!env_prim) {
-			log_error(
-			    "UsdLegoGraph::set_component_transform: env prim {} not found",
-			    env_path.GetText());
-			return 0;
-		}
-
-		MetricSystem metrics(stage_);
-		auto layer = stage_->GetEditTarget().GetLayer();
-
-		std::size_t updated_count = 0;
-		pxr::SdfChangeBlock _changes;
-		auto topology_view = TopologyView{topology_};
-		for (auto [v_path, T_u0_v] :
-		     topology_view.component_view(u0)
-		         .template topology_transforms<pxr::SdfPath>()) {
-			// For each part v in the connected component, we have:
-			//   T_u0    : {}^{env}T_{u0} (env <- u0), in meters
-			//   T_u0_v  : {}^{u0}T_v    (u0 <- v), relative graph transform
-			// So the desired env-local pose for v is:
-			//   T_env_v = T_u0 * T_u0_v  (env <- v), in meters.
-			Transformd T_env_v = SE3d{}.project(T_u0 * T_u0_v);
-
-			// Convert to stage units.
-			Transformd T_env_v_stage = metrics.from_m(T_env_v);
-
-			// All parts in a connected component are expected to live in the
-			// same env. If not, skip and warn.
-			auto v_env_id_opt = env_id_from_path(v_path);
-			if (!v_env_id_opt.has_value() || v_env_id_opt.value() != env_id) {
-				log_warn("UsdLegoGraph::set_component_transform: prim {} is in "
-				         "a different env; skipping",
-				         v_path.GetText());
-				continue;
-			}
-
-			pxr::UsdPrim v_prim = stage_->GetPrimAtPath(v_path);
-			if (!v_prim) {
-				log_warn("UsdLegoGraph::set_component_transform: prim {} not "
-				         "found on stage; skipping",
-				         v_path.GetText());
-				continue;
-			}
-
-			// Compute the current env->parent transform for v's parent.
-			pxr::UsdPrim parent_prim = v_prim.GetParent();
-			pxr::GfMatrix4d M_env_parent(1.0);
-
-			if (parent_prim && parent_prim != env_prim) {
-				M_env_parent = ComputeRelativeTransform(parent_prim, env_prim);
-			}
-
-			// Desired env->v matrix in stage units.
-			pxr::GfTransform env_v_tf =
-			    as<pxr::GfTransform>(T_env_v_stage.first, T_env_v_stage.second);
-			pxr::GfMatrix4d M_env_v = env_v_tf.GetMatrix();
-
-			// Solve for parent->v local transform:
-			//   M_env_v = M_env_parent * M_parent_v
-			// => M_parent_v = M_env_parent^{-1} * M_env_v
-			pxr::GfMatrix4d M_parent_v = M_env_parent.GetInverse() * M_env_v;
-
-			// Decompose into translate + rotate (+ unit scale), and author
-			// using separate xformOps
-			pxr::GfVec3d translate = M_parent_v.ExtractTranslation();
-			pxr::GfQuatd orient = M_parent_v.ExtractRotationQuat();
-			pxr::GfVec3f scale(1.0f, 1.0f, 1.0f);
-
-			pxr::SdfPrimSpecHandle prim_spec = layer->GetPrimAtPath(v_path);
-			if (!prim_spec) {
-				prim_spec = pxr::SdfCreatePrimInLayer(layer, v_path);
-				prim_spec->SetSpecifier(pxr::SdfSpecifierDef);
-			}
-
-			SetAttr<pxr::GfVec3d>(prim_spec, xformOpTranslate, translate);
-			SetAttr<pxr::GfQuatd>(prim_spec, xformOpOrient, orient);
-			SetAttr<pxr::GfVec3f>(prim_spec, xformOpScale, scale);
-			SetAttr<pxr::VtTokenArray>(
-			    prim_spec, pxr::UsdGeomTokens->xformOpOrder,
-			    {xformOpTranslate, xformOpOrient, xformOpScale});
-
-			updated_count++;
-		}
-
-		return updated_count;
-	}
-
-  private:
-	class UsdNoticeSink : public pxr::TfWeakBase {
-	  public:
-		explicit UsdNoticeSink(UsdLegoGraph *owner) : owner_(owner) {}
-		~UsdNoticeSink() {
-			disconnect();
-		}
-		UsdNoticeSink(const UsdNoticeSink &) = delete;
-		UsdNoticeSink &operator=(const UsdNoticeSink &) = delete;
-		UsdNoticeSink(UsdNoticeSink &&) = delete;
-		UsdNoticeSink &operator=(UsdNoticeSink &&) = delete;
-
-		void connect() {
-			pxr::TfWeakPtr<UsdNoticeSink> weak_this =
-			    pxr::TfCreateWeakPtr(this);
-			if (!objects_key_) {
-				objects_key_ = pxr::TfNotice::Register(
-				    weak_this, &UsdNoticeSink::on_objects_changed,
-				    owner_->stage_);
-			}
-		}
-
-		void disconnect() {
-			if (objects_key_) {
-				pxr::TfNotice::Revoke(*objects_key_);
-				objects_key_ = std::nullopt;
-			}
-		}
-
-		void on_objects_changed(
-		    const pxr::UsdNotice::ObjectsChanged &notice,
-		    [[maybe_unused]] const pxr::UsdStageWeakPtr &sender) {
-			owner_->resync_tree(notice.GetResyncedPaths(),
-			                    notice.GetChangedInfoOnlyPaths());
-		}
-
-	  private:
-		UsdLegoGraph *owner_;
-		std::optional<pxr::TfNotice::Key> objects_key_;
-	};
-
-	struct UsdPartInfo {
-		std::optional<PartId> pid;
-		OrderedVecSet<pxr::SdfPath> unrealized_conns;
-	};
-
-	struct UsdConnInfo {
-		std::optional<ConnSegId> csid;
-		pxr::SdfPath stud;
-		pxr::SdfPath hole;
-	};
-
-	TopologyGraph topology_;
-	pxr::UsdStageRefPtr stage_;
-	LegoAllocator allocator_;
-
-	std::unique_ptr<UsdNoticeSink> notice_sink_;
-
-	// Entry exists iif.
-	// 1. This is a realized part prim in USD.
-	//    In this case pid has value; OR
-	// 2. This is not a realized part prim in USD, AND
-	// 	  there are unrealized connections involving this path.
-	//    In this case pid has no value.
-	std::map<pxr::SdfPath, UsdPartInfo> part_path_table_;
-
-	// Entry exists iif. Connection prim exists in USD.
-	// 1. Connection is realized, in which case csid has value; or
-	// 2. Connection is not realized, in which case csid has no value.
-	//    In this case, the involving parts exist in part_path_table_, AND
-	//	  this connection path exists in ALL involving parts' unrealized_conns.
-	//    Note: this connection can be unrealized even when both involving parts are realized.
-	//          For example, (but not limited) if the connection causes inconsistent transforms.
-	std::map<pxr::SdfPath, UsdConnInfo> conn_path_table_;
-
-	// Connections that:
-	// 1. are not realized; AND
-	// 2. both involving parts are realized.
-	// These connections are to be retried for realization every time.
-	std::unordered_set<pxr::SdfPath, pxr::SdfPath::Hash> conns_to_retry_;
-
-	template <class Fn>
-	bool try_parse_part(const pxr::UsdPrim &prim, Fn &&fn)
-	    requires(std::invocable<Fn, PartPrimParseResult<Ps>> && ...)
-	{
-		return ([&]<PartParser PP>(PP &&parser) {
-			if (auto result = parser(prim)) {
-				std::invoke(std::forward<Fn>(fn), std::move(result.value()));
-				return true;
-			} else {
-				return false;
-			}
-		}(PPs{}) ||
-		        ...);
-	}
-
-	// Returns true when the authored stud, hole, and connection prim paths all
-	// resolve to the same USD environment.
-	bool stud_hole_conn_in_same_env(const pxr::SdfPath &stud,
-	                                const pxr::SdfPath &hole,
-	                                const pxr::SdfPath &conn) const {
-		std::optional<std::int64_t> stud_env = env_id_from_path(stud);
-		std::optional<std::int64_t> hole_env = env_id_from_path(hole);
-		std::optional<std::int64_t> conn_env = env_id_from_path(conn);
-		return stud_env.has_value() && hole_env.has_value() &&
-		       conn_env.has_value() && stud_env.value() == hole_env.value() &&
-		       hole_env.value() == conn_env.value();
-	}
-
-	void initial_sync() {
-		// The graph is assumed to be empty when called.
-		for (pxr::UsdPrim prim : stage_->Traverse()) {
-			try_parse_part(prim, [&]<PartLike P>(
-			                         PartPrimParseResult<P> result) {
-				pxr::SdfPath path = prim.GetPath();
-				if (!env_id_from_path(path)) {
-					log_warn("UsdLegoGraph: cannot add part prim {} outside "
-					         "any known env during initial sync",
-					         path.GetText());
-					return;
-				}
-				auto &[part, colliders] = result;
-				std::optional<PartId> part_id = topology_.template add_part<P>(
-				    path, std::move(colliders), std::move(part));
-				if (part_id) [[likely]] {
-					part_path_table_[path].pid = *part_id;
-				} else [[unlikely]] {
-					log_warn("UsdLegoGraph: failed to add part for prim {}",
-					         path.GetText());
-				}
-			});
-		}
-
-		for (pxr::UsdPrim prim : stage_->Traverse()) {
-			if (std::optional<ConnectionPrimParseResult> conn =
-			        parse_connection_prim(prim)) {
-				pxr::SdfPath path = prim.GetPath();
-				UsdConnInfo &conn_info = conn_path_table_[path];
-				conn_info.stud = conn->stud_path;
-				conn_info.hole = conn->hole_path;
-				UsdPartInfo &stud_info = part_path_table_[conn->stud_path];
-				UsdPartInfo &hole_info = part_path_table_[conn->hole_path];
-				bool realizable =
-				    stud_info.pid.has_value() && hole_info.pid.has_value();
-				bool realized = false;
-				if (realizable) {
-					InterfaceRef stud_if_ref{*stud_info.pid,
-					                         conn->stud_interface};
-					InterfaceRef hole_if_ref{*hole_info.pid,
-					                         conn->hole_interface};
-					if (stud_hole_conn_in_same_env(conn->stud_path,
-					                               conn->hole_path, path)) {
-						auto csid =
-						    topology_.connect(stud_if_ref, hole_if_ref, path,
-						                      std::move(conn->conn_seg));
-						if (csid) [[likely]] {
-							conn_info.csid = *csid;
-							realized = true;
-						} else [[unlikely]] {
-							conns_to_retry_.insert(path);
-							log_warn("UsdLegoGraph: failed to add connection "
-							         "for prim {}",
-							         path.GetText());
-						}
-					} else [[unlikely]] {
-						log_warn("UsdLegoGraph: cannot realize cross-env "
-						         "connection prim {} during initial sync",
-						         path.GetText());
-					}
-				}
-				if (!realized) {
-					stud_info.unrealized_conns.add(path);
-					hole_info.unrealized_conns.add(path);
-				}
-			}
-		}
-	}
-
-	void resync_tree(
-	    pxr::UsdNotice::ObjectsChanged::PathRange resynced_paths,
-	    pxr::UsdNotice::ObjectsChanged::PathRange changed_info_only_paths) {
-		// dirty_conns is the super set of connections that need to be re-evaluated after parts resync
-		std::unordered_set<pxr::SdfPath, pxr::SdfPath::Hash> dirty_conns;
-		// ==== Parts resync ====
-		auto remove_part_and_invalidate_conns =
-		    [&]<PartLike P> [[nodiscard]] (
-		        PartId pid, const UsdPartWrapper<P> &pw) -> bool /* success */ {
-			std::vector<pxr::SdfPath> affected_conn_paths =
-			    collect_connections(pw);
-
-			bool removed = topology_.remove_part(pid).has_value();
-			if (!removed) [[unlikely]] {
-				return false;
-			}
-
-			for (const pxr::SdfPath &conn_path : affected_conn_paths) {
-				UsdConnInfo &conn_info = conn_path_table_.at(conn_path);
-				// Unset invalid csid
-				conn_info.csid = std::nullopt;
-				// Add to involving parts' unrealized_conns
-				// Because the part was realized before, these entries must exist
-				// in part_path_table_ already, no insert happens here.
-				part_path_table_.at(conn_info.stud)
-				    .unrealized_conns.add(conn_path);
-				part_path_table_.at(conn_info.hole)
-				    .unrealized_conns.add(conn_path);
-			}
-			dirty_conns.insert_range(std::move(affected_conn_paths));
-			return true;
-		};
-		auto do_part_modified = [&]<PartLike Old, PartLike New> [[nodiscard]] (
-		                            const pxr::SdfPath &path,
-		                            UsdPartInfo &part_info, PartId old_pid,
-		                            New &&new_part,
-		                            InterfaceCollidersVector &&colliders,
-		                            const UsdPartWrapper<Old> &old_pw)
-		    -> bool /* erase_part_info */ {
-			// Delete the old
-			bool deleted = remove_part_and_invalidate_conns(old_pid, old_pw);
-			if (!deleted) [[unlikely]] {
-				log_warn("UsdLegoGraph: failed to remove modified part "
-				         "id {} for path {}",
-				         old_pid, path.GetText());
-				return false;
-			}
-			// Add the new part
-			std::optional<PartId> new_pid = topology_.template add_part<New>(
-			    path, std::move(colliders), std::move(new_part));
-			if (new_pid) [[likely]] {
-				part_info.pid = *new_pid;
-			} else [[unlikely]] {
-				part_info.pid = std::nullopt;
-				log_warn("UsdLegoGraph: failed to add modified part for "
-				         "prim {}",
-				         path.GetText());
-				if (part_info.unrealized_conns.empty()) {
-					return true;
-				}
-			}
-			return false;
-		};
-		auto do_part_added =
-		    [&]<PartLike P> [[nodiscard]] (const pxr::SdfPath &path,
-		                                   UsdPartInfo &part_info, P &&new_part,
-		                                   InterfaceCollidersVector &&colliders)
-		    -> bool /* erase_part_info */ {
-			std::optional<PartId> new_pid = topology_.template add_part<P>(
-			    path, std::move(colliders), std::move(new_part));
-			if (new_pid) [[likely]] {
-				part_info.pid = *new_pid;
-				dirty_conns.insert_range(part_info.unrealized_conns);
-			} else [[unlikely]] {
-				log_warn("UsdLegoGraph: failed to add part for prim {}",
-				         path.GetText());
-				if (part_info.unrealized_conns.empty()) {
-					return true;
-				}
-			}
-			return false;
-		};
-		auto do_part_remove =
-		    [&] [[nodiscard]] (
-		        const pxr::SdfPath &path,
-		        UsdPartInfo &part_info) -> bool /* erase_part_info */ {
-			PartId old_pid = *part_info.pid;
-			return topology_.parts().visit(
-			    old_pid, [&]<PartLike P>(const UsdPartWrapper<P> &old_pw) {
-				    // Delete the old
-				    bool deleted =
-				        remove_part_and_invalidate_conns(old_pid, old_pw);
-				    if (!deleted) [[unlikely]] {
-					    log_warn("UsdLegoGraph: failed to remove deleted part "
-					             "id {} for path {}",
-					             old_pid, path.GetText());
-					    return false;
-				    }
-				    part_info.pid = std::nullopt;
-				    if (part_info.unrealized_conns.empty()) {
-					    return true;
-				    } else {
-					    return false;
-				    }
-			    });
-		};
-		// This process all paths that exist in USD now
-		auto process_part_prim = [&](const pxr::UsdPrim &prim) {
-			pxr::SdfPath path = prim.GetPath();
-			bool recognized = try_parse_part(
-			    prim, [&]<PartLike P>(PartPrimParseResult<P> result) {
-				    auto &[part, colliders] = result;
-				    UsdPartInfo &part_info = part_path_table_[path];
-				    bool erase_part_info = false;
-				    if (part_info.pid.has_value()) {
-					    // Part already exists.
-					    // It is unmodified iif.
-					    // 1. it is of the same type; and
-					    // 2. its data is unchanged.
-					    PartId pid = *part_info.pid;
-					    auto entry = topology_.parts().find(pid);
-					    if (!entry) [[unlikely]] {
-						    log_error("UsdLegoGraph: part id {} for path {} "
-						              "not found in parts storage",
-						              pid, path.GetText());
-						    return;
-					    }
-					    if (entry->template is<UsdPartWrapper<P>>()) {
-						    auto &existing_part =
-						        entry->template value<UsdPartWrapper<P>>();
-						    if (existing_part.wrapped() == part) {
-							    // Unmodified
-							    // No action needed.
-						    } else {
-							    // Modified, same type
-							    erase_part_info = do_part_modified(
-							        path, part_info, pid, std::move(part),
-							        std::move(colliders), existing_part);
-						    }
-					    } else {
-						    // Modified, different type
-						    entry->visit([&](const auto &old_pw) {
-							    erase_part_info = do_part_modified(
-							        path, part_info, pid, std::move(part),
-							        std::move(colliders), old_pw);
-						    });
-					    }
-				    } else {
-					    // Before: part NOT recognized.
-					    // Now: part recognized.
-					    erase_part_info =
-					        do_part_added(path, part_info, std::move(part),
-					                      std::move(colliders));
-				    }
-				    if (erase_part_info) [[unlikely]] {
-					    part_path_table_.erase(path);
-				    }
-			    });
-			if (!recognized) {
-				auto part_info_it = part_path_table_.find(path);
-				if (part_info_it != part_path_table_.end()) {
-					UsdPartInfo &part_info = part_info_it->second;
-					bool erase_part_info;
-					if (part_info.pid.has_value()) {
-						// Before: part recognized.
-						// Now: part NOT recognized.
-						erase_part_info = do_part_remove(path, part_info);
-					} else {
-						// Before: part NOT recognized.
-						// Now: part still NOT recognized.
-						// No action needed.
-						erase_part_info = part_info.unrealized_conns.empty();
-					}
-					if (erase_part_info) {
-						part_path_table_.erase(part_info_it);
-					}
-				}
-			}
-		};
-		for (const pxr::SdfPath &root_path_ : resynced_paths) {
-			pxr::SdfPath root_path = root_path_.GetPrimPath();
-			pxr::UsdPrim root_prim = stage_->GetPrimAtPath(root_path);
-			for (pxr::UsdPrim prim : pxr::UsdPrimRange(root_prim)) {
-				if (!prim.IsValid()) {
-					continue;
-				}
-				process_part_prim(prim);
-			}
-		}
-		for (const pxr::SdfPath &path_ : changed_info_only_paths) {
-			pxr::SdfPath path = path_.GetPrimPath();
-			process_part_prim(stage_->GetPrimAtPath(path));
-		}
-		{
-			// Then process paths that are NOT in USD
-			std::vector<pxr::SdfPath> part_paths_to_erase;
-			for (const pxr::SdfPath &root_path_ : resynced_paths) {
-				pxr::SdfPath root_path = root_path_.GetPrimPath();
-				for (auto &[path, part_info] :
-				     subtree_range(part_path_table_, root_path)) {
-					if (stage_->GetPrimAtPath(path).IsValid()) {
-						continue;
-					}
-					bool erase_part_info;
-					if (part_info.pid.has_value()) {
-						// Before: part recognized.
-						// Now: part NOT recognized.
-						erase_part_info = do_part_remove(path, part_info);
-					} else {
-						// Before: part NOT recognized.
-						// Now: part still NOT recognized.
-						// No action needed.
-						erase_part_info = part_info.unrealized_conns.empty();
-					}
-					if (erase_part_info) {
-						part_paths_to_erase.push_back(path);
-					}
-				}
-			}
-			for (const pxr::SdfPath &path : part_paths_to_erase) {
-				part_path_table_.erase(path);
-			}
-		}
-		// ==== Connections resync ====
-		std::unordered_map<pxr::SdfPath, ConnectionPrimParseResult,
-		                   pxr::SdfPath::Hash>
-		    conn_to_realize;
-		auto do_conn_add = [&](const pxr::SdfPath &path,
-		                       ConnectionPrimParseResult &&conn) {
-			UsdConnInfo &conn_info = conn_path_table_[path];
-			conn_info.stud = conn.stud_path;
-			conn_info.hole = conn.hole_path;
-			// Try to realize later
-			conn_to_realize.emplace(path, std::move(conn));
-			// Add to involving parts' unrealized_conns
-			part_path_table_[conn_info.stud].unrealized_conns.add(path);
-			part_path_table_[conn_info.hole].unrealized_conns.add(path);
-		};
-		auto do_conn_remove = [&](const pxr::SdfPath &path,
-		                          UsdConnInfo &conn_info) {
-			if (conn_info.csid.has_value()) {
-				// Delete realized connection
-				ConnSegId csid = *conn_info.csid;
-				bool disconnected = topology_.disconnect(csid).has_value();
-				if (!disconnected) [[unlikely]] {
-					log_warn("UsdLegoGraph: failed to disconnect conn "
-					         "seg id {} for deleted connection prim {}",
-					         csid, path.GetText());
-					return;
-				}
-				conn_info.csid = std::nullopt;
-			} else {
-				// Delete unrealized connection
-				remove_unrealized_conn_and_cleanup(conn_info.stud, path);
-				remove_unrealized_conn_and_cleanup(conn_info.hole, path);
-			}
-		};
-		auto do_conn_update = [&](const pxr::SdfPath &path,
-		                          UsdConnInfo &conn_info,
-		                          ConnectionPrimParseResult &&conn) {
-			if (conn_info.csid.has_value()) {
-				// Update realized connection
-				ConnSegId csid = *conn_info.csid;
-				const ConnSegRef &csref =
-				    topology_.connection_segments().template key_of<ConnSegRef>(
-				        csid);
-				const SimpleWrapper<ConnectionSegment> &csw =
-				    topology_.connection_segment_at(csid);
-				const auto &[stud_ifref, hole_ifref] = csref;
-				const auto &[stud_pid, stud_ifid] = stud_ifref;
-				const auto &[hole_pid, hole_ifid] = hole_ifref;
-				bool unmodified = (conn.stud_path == conn_info.stud) &&
-				                  (conn.hole_path == conn_info.hole) &&
-				                  (conn.stud_interface == stud_ifid) &&
-				                  (conn.hole_interface == hole_ifid) &&
-				                  (conn.conn_seg == csw.wrapped());
-				if (unmodified) {
-					// Unmodified
-					// No action needed.
-				} else {
-					// Modified
-					// Disconnect the old
-					bool disconnected = topology_.disconnect(csid).has_value();
-					if (!disconnected) [[unlikely]] {
-						log_warn("UsdLegoGraph: failed to disconnect conn "
-						         "seg id {} for modified connection prim {}",
-						         csid, path.GetText());
-						return;
-					}
-					conn_info.csid = std::nullopt;
-					conn_info.stud = conn.stud_path;
-					conn_info.hole = conn.hole_path;
-					// Add to involving parts' unrealized_conns
-					part_path_table_[conn_info.stud].unrealized_conns.add(path);
-					part_path_table_[conn_info.hole].unrealized_conns.add(path);
-					// Try to realize later
-					conn_to_realize.emplace(path, std::move(conn));
-				}
-			} else {
-				// Update unrealized connection
-				if (conn_info.stud != conn.stud_path ||
-				    conn_info.hole != conn.hole_path) {
-					// Remove from old parts' unrealized_conns
-					remove_unrealized_conn_and_cleanup(conn_info.stud, path);
-					remove_unrealized_conn_and_cleanup(conn_info.hole, path);
-					// Add to new parts' unrealized_conns
-					part_path_table_[conn.stud_path].unrealized_conns.add(path);
-					part_path_table_[conn.hole_path].unrealized_conns.add(path);
-					// Update in conn_info
-					conn_info.stud = conn.stud_path;
-					conn_info.hole = conn.hole_path;
-				}
-				// Try to realize later
-				conn_to_realize.emplace(path, std::move(conn));
-			}
-		};
-		auto preprocess_conn = [&](const pxr::SdfPath &path,
-		                           const pxr::UsdPrim &prim) {
-			auto conn_info_it = conn_path_table_.find(path);
-			std::optional<ConnectionPrimParseResult> conn;
-			if (prim.IsValid()) {
-				conn = parse_connection_prim(prim);
-			}
-			if (conn) {
-				if (conn_info_it == conn_path_table_.end()) {
-					// New connection
-					do_conn_add(path, std::move(*conn));
-				} else {
-					// Existing connection
-					UsdConnInfo &conn_info = conn_info_it->second;
-					do_conn_update(path, conn_info, std::move(*conn));
-				}
-			} else {
-				if (conn_info_it != conn_path_table_.end()) {
-					// Deleted connection
-					UsdConnInfo &conn_info = conn_info_it->second;
-					do_conn_remove(path, conn_info);
-					conn_path_table_.erase(conn_info_it);
-				}
-			}
-		};
-		dirty_conns.insert_range(conns_to_retry_);
-		auto old_conns_to_retry = std::move(conns_to_retry_);
-		conns_to_retry_.clear();
-		for (const pxr::SdfPath &path : dirty_conns) {
-			preprocess_conn(path, stage_->GetPrimAtPath(path));
-		}
-		for (const pxr::SdfPath &root_path_ : resynced_paths) {
-			pxr::SdfPath root_path = root_path_.GetPrimPath();
-			pxr::UsdPrim root_prim = stage_->GetPrimAtPath(root_path);
-			for (pxr::UsdPrim prim : pxr::UsdPrimRange(root_prim)) {
-				if (!prim.IsValid()) {
-					continue;
-				}
-				pxr::SdfPath path = prim.GetPath();
-				if (dirty_conns.contains(path)) {
-					continue;
-				}
-				preprocess_conn(path, prim);
-			}
-		}
-		for (const pxr::SdfPath &path_ : changed_info_only_paths) {
-			pxr::SdfPath path = path_.GetPrimPath();
-			if (dirty_conns.contains(path)) {
-				continue;
-			}
-			pxr::UsdPrim prim = stage_->GetPrimAtPath(path);
-			preprocess_conn(path, prim);
-		}
-		{
-			std::vector<pxr::SdfPath> conn_paths_to_erase;
-			for (const pxr::SdfPath &root_path_ : resynced_paths) {
-				pxr::SdfPath root_path = root_path_.GetPrimPath();
-				for (auto &[path, conn_info] :
-				     subtree_range(conn_path_table_, root_path)) {
-					if (dirty_conns.contains(path)) {
-						continue;
-					}
-					if (stage_->GetPrimAtPath(path).IsValid()) {
-						continue;
-					}
-					do_conn_remove(path, conn_info);
-					conn_paths_to_erase.push_back(path);
-				}
-			}
-			for (const pxr::SdfPath &path : conn_paths_to_erase) {
-				conn_path_table_.erase(path);
-			}
-		}
-		// Finally, try to realize pending connections
-		for (auto &[path, conn] : conn_to_realize) {
-			const PartId *stud_id_ptr =
-			    topology_.parts().template find_key<PartId>(conn.stud_path);
-			const PartId *hole_id_ptr =
-			    topology_.parts().template find_key<PartId>(conn.hole_path);
-			if (!stud_id_ptr || !hole_id_ptr) {
-				continue;
-			}
-			PartId stud_pid = *stud_id_ptr;
-			PartId hole_pid = *hole_id_ptr;
-			InterfaceRef stud_if_ref{stud_pid, conn.stud_interface};
-			InterfaceRef hole_if_ref{hole_pid, conn.hole_interface};
-			if (!stud_hole_conn_in_same_env(conn.stud_path, conn.hole_path,
-			                                path)) [[unlikely]] {
-				log_warn("UsdLegoGraph: cannot realize cross-env connection "
-				         "prim {} during resync",
-				         path.GetText());
-				continue;
-			}
-			auto csid = topology_.connect(stud_if_ref, hole_if_ref, path,
-			                              std::move(conn.conn_seg));
-			if (!csid) [[unlikely]] {
-				conns_to_retry_.insert(path);
-				if (!old_conns_to_retry.contains(path)) {
-					// Do not log every time for the same connection if it was already in the retry list before this resync, as it can be noisy.
-					log_warn("UsdLegoGraph: failed to realize connection for "
-					         "prim {} during resync",
-					         path.GetText());
-				}
-				continue;
-			}
-			if (old_conns_to_retry.contains(path)) {
-				log_info("UsdLegoGraph: successfully realized previously "
-				         "failed connection for prim {} during resync",
-				         path.GetText());
-			}
-			conn_path_table_[path].csid = *csid;
-			// Remove from involving parts' unrealized_conns
-			part_path_table_[conn.stud_path].unrealized_conns.remove(path);
-			part_path_table_[conn.hole_path].unrealized_conns.remove(path);
-		}
-	}
-
-	void try_realize_unrealized_conns_for(const pxr::SdfPath &part_path,
-	                                      UsdPartInfo &part_info) {
-		OrderedVecSet<pxr::SdfPath> unrealized_conns =
-		    part_info.unrealized_conns;
-		for (const pxr::SdfPath &conn_path : unrealized_conns) {
-			pxr::UsdPrim conn_prim = stage_->GetPrimAtPath(conn_path);
-			if (!conn_prim.IsValid()) [[unlikely]] {
-				log_error("UsdLegoGraph: connection prim {} not found but "
-				          "listed in {}'s unrealized connections",
-				          conn_path.GetText(), part_path.GetText());
-				continue;
-			}
-			std::optional<ConnectionPrimParseResult> conn =
-			    parse_connection_prim(conn_prim);
-			if (!conn) [[unlikely]] {
-				log_error("UsdLegoGraph: failed to parse connection prim {} "
-				          "but listed in {}'s unrealized connections",
-				          conn_path.GetText(), part_path.GetText());
-				continue;
-			}
-			const PartId *stud_id_ptr =
-			    topology_.parts().template find_key<PartId>(conn->stud_path);
-			const PartId *hole_id_ptr =
-			    topology_.parts().template find_key<PartId>(conn->hole_path);
-			if (!stud_id_ptr || !hole_id_ptr) {
-				// still not realizable, keep it unrealized
-				continue;
-			}
-			PartId stud_pid = *stud_id_ptr;
-			PartId hole_pid = *hole_id_ptr;
-			InterfaceRef stud_if{stud_pid, conn->stud_interface};
-			InterfaceRef hole_if{hole_pid, conn->hole_interface};
-			if (!stud_hole_conn_in_same_env(conn->stud_path, conn->hole_path,
-			                                conn_path)) [[unlikely]] {
-				log_warn("UsdLegoGraph: cannot realize cross-env connection "
-				         "prim {} during part addition",
-				         conn_path.GetText());
-				continue;
-			}
-			auto csid = topology_.connect(stud_if, hole_if, conn_path,
-			                              std::move(conn->conn_seg));
-			if (!csid) [[unlikely]] {
-				conns_to_retry_.insert(conn_path);
-				log_warn("UsdLegoGraph: failed to realize connection for "
-				         "prim {} during part addition",
-				         conn_path.GetText());
-				continue;
-			}
-			// Success: update conn_path_table_ and clear from unrealized sets
-			UsdConnInfo &cinfo = conn_path_table_[conn_path];
-			cinfo.csid = *csid;
-			cinfo.stud = conn->stud_path;
-			cinfo.hole = conn->hole_path;
-			part_path_table_[conn->stud_path].unrealized_conns.remove(
-			    conn_path);
-			part_path_table_[conn->hole_path].unrealized_conns.remove(
-			    conn_path);
-			conns_to_retry_.erase(conn_path);
-		}
-	}
-
-	void remove_unrealized_conn_and_cleanup(const pxr::SdfPath &part_path,
-	                                        const pxr::SdfPath &conn_path) {
-		auto it = part_path_table_.find(part_path);
-		if (it == part_path_table_.end()) {
-			return;
-		}
-		UsdPartInfo &info = it->second;
-		info.unrealized_conns.remove(conn_path);
-		if (!info.pid.has_value() && info.unrealized_conns.empty()) {
-			// This path is neither a realized part nor referenced by any
-			// unrealized connections -> drop the entry entirely.
-			part_path_table_.erase(it);
-		}
-	}
-
-	template <PartLike P>
-	std::vector<pxr::SdfPath> collect_connections(const UsdPartWrapper<P> &pw) {
-		std::vector<pxr::SdfPath> conn_paths;
-		auto add_conn_path = [&](const OrderedVecSet<ConnSegId> &csids) {
-			for (ConnSegId csid : csids) {
-				const pxr::SdfPath &path =
-				    topology_.connection_segments()
-				        .template key_of<pxr::SdfPath>(csid);
-				conn_paths.push_back(path);
-			}
-		};
-		add_conn_path(pw.incomings());
-		add_conn_path(pw.outgoings());
-		return conn_paths;
-	}
-
-	std::vector<pxr::SdfPath> collect_connections(PartId pid) {
-		return topology_.parts().visit(
-		    pid, [&]<PartLike P>(const UsdPartWrapper<P> &pw) {
-			    return collect_connections(pw);
-		    });
 	}
 };
 
 export template <class G>
-    requires(!std::is_reference_v<G> && std::remove_cv_t<G>::IsUsdLegoGraph)
+    requires(!std::is_reference_v<G> && std::remove_cv_t<G>::IsUsdGraph)
 class TopologyView<G>
     : public TopologyView<const typename std::remove_cv_t<G>::TopologyGraph> {
   public:
@@ -1358,44 +1144,73 @@ class TopologyView<G>
 	          g.topology()},
 	      g_{&g} {}
 
+	// Returns the exact environment of a realized topology part.
 	EnvId part_env_id(PartId pid) const {
-		return g_->part_env_id(pid);
-	}
-
-	EnvId conn_env_id(ConnSegId csid) const {
-		return g_->conn_env_id(csid);
-	}
-
-	decltype(auto) parts_in_env(EnvId env_id) const {
-		return g_->parts_in_env(env_id);
-	}
-
-	decltype(auto) conns_in_env(EnvId env_id) const {
-		return g_->conns_in_env(env_id);
-	}
-
-	Transformd env_origin(EnvId env_id) const {
-		std::optional<Transformd> origin = try_env_origin(env_id);
-		if (!origin) {
-			throw std::runtime_error(std::format(
-			    "TopologyView::env_origin: env {} not found", env_id));
+		const pxr::SdfPath *path =
+		    g_->topology_.parts().template find_key<pxr::SdfPath>(pid);
+		if (!path) {
+			throw std::out_of_range(
+			    std::format("UsdGraph: unknown part ID {}", pid));
 		}
-		return *origin;
+		return env_id_from_path(*path).value();
+	}
+
+	// Returns the exact environment of a realized topology connection.
+	EnvId conn_env_id(ConnSegId csid) const {
+		const pxr::SdfPath *path =
+		    g_->topology_.connection_segments().template find_key<pxr::SdfPath>(
+		        csid);
+		if (!path) {
+			throw std::out_of_range(
+			    std::format("UsdGraph: unknown connection ID {}", csid));
+		}
+		return env_id_from_path(*path).value();
+	}
+
+	// Lazily enumerates realized parts in one exact environment in Sdf-path
+	// order without retaining the TopologyView object.
+	auto parts_in_env(EnvId env_id) const {
+		return std::ranges::transform_view{
+		    std::ranges::filter_view{
+		        subtree_range(std::as_const(g_->part_records_),
+		                      path_for_env(env_id)),
+		        [env_id](const auto &entry) {
+			        const auto &[path, record] = entry;
+			        return record.pid && env_id_from_path(path) == env_id;
+		        }},
+		    [](const auto &entry) { return *entry.second.pid; }};
+	}
+
+	// Lazily enumerates realized connections in one exact environment in
+	// Sdf-path order without retaining the TopologyView object.
+	auto conns_in_env(EnvId env_id) const {
+		return std::ranges::transform_view{
+		    std::ranges::filter_view{
+		        subtree_range(std::as_const(g_->conn_records_),
+		                      path_for_env(env_id)),
+		        [env_id](const auto &entry) {
+			        const auto &[path, record] = entry;
+			        return record.csid && env_id_from_path(path) == env_id;
+		        }},
+		    [](const auto &entry) { return *entry.second.csid; }};
+	}
+
+	// Returns the cached rigid world-relative origin of one environment.
+	Transformd env_origin(EnvId env_id) const {
+		auto env_it = g_->env_records_.find(env_id);
+		if (env_it == g_->env_records_.end()) {
+			throw std::out_of_range(
+			    std::format("UsdGraph: unknown environment {}", env_id));
+		}
+		return env_it->second;
 	}
 
 	template <Frame F> Transformd part_pose(PartId pid) const {
+		Transformd T_env_part = g_->part_pose_env(pid);
 		if constexpr (F == Frame::EnvLocal) {
-			std::optional<Transformd> pose = g_->part_pose_relative_to_env(pid);
-			if (!pose) {
-				throw std::runtime_error(std::format(
-				    "TopologyView::part_pose: failed to read env-local pose "
-				    "for part {}",
-				    pid));
-			}
-			return *pose;
+			return T_env_part;
 		} else {
-			return env_origin(part_env_id(pid)) *
-			       part_pose<Frame::EnvLocal>(pid);
+			return env_origin(part_env_id(pid)) * T_env_part;
 		}
 	}
 
@@ -1403,100 +1218,11 @@ class TopologyView<G>
 	void set_part_pose(PartId pid, const Transformd &pose) const
 	    requires(!std::is_const_v<G>)
 	{
-		const pxr::SdfPath *part_path =
-		    g_->topology().parts().template find_key<pxr::SdfPath>(pid);
-		if (!part_path) {
-			log_warn("TopologyView::set_part_pose: part {} has no associated "
-			         "SdfPath",
-			         pid);
-			return;
-		}
-
-		std::optional<EnvId> env_id = env_id_from_path(*part_path);
-		if (!env_id) {
-			log_warn("TopologyView::set_part_pose: prim {} is outside any "
-			         "known env",
-			         part_path->GetText());
-			return;
-		}
-
-		std::optional<Transformd> T_world_env = try_env_origin(*env_id);
-		if (!T_world_env) {
-			log_warn("TopologyView::set_part_pose: env {} not found for "
-			         "part {}",
-			         *env_id, pid);
-			return;
-		}
-
 		Transformd T_env_part = pose;
 		if constexpr (F == Frame::World) {
-			T_env_part = SE3d{}.project(inverse(*T_world_env) * pose);
+			T_env_part = inverse(env_origin(part_env_id(pid))) * pose;
 		}
-
-		pxr::UsdStageRefPtr stage = g_->stage();
-		pxr::UsdPrim env_prim = stage->GetPrimAtPath(path_for_env(*env_id));
-		if (!env_prim) {
-			log_warn("TopologyView::set_part_pose: env prim for env {} not "
-			         "found",
-			         *env_id);
-			return;
-		}
-
-		pxr::SdfLayerHandle layer = stage->GetEditTarget().GetLayer();
-		if (!layer) {
-			log_error("TopologyView::set_part_pose: edit target layer is null");
-			return;
-		}
-
-		// Convert to stage units.
-		MetricSystem metrics(stage);
-		Transformd T_env_part_stage = metrics.from_m(T_env_part);
-
-		pxr::UsdPrim part_prim = stage->GetPrimAtPath(*part_path);
-		if (!part_prim) {
-			log_warn("TopologyView::set_part_pose: prim {} not found on "
-			         "stage; skipping",
-			         part_path->GetText());
-			return;
-		}
-
-		// Compute the current env->parent transform for the part's parent.
-		pxr::UsdPrim parent_prim = part_prim.GetParent();
-		pxr::GfMatrix4d M_env_parent(1.0);
-
-		if (parent_prim && parent_prim != env_prim) {
-			M_env_parent = ComputeRelativeTransform(parent_prim, env_prim);
-		}
-
-		// Desired env->part matrix in stage units.
-		pxr::GfTransform env_part_tf = as<pxr::GfTransform>(
-		    T_env_part_stage.first, T_env_part_stage.second);
-		pxr::GfMatrix4d M_env_part = env_part_tf.GetMatrix();
-
-		// Solve for parent->part local transform:
-		//   M_env_part = M_env_parent * M_parent_part
-		// => M_parent_part = M_env_parent^{-1} * M_env_part
-		pxr::GfMatrix4d M_parent_part = M_env_parent.GetInverse() * M_env_part;
-
-		// Decompose into translate + rotate (+ unit scale), and author
-		// using separate xformOps.
-		pxr::GfVec3d translate = M_parent_part.ExtractTranslation();
-		pxr::GfQuatd orient = M_parent_part.ExtractRotationQuat();
-		pxr::GfVec3f scale(1.0f, 1.0f, 1.0f);
-
-		pxr::SdfChangeBlock _changes;
-		pxr::SdfPrimSpecHandle prim_spec = layer->GetPrimAtPath(*part_path);
-		if (!prim_spec) {
-			prim_spec = pxr::SdfCreatePrimInLayer(layer, *part_path);
-			prim_spec->SetSpecifier(pxr::SdfSpecifierDef);
-		}
-
-		SetAttr<pxr::GfVec3d>(prim_spec, xformOpTranslate, translate);
-		SetAttr<pxr::GfQuatd>(prim_spec, xformOpOrient, orient);
-		SetAttr<pxr::GfVec3f>(prim_spec, xformOpScale, scale);
-		SetAttr<pxr::VtTokenArray>(
-		    prim_spec, pxr::UsdGeomTokens->xformOpOrder,
-		    {xformOpTranslate, xformOpOrient, xformOpScale});
+		g_->set_part_pose_env(pid, T_env_part);
 	}
 
 	template <Frame F>
@@ -1505,17 +1231,9 @@ class TopologyView<G>
 	{
 		Transformd T_env_part = pose;
 		if constexpr (F == Frame::World) {
-			EnvId env_id = part_env_id(pid);
-			std::optional<Transformd> T_world_env = try_env_origin(env_id);
-			if (!T_world_env) {
-				log_warn("TopologyView::set_component_pose: env {} not "
-				         "found for part {}",
-				         env_id, pid);
-				return;
-			}
-			T_env_part = SE3d{}.project(inverse(*T_world_env) * pose);
+			T_env_part = inverse(env_origin(part_env_id(pid))) * pose;
 		}
-		(void)g_->set_component_transform(pid, T_env_part);
+		g_->set_component_pose_env(pid, T_env_part);
 	}
 
 	std::expected<ConnSegId, ConnectError>
@@ -1524,46 +1242,17 @@ class TopologyView<G>
 	        AlignPolicy align_policy = AlignPolicy::MoveHoleComponent) const
 	    requires(!std::is_const_v<G>)
 	{
-		auto connected = g_->connect(stud_if, hole_if, conn_seg, align_policy);
-		if (!connected) {
-			return std::unexpected{connected.error()};
-		}
-		const auto &[csid, _] = *connected;
-		return csid;
+		return g_->connect(stud_if, hole_if, conn_seg, align_policy);
 	}
 
 	bool disconnect(ConnSegId csid) const
 	    requires(!std::is_const_v<G>)
 	{
-		const pxr::SdfPath *conn_path =
-		    g_->topology()
-		        .connection_segments()
-		        .template find_key<pxr::SdfPath>(csid);
-		if (!conn_path) {
-			return false;
-		}
-		return g_->disconnect(*conn_path);
+		return g_->disconnect(csid);
 	}
 
   private:
 	G *g_;
-
-	std::optional<Transformd> try_env_origin(EnvId env_id) const {
-		if (env_id == RootEnvId) {
-			return SE3d{}.identity();
-		}
-
-		pxr::UsdStageRefPtr stage = g_->stage();
-		pxr::UsdPrim world_prim = stage->GetPrimAtPath(path_for_env(RootEnvId));
-		pxr::UsdPrim env_prim = stage->GetPrimAtPath(path_for_env(env_id));
-		if (!world_prim || !env_prim) {
-			return std::nullopt;
-		}
-
-		pxr::GfMatrix4d M_world_env =
-		    ComputeRelativeTransform(env_prim, world_prim);
-		return MetricSystem(stage).to_m(as<Transformd>(M_world_env));
-	}
 };
 
 } // namespace bricksim

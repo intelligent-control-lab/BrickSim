@@ -30,7 +30,8 @@ PYBIND11_MODULE(core, m) {
 	      "given dimensions and color.");
 
 	m.def("deallocate_part", &deallocate_part, pybind11::arg("part_path"),
-	      "Deallocate the specified managed part. Returns true if successful.");
+	      "Deallocate the specified realized managed part. Returns false if "
+	      "the path is not a realized managed part.");
 
 	m.def("compute_graph_transform", &compute_graph_transform,
 	      pybind11::arg("a_path"), pybind11::arg("b_path"),
@@ -67,13 +68,15 @@ PYBIND11_MODULE(core, m) {
 
 	m.def("deallocate_connection", &deallocate_connection,
 	      pybind11::arg("connection_path"),
-	      "Deallocate the specified managed connection. Returns true if "
-	      "successful.");
+	      "Deallocate the specified realized managed connection. Returns true "
+	      "if successful.");
 
 	m.def("deallocate_all_managed", &deallocate_all_managed,
 	      pybind11::arg("env_id"),
-	      "Deallocate all managed bricks and their managed connections in the "
-	      "specified environment. Returns true if successful.");
+	      "Clear managed part and connection specs authored in the current USD "
+	      "edit-target layer for the specified environment. Returns false if "
+	      "that layer has no managed root; weaker-layer managed objects may "
+	      "become visible.");
 
 	m.def("export_lego", &export_lego, pybind11::arg("env_id"),
 	      "Export the lego topology of the specified environment as a JSON "
@@ -292,7 +295,9 @@ PYBIND11_MODULE(core, m) {
 	      "Get whether syncing connection changes to USD is enabled.");
 
 	m.def("update_part_prototypes", &update_part_prototypes,
-	      "Update the part prototypes prims in the current stage");
+	      "Update part prototypes in the current edit-target layer, rebuilding "
+	      "an active PhysX projection from USD and resetting its transient "
+	      "state. This function must not be called inside an SdfChangeBlock.");
 
 	pybind11::class_<PhysicsStepProfiling>(
 	    m, "PhysicsStepProfiling",

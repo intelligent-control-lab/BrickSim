@@ -33,7 +33,44 @@ namespace {
 using Parts = PartList<BrickPart>;
 using PartAuthors = type_list<PrototypeBrickAuthor>;
 using PartParsers = type_list<BrickParser>;
-using G = UsdLegoGraph<Parts, PartAuthors, PartParsers>;
+using G = UsdGraph<Parts, PartAuthors, PartParsers>;
+
+struct ReorderingBrickParser {
+	using PartType = BrickPart;
+
+	std::optional<PartPrimParseResult<BrickPart>>
+	operator()(const pxr::UsdPrim &prim) {
+		auto parsed = BrickParser{}(prim);
+		if (!parsed) {
+			return std::nullopt;
+		}
+		bool reverse_colliders = false;
+		prim.GetAttribute(pxr::TfToken("test:reverseColliders"))
+		    .Get(&reverse_colliders);
+		if (reverse_colliders) {
+			std::ranges::reverse(parsed->second);
+		}
+		return parsed;
+	}
+};
+
+using ColliderIdentityGraph =
+    UsdGraph<Parts, type_list<>, type_list<ReorderingBrickParser>>;
+
+std::map<pxr::SdfPath, std::size_t> parser_observations;
+
+struct ObservingBrickParser {
+	using PartType = BrickPart;
+
+	std::optional<PartPrimParseResult<BrickPart>>
+	operator()(const pxr::UsdPrim &prim) {
+		++parser_observations[prim.GetPath()];
+		return BrickParser{}(prim);
+	}
+};
+
+using ObservingGraph = UsdGraph<Parts, type_list<PrototypeBrickAuthor>,
+                                type_list<ObservingBrickParser>>;
 
 template <class ViewArg, class Graph>
 concept TopologyViewConstructibleFrom =
@@ -72,20 +109,33 @@ static pxr::UsdStageRefPtr make_stage() {
 	return stage;
 }
 
-static void create_env_root(const pxr::UsdStageRefPtr &stage,
-                            std::int64_t env_id) {
-	if (env_id == -1) {
+// Returns the added part ID together with its topology path for assertions.
+template <class Graph>
+static std::optional<std::pair<PartId, pxr::SdfPath>>
+add_part_with_path(Graph &graph, EnvId env_id, BrickPart part) {
+	std::optional<PartId> pid = graph.add_part(env_id, std::move(part));
+	if (!pid) {
+		return std::nullopt;
+	}
+	const pxr::SdfPath *path =
+	    graph.topology().parts().template find_key<pxr::SdfPath>(*pid);
+	if (!path) {
+		throw std::logic_error("Added part has no topology path");
+	}
+	return std::pair{*pid, *path};
+}
+
+static void create_env_root(const pxr::UsdStageRefPtr &stage, EnvId env_id) {
+	if (env_id == RootEnvId) {
 		return;
 	}
 	auto layer = stage->GetEditTarget().GetLayer();
-	pxr::SdfPath EnvRootPath("/World/envs");
-	if (!layer->GetPrimAtPath(EnvRootPath)) {
-		auto class_root = pxr::SdfCreatePrimInLayer(layer, EnvRootPath);
+	if (!layer->GetPrimAtPath(EnvRootsPath)) {
+		auto class_root = pxr::SdfCreatePrimInLayer(layer, EnvRootsPath);
 		class_root->SetSpecifier(pxr::SdfSpecifierDef);
 		class_root->SetTypeName(pxr::UsdGeomTokens->Scope);
 	}
-	auto env_name = std::format("env_{}", env_id);
-	auto env_path = EnvRootPath.AppendChild(pxr::TfToken(env_name));
+	pxr::SdfPath env_path = path_for_env(env_id);
 	if (!layer->GetPrimAtPath(env_path)) {
 		auto env_prim = pxr::SdfCreatePrimInLayer(layer, env_path);
 		env_prim->SetSpecifier(pxr::SdfSpecifierDef);
@@ -172,7 +222,111 @@ static void assert_brick_colliders(const UsdPartWrapper<BrickPart> &pw,
 
 // --------------------------- tests ---------------------------
 
-// Stage is populated before UsdLegoGraph is constructed; initial_sync should
+static void test_environment_paths_are_canonical() {
+	constexpr EnvId env_id = 7;
+	assert(env_id_from_path(WorldPath) == RootEnvId);
+	assert(env_id_from_path(pxr::SdfPath{"/World/Brick"}) == RootEnvId);
+	assert(env_id_from_path(path_for_env(env_id)) == env_id);
+	assert(env_id_from_path(path_for_env(env_id).AppendChild(
+	           pxr::TfToken{"Brick"})) == env_id);
+	assert(!env_id_from_path(EnvRootsPath));
+	assert(!env_id_from_path(pxr::SdfPath{"/World/envs/env_07/Brick"}));
+	assert(!env_id_from_path(pxr::SdfPath{"/World/envs/Loose/Brick"}));
+	assert(!env_id_from_path(pxr::SdfPath{"/Outside/Brick"}));
+	assert(!env_id_from_path(pxr::SdfPath{"World/Brick"}));
+	bool negative_id_rejected = false;
+	try {
+		(void)path_for_env(EnvId{-2});
+	} catch (const std::invalid_argument &) {
+		negative_id_rejected = true;
+	}
+	assert(negative_id_rejected);
+
+	auto stage = make_stage();
+	LegoAllocator allocator{stage};
+	bool rejected = false;
+	try {
+		allocator.allocate_part_unmanaged<PrototypeBrickAuthor>(
+		    pxr::SdfPath{"/World/envs/env_07/Brick"},
+		    make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
+	} catch (const std::invalid_argument &) {
+		rejected = true;
+	}
+	assert(rejected);
+}
+
+// Explicit part authoring must reject environment and allocator structural
+// roots without partially authoring them as parts.
+static void test_unmanaged_part_rejects_structural_roots() {
+	auto stage = make_stage();
+	create_env_root(stage, EnvId{7});
+	G g(stage);
+	BrickPart part =
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0});
+
+	for (const pxr::SdfPath &path :
+	     {WorldPath, EnvRootsPath, path_for_env(EnvId{7}),
+	      path_for_managed_root(RootEnvId), path_for_managed_parts(RootEnvId),
+	      path_for_managed_conns(RootEnvId), path_for_managed_root(EnvId{7}),
+	      path_for_managed_parts(EnvId{7}), path_for_managed_conns(EnvId{7})}) {
+		bool rejected = false;
+		try {
+			g.allocator()
+			    .template allocate_part_unmanaged<PrototypeBrickAuthor>(path,
+			                                                            part);
+		} catch (const std::invalid_argument &) {
+			rejected = true;
+		}
+		assert(rejected);
+		assert(!BrickParser{}(stage->GetPrimAtPath(path)));
+	}
+}
+
+// Explicit connection authoring must reject environment and allocator
+// structural roots without partially reauthoring them as connections.
+static void test_unmanaged_connection_rejects_structural_roots() {
+	auto stage = make_stage();
+	constexpr EnvId env_id = 7;
+	create_env_root(stage, env_id);
+	auto layer = stage->GetEditTarget().GetLayer();
+	for (const pxr::SdfPath &path :
+	     {path_for_managed_root(RootEnvId), path_for_managed_parts(RootEnvId),
+	      path_for_managed_conns(RootEnvId), path_for_managed_root(env_id),
+	      path_for_managed_parts(env_id), path_for_managed_conns(env_id)}) {
+		auto prim = pxr::SdfCreatePrimInLayer(layer, path);
+		prim->SetSpecifier(pxr::SdfSpecifierDef);
+		prim->SetTypeName(pxr::UsdGeomTokens->Scope);
+	}
+
+	LegoAllocator allocator{stage};
+	for (const pxr::SdfPath &path :
+	     {WorldPath, path_for_env(env_id), path_for_managed_root(RootEnvId),
+	      path_for_managed_parts(RootEnvId), path_for_managed_conns(RootEnvId),
+	      path_for_managed_root(env_id), path_for_managed_parts(env_id),
+	      path_for_managed_conns(env_id)}) {
+		auto prim = layer->GetPrimAtPath(path);
+		assert(prim);
+		auto specifier = prim->GetSpecifier();
+		pxr::TfToken type_name = prim->GetTypeName();
+		EnvId path_env = *env_id_from_path(path);
+		pxr::SdfPath env_path = path_for_env(path_env);
+		bool rejected = false;
+		try {
+			allocator.allocate_conn_unmanaged(
+			    path, env_path.AppendChild(pxr::TfToken{"Stud"}),
+			    BrickPart::StudId, env_path.AppendChild(pxr::TfToken{"Hole"}),
+			    BrickPart::HoleId, ConnectionSegment{});
+		} catch (const std::invalid_argument &) {
+			rejected = true;
+		}
+		assert(rejected);
+		assert(prim->GetSpecifier() == specifier);
+		assert(prim->GetTypeName() == type_name);
+		assert(!parse_connection_prim(stage->GetPrimAtPath(path)));
+	}
+}
+
+// Stage is populated before UsdGraph is constructed; initial_sync should
 // discover all parts and connections.
 static void test_initial_sync_prepopulated_stage() {
 	auto stage = make_stage();
@@ -184,7 +338,7 @@ static void test_initial_sync_prepopulated_stage() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t env_id = -1;
+	EnvId env_id = RootEnvId;
 	create_env_root(stage, env_id);
 	auto allocA =
 	    alloc.allocate_part_managed<PrototypeBrickAuthor>(env_id, brickA);
@@ -254,6 +408,66 @@ static void test_initial_sync_prepopulated_stage() {
 	assert(transform_count == 2);
 }
 
+static void test_initial_sync_part_without_collider_prims() {
+	auto stage = make_stage();
+	pxr::SdfPath part_path{"/World/RootOnlyBrick"};
+	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0});
+	SimpleBrickAuthor{}(AuthoringContext{stage}, part_path, brick);
+	assert(stage->RemovePrim(part_path.AppendChild(LegoTokens->BodyCollider)));
+	assert(stage->RemovePrim(part_path.AppendChild(LegoTokens->TopCollider)));
+
+	G g(stage);
+	const PartId *pid = g.topology().parts().find_key<PartId>(part_path);
+	assert(pid);
+	const auto *wrapper =
+	    g.topology().parts().find_value<UsdPartWrapper<BrickPart>>(*pid);
+	assert(wrapper);
+	assert_brick_colliders(*wrapper, part_path);
+}
+
+static void test_prototype_author_replaces_existing_roots() {
+	auto stage = make_stage();
+	G g(stage);
+	auto added = add_part_with_path(
+	    g, RootEnvId, make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
+	assert(added);
+	auto [pid, part_path] = *added;
+
+	pxr::SdfLayerHandle layer = stage->GetEditTarget().GetLayer();
+	pxr::SdfPrimSpecHandle prototypes =
+	    layer->GetPrimAtPath(pxr::SdfPath{"/_Prototypes"});
+	assert(prototypes && prototypes->GetNameChildren().size() == 1);
+	pxr::SdfPrimSpecHandle prototype = prototypes->GetNameChildren().front();
+	assert(prototype->GetSpecifier() == pxr::SdfSpecifierClass);
+	pxr::SdfPath prototype_path = prototype->GetPath();
+	pxr::TfToken stale_property_name{"staleRootProperty"};
+	pxr::SdfPath stale_property_path =
+	    prototype_path.AppendProperty(stale_property_name);
+	pxr::SdfAttributeSpecHandle stale_property = pxr::SdfAttributeSpec::New(
+	    prototype, stale_property_name, pxr::SdfValueTypeNames->Int,
+	    pxr::SdfVariabilityUniform, true);
+	assert(stale_property);
+	pxr::SdfPath stale_path =
+	    prototype_path.AppendChild(pxr::TfToken{"StaleChild"});
+	pxr::SdfPrimSpecHandle stale = pxr::SdfCreatePrimInLayer(layer, stale_path);
+	stale->SetSpecifier(pxr::SdfSpecifierDef);
+	assert(layer->GetPrimAtPath(stale_path));
+
+	PrototypeBrickAuthor{}.update_prototypes(AuthoringContext{stage});
+
+	prototype = layer->GetPrimAtPath(prototype_path);
+	assert(prototype && prototype->GetSpecifier() == pxr::SdfSpecifierClass);
+	assert(!layer->GetAttributeAtPath(stale_property_path));
+	assert(!layer->GetPrimAtPath(stale_path));
+	assert(layer->GetPrimAtPath(
+	    prototype_path.AppendChild(LegoTokens->BodyCollider)));
+	assert(layer->GetPrimAtPath(
+	    prototype_path.AppendChild(LegoTokens->TopCollider)));
+	const PartId *updated_pid =
+	    g.topology().parts().template find_key<PartId>(part_path);
+	assert(updated_pid && *updated_pid == pid);
+}
+
 static void test_initial_sync_cross_env_connection_stays_unrealized() {
 	auto stage = make_stage();
 	LegoAllocator alloc(stage);
@@ -263,8 +477,8 @@ static void test_initial_sync_cross_env_connection_stays_unrealized() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t stud_env = 21;
-	std::int64_t hole_env = 22;
+	EnvId stud_env = 21;
+	EnvId hole_env = 22;
 	create_env_root(stage, stud_env);
 	create_env_root(stage, hole_env);
 
@@ -278,22 +492,22 @@ static void test_initial_sync_cross_env_connection_stays_unrealized() {
 	ConnectionSegment cs{};
 	pxr::SdfPath connPath =
 	    path_for_env(stud_env).AppendChild(pxr::TfToken("CrossEnvConn"));
-	author_connection(stage, connPath, pathA, BrickPart::StudId, pathB,
-	                  BrickPart::HoleId, cs);
+	author_connection(AuthoringContext{stage}, connPath, pathA,
+	                  BrickPart::StudId, pathB, BrickPart::HoleId, cs);
 
 	G g(stage);
 
 	assert(g.topology().parts().size() == 2);
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
-	assert(g.unrealized_parts().empty());
+	assert(g.unresolved_endpoint_paths().empty());
 
-	auto unreal_conns = g.unrealized_connections();
+	auto unreal_conns = g.unrealized_connection_paths();
 	assert(unreal_conns.size() == 1);
 	assert(unreal_conns[0] == connPath);
 }
 
-// UsdLegoGraph is constructed first on an empty stage; later authoring bricks
+// UsdGraph is constructed first on an empty stage; later authoring bricks
 // and connections via LegoAllocator should be picked up by the TfNotice sink.
 static void test_incremental_alloc_via_allocator() {
 	auto stage = make_stage();
@@ -311,7 +525,7 @@ static void test_incremental_alloc_via_allocator() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t env_id = 1;
+	EnvId env_id = 1;
 	create_env_root(stage, env_id);
 	auto allocA =
 	    alloc.allocate_part_managed<PrototypeBrickAuthor>(env_id, brickA);
@@ -359,7 +573,7 @@ static void test_incremental_alloc_via_allocator() {
 
 // Connection prim exists before either part prim; initial_sync should treat it
 // as unrealized. Once bricks are authored at the referenced paths, the
-// pending connection must be realized via resync_tree.
+// pending connection must be realized by notice synchronization.
 static void test_connection_before_parts_unrealized_then_realized() {
 	auto stage = make_stage();
 
@@ -368,8 +582,8 @@ static void test_connection_before_parts_unrealized_then_realized() {
 	pxr::SdfPath connPath("/World/ConnAB");
 
 	ConnectionSegment cs{};
-	author_connection(stage, connPath, pathA, BrickPart::StudId, pathB,
-	                  BrickPart::HoleId, cs);
+	author_connection(AuthoringContext{stage}, connPath, pathA,
+	                  BrickPart::StudId, pathB, BrickPart::HoleId, cs);
 
 	G g(stage);
 
@@ -384,8 +598,8 @@ static void test_connection_before_parts_unrealized_then_realized() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	PrototypeBrickAuthor{}(stage, pathA, brickA);
-	PrototypeBrickAuthor{}(stage, pathB, brickB);
+	PrototypeBrickAuthor{}(AuthoringContext{stage}, pathA, brickA);
+	PrototypeBrickAuthor{}(AuthoringContext{stage}, pathB, brickB);
 
 	// After TfNotice-driven resync, the graph should have 2 parts and 1
 	// realized connection
@@ -419,8 +633,8 @@ static void test_connection_before_parts_unrealized_then_realized() {
 static void test_cross_env_connection_before_parts_stays_unrealized() {
 	auto stage = make_stage();
 
-	std::int64_t stud_env = 31;
-	std::int64_t hole_env = 32;
+	EnvId stud_env = 31;
+	EnvId hole_env = 32;
 	create_env_root(stage, stud_env);
 	create_env_root(stage, hole_env);
 
@@ -436,8 +650,8 @@ static void test_cross_env_connection_before_parts_stays_unrealized() {
 	    path_for_env(stud_env).AppendChild(pxr::TfToken("CrossBeforeParts"));
 
 	ConnectionSegment cs{};
-	author_connection(stage, connPath, pathA, BrickPart::StudId, pathB,
-	                  BrickPart::HoleId, cs);
+	author_connection(AuthoringContext{stage}, connPath, pathA,
+	                  BrickPart::StudId, pathB, BrickPart::HoleId, cs);
 
 	G g(stage);
 
@@ -445,20 +659,20 @@ static void test_cross_env_connection_before_parts_stays_unrealized() {
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
 
-	auto unreal_parts_before = g.unrealized_parts();
-	auto unreal_conns_before = g.unrealized_connections();
+	auto unresolved_endpoints_before = g.unresolved_endpoint_paths();
+	auto unreal_conns_before = g.unrealized_connection_paths();
 	assert(unreal_conns_before.size() == 1);
 	assert(unreal_conns_before[0] == connPath);
-	assert(contains_path(unreal_parts_before, pathA));
-	assert(contains_path(unreal_parts_before, pathB));
+	assert(contains_path(unresolved_endpoints_before, pathA));
+	assert(contains_path(unresolved_endpoints_before, pathB));
 
 	BrickColor red{255, 0, 0};
 	BrickColor green{0, 255, 0};
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	auto addedA = g.add_part(stud_env, brickA);
-	auto addedB = g.add_part(hole_env, brickB);
+	auto addedA = add_part_with_path(g, stud_env, brickA);
+	auto addedB = add_part_with_path(g, hole_env, brickB);
 	assert(addedA.has_value() && addedB.has_value());
 	assert(std::get<1>(*addedA) == pathA);
 	assert(std::get<1>(*addedB) == pathB);
@@ -466,14 +680,14 @@ static void test_cross_env_connection_before_parts_stays_unrealized() {
 	assert(g.topology().parts().size() == 2);
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
-	assert(g.unrealized_parts().empty());
+	assert(g.unresolved_endpoint_paths().empty());
 
-	auto unreal_conns_after = g.unrealized_connections();
+	auto unreal_conns_after = g.unrealized_connection_paths();
 	assert(unreal_conns_after.size() == 1);
 	assert(unreal_conns_after[0] == connPath);
 }
 
-// Use LegoAllocator's deallocation APIs and verify that UsdLegoGraph keeps its
+// Use LegoAllocator's deallocation APIs and verify that UsdGraph keeps its
 // internal state (parts, connections, adjacency, dynamic graph) consistent.
 static void test_deallocate_managed_removes_graph_state() {
 	auto stage = make_stage();
@@ -484,7 +698,7 @@ static void test_deallocate_managed_removes_graph_state() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t env_id = 2;
+	EnvId env_id = 2;
 	create_env_root(stage, env_id);
 	auto allocA =
 	    alloc.allocate_part_managed<PrototypeBrickAuthor>(env_id, brickA);
@@ -543,8 +757,8 @@ static void test_deallocate_managed_removes_graph_state() {
 }
 
 // Modifying a recognized brick prim in-place (e.g., changing its color) should
-// be picked up by resync_tree and update the stored BrickPart while keeping the
-// part realized.
+// be picked up by notice synchronization and update the stored BrickPart while
+// keeping the part realized.
 static void test_resync_part_modified_updates_brick() {
 	auto stage = make_stage();
 	LegoAllocator alloc(stage);
@@ -553,7 +767,7 @@ static void test_resync_part_modified_updates_brick() {
 	BrickColor green{0, 255, 0};
 	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, red);
 
-	std::int64_t env_id = 9;
+	EnvId env_id = 9;
 	create_env_root(stage, env_id);
 	auto alloc_result =
 	    alloc.allocate_part_managed<PrototypeBrickAuthor>(env_id, brick);
@@ -567,6 +781,7 @@ static void test_resync_part_modified_updates_brick() {
 
 	const PartId *pid_before = g.topology().parts().find_key<PartId>(path);
 	assert(pid_before);
+	PartId original_pid = *pid_before;
 	using PW = UsdPartWrapper<BrickPart>;
 	const PW *p_before = g.topology().parts().find_value<PW>(*pid_before);
 	assert(p_before);
@@ -581,6 +796,7 @@ static void test_resync_part_modified_updates_brick() {
 
 	const PartId *pid_after = g.topology().parts().find_key<PartId>(path);
 	assert(pid_after);
+	assert(*pid_after != original_pid);
 	const PW *p_after = g.topology().parts().find_value<PW>(*pid_after);
 	assert(p_after);
 	assert_brick_colliders(*p_after, path);
@@ -589,13 +805,13 @@ static void test_resync_part_modified_updates_brick() {
 	assert(g.topology().parts().size() == 1);
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
-	assert(g.unrealized_parts().empty());
-	assert(g.unrealized_connections().empty());
+	assert(g.unresolved_endpoint_paths().empty());
+	assert(g.unrealized_connection_paths().empty());
 }
 
 // If a previously recognized brick prim is edited so that BrickParser no
-// longer recognizes it (e.g., lego:part_kind changed), resync_tree should
-// remove the part from the topology while leaving the USD prim intact.
+// longer recognizes it (e.g., lego:part_kind changed), notice synchronization
+// should remove the part from the topology while leaving the USD prim intact.
 static void test_resync_part_becomes_unrecognized() {
 	auto stage = make_stage();
 	LegoAllocator alloc(stage);
@@ -603,7 +819,7 @@ static void test_resync_part_becomes_unrecognized() {
 	BrickColor red{255, 0, 0};
 	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, red);
 
-	std::int64_t env_id = 10;
+	EnvId env_id = 10;
 	create_env_root(stage, env_id);
 	auto alloc_result =
 	    alloc.allocate_part_managed<PrototypeBrickAuthor>(env_id, brick);
@@ -621,13 +837,13 @@ static void test_resync_part_becomes_unrecognized() {
 
 	assert(g.topology().parts().size() == 0);
 	assert(stage->GetPrimAtPath(path).IsValid());
-	assert(g.unrealized_parts().empty());
-	assert(g.unrealized_connections().empty());
+	assert(g.unresolved_endpoint_paths().empty());
+	assert(g.unrealized_connection_paths().empty());
 }
 
 // Modifying an existing realized connection prim in-place (offset/yaw) through
-// USD authoring should go through resync_tree and update the ConnectionSegment
-// stored in the topology while keeping the connection realized.
+// USD authoring should update the ConnectionSegment stored in the topology
+// through notice synchronization while keeping the connection realized.
 static void test_resync_connection_modified_segment_updates_topology() {
 	auto stage = make_stage();
 	LegoAllocator alloc(stage);
@@ -637,7 +853,7 @@ static void test_resync_connection_modified_segment_updates_topology() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t env_id = 11;
+	EnvId env_id = 11;
 	create_env_root(stage, env_id);
 	auto allocA =
 	    alloc.allocate_part_managed<PrototypeBrickAuthor>(env_id, brickA);
@@ -654,19 +870,25 @@ static void test_resync_connection_modified_segment_updates_topology() {
 
 	assert(g.topology().connection_segments().size() == 1);
 	assert(g.topology().connection_bundles().size() == 1);
+	const ConnSegId *csid_before =
+	    g.topology().connection_segments().template find_key<ConnSegId>(
+	        connPath);
+	assert(csid_before);
+	ConnSegId original_csid = *csid_before;
 
 	pxr::UsdPrim connPrim = stage->GetPrimAtPath(connPath);
 	assert(connPrim.IsValid());
 
 	ConnectionSegment cs_modified{};
 	cs_modified.offset = Eigen::Vector2i(1, -2);
-	author_connection(stage, connPath, pathA, BrickPart::StudId, pathB,
-	                  BrickPart::HoleId, cs_modified);
+	author_connection(AuthoringContext{stage}, connPath, pathA,
+	                  BrickPart::StudId, pathB, BrickPart::HoleId, cs_modified);
 
 	const bricksim::ConnSegId *csid_after =
 	    g.topology().connection_segments().find_key<bricksim::ConnSegId>(
 	        connPath);
 	assert(csid_after);
+	assert(*csid_after != original_csid);
 	const SimpleWrapper<ConnectionSegment> &csw_after =
 	    g.topology().connection_segment_at(*csid_after);
 	assert(csw_after.wrapped().offset == cs_modified.offset);
@@ -674,8 +896,332 @@ static void test_resync_connection_modified_segment_updates_topology() {
 
 	assert(g.topology().connection_segments().size() == 1);
 	assert(g.topology().connection_bundles().size() == 1);
-	assert(g.unrealized_connections().empty());
-	assert(g.unrealized_parts().empty());
+	assert(g.unrealized_connection_paths().empty());
+	assert(g.unresolved_endpoint_paths().empty());
+}
+
+// A stronger connection spec must replace weaker relationship targets rather
+// than leave the parser observing the weaker target first.
+static void test_layered_connection_authoring_replaces_targets() {
+	auto stage = make_stage();
+	auto weak_stage = pxr::UsdStage::CreateInMemory();
+	auto weak_layer = weak_stage->GetRootLayer();
+	MetricSystem metrics{stage};
+	AuthoringContext weak_context{weak_layer, metrics};
+
+	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0});
+	pxr::SdfPath pathA("/World/LayeredA");
+	pxr::SdfPath pathB("/World/LayeredB");
+	pxr::SdfPath pathC("/World/LayeredC");
+	pxr::SdfPath connPath("/World/LayeredConnection");
+	PrototypeBrickAuthor{}(weak_context, pathA, brick);
+	PrototypeBrickAuthor{}(weak_context, pathB, brick);
+	PrototypeBrickAuthor{}(weak_context, pathC, brick);
+	ConnectionSegment cs{};
+	author_connection(weak_context, connPath, pathA, BrickPart::StudId, pathB,
+	                  BrickPart::HoleId, cs);
+	stage->GetRootLayer()->InsertSubLayerPath(weak_layer->GetIdentifier());
+
+	G g(stage);
+	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
+	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidC = g.topology().parts().find_key<PartId>(pathC);
+	assert(pidA && pidB && pidC);
+	const ConnSegId *weak_csid =
+	    g.topology().connection_segments().find_key<ConnSegId>(connPath);
+	assert(weak_csid);
+	assert((g.topology().connection_segments().key_of<ConnSegRef>(*weak_csid) ==
+	        ConnSegRef{InterfaceRef{*pidA, BrickPart::StudId},
+	                   InterfaceRef{*pidB, BrickPart::HoleId}}));
+
+	author_connection(AuthoringContext{stage}, connPath, pathA,
+	                  BrickPart::StudId, pathC, BrickPart::HoleId, cs);
+
+	pxr::UsdPrim connPrim = stage->GetPrimAtPath(connPath);
+	pxr::SdfPathVector studTargets;
+	pxr::SdfPathVector holeTargets;
+	assert(connPrim.GetRelationship(LegoTokens->ConnStud)
+	           .GetTargets(&studTargets));
+	assert(connPrim.GetRelationship(LegoTokens->ConnHole)
+	           .GetTargets(&holeTargets));
+	assert(studTargets == pxr::SdfPathVector{pathA});
+	assert(holeTargets == pxr::SdfPathVector{pathC});
+
+	const ConnSegId *strong_csid =
+	    g.topology().connection_segments().find_key<ConnSegId>(connPath);
+	assert(strong_csid);
+	assert(
+	    (g.topology().connection_segments().key_of<ConnSegRef>(*strong_csid) ==
+	     ConnSegRef{InterfaceRef{*pidA, BrickPart::StudId},
+	                InterfaceRef{*pidC, BrickPart::HoleId}}));
+}
+
+// Pose authoring over a weaker managed part must remain an over, and removing
+// that part must reuse the over as the necessary inactive opinion.
+static void test_layered_pose_override_and_lower_part_removal() {
+	auto weak_stage = make_stage();
+	LegoAllocator weak_allocator{weak_stage};
+	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0});
+	auto [path, colliders] =
+	    weak_allocator.allocate_part_managed<PrototypeBrickAuthor>(RootEnvId,
+	                                                               brick);
+	assert(colliders.size() == 2);
+	pxr::SdfLayerHandle weak_layer = weak_stage->GetRootLayer();
+	pxr::SdfPrimSpecHandle weak_spec = weak_layer->GetPrimAtPath(path);
+	assert(weak_spec && weak_spec->GetSpecifier() == pxr::SdfSpecifierDef);
+
+	auto stage = make_stage();
+	pxr::SdfLayerHandle layer = stage->GetRootLayer();
+	layer->InsertSubLayerPath(weak_layer->GetIdentifier());
+	G g{stage};
+	const PartId *pid_ptr =
+	    g.topology().parts().template find_key<PartId>(path);
+	assert(pid_ptr);
+	PartId pid = *pid_ptr;
+	V view{g};
+	Transformd pose{Eigen::Quaterniond::Identity(), {0.25, -0.5, 0.75}};
+
+	{
+		pxr::SdfChangeBlock outer_changes;
+		view.set_part_pose<Frame::EnvLocal>(pid, pose);
+		assert(SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(pid), pose));
+		pxr::SdfPrimSpecHandle pose_over = layer->GetPrimAtPath(path);
+		assert(pose_over);
+		assert(pose_over->GetSpecifier() != pxr::SdfSpecifierDef);
+		assert(!pose_over->HasActive());
+		assert(weak_layer->GetPrimAtPath(path) == weak_spec);
+	}
+
+	const PartId *stable_pid =
+	    g.topology().parts().template find_key<PartId>(path);
+	assert(stable_pid && *stable_pid == pid);
+	assert(SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(pid), pose));
+
+	{
+		pxr::SdfChangeBlock outer_changes;
+		assert(g.remove_part(pid));
+		pxr::SdfPrimSpecHandle inactive_over = layer->GetPrimAtPath(path);
+		assert(inactive_over);
+		assert(inactive_over->GetSpecifier() != pxr::SdfSpecifierDef);
+		assert(inactive_over->HasActive() && !inactive_over->GetActive());
+		assert(weak_layer->GetPrimAtPath(path) == weak_spec);
+		assert(!g.topology().parts().template find_key<PartId>(path));
+	}
+
+	pxr::UsdPrim removed = stage->GetPrimAtPath(path);
+	assert(!removed || !removed.IsActive());
+	assert(!g.topology().parts().template find_key<PartId>(path));
+}
+
+// When both the current and a weaker layer define a managed part, removal
+// must retain and inactivate the existing current-layer spec rather than
+// deleting it and revealing the weaker definition.
+static void test_layered_overlapping_part_removal_reuses_current_spec() {
+	auto weak_stage = make_stage();
+	LegoAllocator weak_allocator{weak_stage};
+	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0});
+	auto [path, weak_colliders] =
+	    weak_allocator.allocate_part_managed<PrototypeBrickAuthor>(RootEnvId,
+	                                                               brick);
+	assert(weak_colliders.size() == 2);
+	pxr::SdfLayerHandle weak_layer = weak_stage->GetRootLayer();
+
+	auto stage = make_stage();
+	pxr::SdfLayerHandle layer = stage->GetRootLayer();
+	layer->InsertSubLayerPath(weak_layer->GetIdentifier());
+	LegoAllocator allocator{stage};
+	auto [other_path, colliders] =
+	    allocator.allocate_part_managed<PrototypeBrickAuthor>(RootEnvId, brick);
+	assert(colliders.size() == 2);
+	assert(other_path != path);
+	PrototypeBrickAuthor{}(AuthoringContext{stage}, path, brick);
+	pxr::SdfPrimSpecHandle current_spec = layer->GetPrimAtPath(path);
+	assert(current_spec &&
+	       current_spec->GetSpecifier() == pxr::SdfSpecifierDef);
+	assert(weak_layer->GetPrimAtPath(path));
+
+	G g{stage};
+	const PartId *pid = g.topology().parts().template find_key<PartId>(path);
+	assert(pid);
+	assert(g.remove_part(*pid));
+	assert(layer->GetPrimAtPath(path) == current_spec);
+	assert(current_spec->HasActive() && !current_spec->GetActive());
+	assert(weak_layer->GetPrimAtPath(path));
+	assert(!g.topology().parts().template find_key<PartId>(path));
+	assert(g.topology().parts().template find_key<PartId>(other_path));
+}
+
+// A strongest weaker Class keeps a deeper Def abstract, so removing the
+// current Def must physically delete it rather than leave an inactive opinion.
+static void test_layered_class_blocks_deeper_definition_on_removal() {
+	auto weak_stage = make_stage();
+	LegoAllocator weak_allocator{weak_stage};
+	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0});
+	auto [path, colliders] =
+	    weak_allocator.allocate_part_managed<PrototypeBrickAuthor>(RootEnvId,
+	                                                               brick);
+	assert(colliders.size() == 2);
+	pxr::SdfLayerHandle weak_layer = weak_stage->GetRootLayer();
+	pxr::SdfPrimSpecHandle weak_spec = weak_layer->GetPrimAtPath(path);
+	assert(weak_spec && weak_spec->GetSpecifier() == pxr::SdfSpecifierDef);
+
+	auto middle_stage = make_stage();
+	pxr::SdfLayerHandle middle_layer = middle_stage->GetRootLayer();
+	middle_layer->InsertSubLayerPath(weak_layer->GetIdentifier());
+	pxr::SdfPrimSpecHandle class_spec =
+	    pxr::SdfCreatePrimInLayer(middle_layer, path);
+	class_spec->SetSpecifier(pxr::SdfSpecifierClass);
+
+	auto stage = make_stage();
+	pxr::SdfLayerHandle layer = stage->GetRootLayer();
+	layer->InsertSubLayerPath(middle_layer->GetIdentifier());
+	PrototypeBrickAuthor{}(AuthoringContext{stage}, path, brick);
+	assert(layer->GetPrimAtPath(path));
+
+	G g{stage};
+	const PartId *pid = g.topology().parts().template find_key<PartId>(path);
+	assert(pid);
+	assert(g.remove_part(*pid));
+	assert(!layer->GetPrimAtPath(path));
+	assert(middle_layer->GetPrimAtPath(path) == class_spec);
+	assert(weak_layer->GetPrimAtPath(path) == weak_spec);
+	pxr::UsdPrim remaining = stage->GetPrimAtPath(path);
+	assert(remaining && remaining.IsAbstract());
+	assert(!g.topology().parts().template find_key<PartId>(path));
+}
+
+// Removing a current definition over an already-inactive weaker definition
+// must physically delete the current spec instead of retaining a redundant
+// inactive opinion.
+static void test_layered_inactive_lower_part_removal_deletes_current_spec() {
+	auto weak_stage = make_stage();
+	LegoAllocator weak_allocator{weak_stage};
+	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0});
+	auto [path, colliders] =
+	    weak_allocator.allocate_part_managed<PrototypeBrickAuthor>(RootEnvId,
+	                                                               brick);
+	assert(colliders.size() == 2);
+	pxr::SdfLayerHandle weak_layer = weak_stage->GetRootLayer();
+	pxr::SdfPrimSpecHandle weak_spec = weak_layer->GetPrimAtPath(path);
+	assert(weak_spec && weak_spec->GetSpecifier() == pxr::SdfSpecifierDef);
+	weak_spec->SetActive(false);
+
+	auto stage = make_stage();
+	pxr::SdfLayerHandle layer = stage->GetRootLayer();
+	layer->InsertSubLayerPath(weak_layer->GetIdentifier());
+	PrototypeBrickAuthor{}(AuthoringContext{stage}, path, brick);
+	pxr::SdfPrimSpecHandle current_spec = layer->GetPrimAtPath(path);
+	assert(current_spec &&
+	       current_spec->GetSpecifier() == pxr::SdfSpecifierDef);
+	current_spec->SetActive(true);
+
+	G g{stage};
+	const PartId *pid = g.topology().parts().template find_key<PartId>(path);
+	assert(pid);
+	{
+		pxr::SdfChangeBlock outer_changes;
+		assert(g.remove_part(*pid));
+		assert(!layer->GetPrimAtPath(path));
+		assert(!g.topology().parts().template find_key<PartId>(path));
+	}
+
+	assert(weak_layer->GetPrimAtPath(path) == weak_spec);
+	pxr::UsdPrim removed = stage->GetPrimAtPath(path);
+	assert(!removed || !removed.IsActive());
+	assert(!g.topology().parts().template find_key<PartId>(path));
+}
+
+// Disconnecting a connection defined only in a weaker layer must create the
+// one necessary inactive over while leaving both endpoint definitions intact.
+static void test_layered_lower_connection_disconnect() {
+	auto weak_stage = make_stage();
+	LegoAllocator weak_allocator{weak_stage};
+	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0});
+	auto [path_a, colliders_a] =
+	    weak_allocator.allocate_part_managed<PrototypeBrickAuthor>(RootEnvId,
+	                                                               brick);
+	auto [path_b, colliders_b] =
+	    weak_allocator.allocate_part_managed<PrototypeBrickAuthor>(RootEnvId,
+	                                                               brick);
+	assert(colliders_a.size() == 2 && colliders_b.size() == 2);
+	pxr::SdfPath conn_path = weak_allocator.allocate_conn_managed(
+	    path_a, BrickPart::StudId, path_b, BrickPart::HoleId, {});
+	pxr::SdfLayerHandle weak_layer = weak_stage->GetRootLayer();
+	pxr::SdfPrimSpecHandle weak_conn = weak_layer->GetPrimAtPath(conn_path);
+	assert(weak_conn && weak_conn->GetSpecifier() == pxr::SdfSpecifierDef);
+
+	auto stage = make_stage();
+	pxr::SdfLayerHandle layer = stage->GetRootLayer();
+	layer->InsertSubLayerPath(weak_layer->GetIdentifier());
+	G g{stage};
+	const ConnSegId *csid =
+	    g.topology().connection_segments().template find_key<ConnSegId>(
+	        conn_path);
+	assert(csid);
+
+	{
+		pxr::SdfChangeBlock outer_changes;
+		assert(V{g}.disconnect(*csid));
+		pxr::SdfPrimSpecHandle inactive_over = layer->GetPrimAtPath(conn_path);
+		assert(inactive_over);
+		assert(inactive_over->GetSpecifier() != pxr::SdfSpecifierDef);
+		assert(inactive_over->HasActive() && !inactive_over->GetActive());
+		assert(weak_layer->GetPrimAtPath(conn_path) == weak_conn);
+		assert(g.topology().connection_segments().empty());
+	}
+
+	pxr::UsdPrim removed = stage->GetPrimAtPath(conn_path);
+	assert(!removed || !removed.IsActive());
+	assert(g.topology().parts().size() == 2);
+	assert(g.topology().connection_segments().empty());
+}
+
+// Existing graph mutations must fail before touching Sdf or topology when the
+// chosen edit target has a stronger same-path local spec.
+static void test_stronger_local_spec_rejects_graph_mutation() {
+	auto weak_stage = make_stage();
+	pxr::SdfLayerHandle weak_layer = weak_stage->GetRootLayer();
+	auto stage = make_stage();
+	pxr::SdfLayerHandle layer = stage->GetRootLayer();
+	layer->InsertSubLayerPath(weak_layer->GetIdentifier());
+	LegoAllocator allocator{stage};
+	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0});
+	auto [path, colliders] =
+	    allocator.allocate_part_managed<PrototypeBrickAuthor>(RootEnvId, brick);
+	assert(colliders.size() == 2);
+
+	G g{stage};
+	const PartId *pid_ptr =
+	    g.topology().parts().template find_key<PartId>(path);
+	assert(pid_ptr);
+	PartId pid = *pid_ptr;
+	V view{g};
+	Transformd old_pose = view.part_pose<Frame::EnvLocal>(pid);
+	stage->SetEditTarget(stage->GetEditTargetForLocalLayer(weak_layer));
+
+	bool pose_threw = false;
+	try {
+		view.set_part_pose<Frame::EnvLocal>(
+		    pid, {Eigen::Quaterniond::Identity(), {1.0, 2.0, 3.0}});
+	} catch (const std::runtime_error &) {
+		pose_threw = true;
+	}
+	assert(pose_threw);
+	assert(!weak_layer->GetPrimAtPath(path));
+	assert(SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(pid), old_pose));
+
+	bool removal_threw = false;
+	try {
+		(void)g.remove_part(pid);
+	} catch (const std::runtime_error &) {
+		removal_threw = true;
+	}
+	assert(removal_threw);
+	assert(!weak_layer->GetPrimAtPath(path));
+	assert(layer->GetPrimAtPath(path));
+	const PartId *preserved =
+	    g.topology().parts().template find_key<PartId>(path);
+	assert(preserved && *preserved == pid);
 }
 
 static void test_resync_cross_env_connection_stays_unrealized() {
@@ -686,15 +1232,15 @@ static void test_resync_cross_env_connection_stays_unrealized() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t stud_env = 41;
-	std::int64_t hole_env = 42;
+	EnvId stud_env = 41;
+	EnvId hole_env = 42;
 	create_env_root(stage, stud_env);
 	create_env_root(stage, hole_env);
 
 	G g(stage);
 
-	auto addedA = g.add_part(stud_env, brickA);
-	auto addedB = g.add_part(hole_env, brickB);
+	auto addedA = add_part_with_path(g, stud_env, brickA);
+	auto addedB = add_part_with_path(g, hole_env, brickB);
 	assert(addedA.has_value() && addedB.has_value());
 	pxr::SdfPath pathA = std::get<1>(*addedA);
 	pxr::SdfPath pathB = std::get<1>(*addedB);
@@ -702,22 +1248,22 @@ static void test_resync_cross_env_connection_stays_unrealized() {
 	ConnectionSegment cs{};
 	pxr::SdfPath connPath =
 	    path_for_env(stud_env).AppendChild(pxr::TfToken("CrossEnvResync"));
-	author_connection(stage, connPath, pathA, BrickPart::StudId, pathB,
-	                  BrickPart::HoleId, cs);
+	author_connection(AuthoringContext{stage}, connPath, pathA,
+	                  BrickPart::StudId, pathB, BrickPart::HoleId, cs);
 
 	assert(g.topology().parts().size() == 2);
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
-	assert(g.unrealized_parts().empty());
+	assert(g.unresolved_endpoint_paths().empty());
 
-	auto unreal_conns = g.unrealized_connections();
+	auto unreal_conns = g.unrealized_connection_paths();
 	assert(unreal_conns.size() == 1);
 	assert(unreal_conns[0] == connPath);
 }
 
 // Deleting an unrealized managed connection prim from USD after the graph has
 // seen it should remove the connection from bookkeeping and clear the
-// corresponding unrealized parts.
+// corresponding unresolved endpoint paths.
 static void test_resync_unrealized_connection_deleted_cleans_state() {
 	auto stage = make_stage();
 	LegoAllocator alloc(stage);
@@ -734,13 +1280,13 @@ static void test_resync_unrealized_connection_deleted_cleans_state() {
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
 
-	auto unreal_parts_before = g.unrealized_parts();
-	auto unreal_conns_before = g.unrealized_connections();
+	auto unresolved_endpoints_before = g.unresolved_endpoint_paths();
+	auto unreal_conns_before = g.unrealized_connection_paths();
 	assert(unreal_conns_before.size() == 1);
 	assert(unreal_conns_before[0] == connPath);
-	assert(unreal_parts_before.size() == 2);
-	assert(contains_path(unreal_parts_before, stud_path));
-	assert(contains_path(unreal_parts_before, hole_path));
+	assert(unresolved_endpoints_before.size() == 2);
+	assert(contains_path(unresolved_endpoints_before, stud_path));
+	assert(contains_path(unresolved_endpoints_before, hole_path));
 
 	bool removed = alloc.deallocate_managed_conn(connPath);
 	assert(removed);
@@ -749,16 +1295,16 @@ static void test_resync_unrealized_connection_deleted_cleans_state() {
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
 
-	auto unreal_parts_after = g.unrealized_parts();
-	auto unreal_conns_after = g.unrealized_connections();
+	auto unresolved_endpoints_after = g.unresolved_endpoint_paths();
+	auto unreal_conns_after = g.unrealized_connection_paths();
 	assert(unreal_conns_after.empty());
-	assert(unreal_parts_after.empty());
+	assert(unresolved_endpoints_after.empty());
 }
 
 // --------------------------- graph -> USD tests ---------------------------
 
 // add_part should author a managed prim in USD and a corresponding part
-// in the topology, for both kNoEnv (/World) and a regular env (/World/envs).
+// in the topology, for both RootEnvId (/World) and a regular environment.
 static void test_add_part_graph_to_usd() {
 	auto stage = make_stage();
 
@@ -769,9 +1315,9 @@ static void test_add_part_graph_to_usd() {
 
 	G g(stage);
 
-	// kNoEnv -> /World/managed/Parts/...
-	std::int64_t env_world = kNoEnv;
-	auto pathA_opt = g.add_part(env_world, brickA);
+	// RootEnvId -> /World/managed/Parts/...
+	EnvId env_world = RootEnvId;
+	auto pathA_opt = add_part_with_path(g, env_world, brickA);
 	assert(pathA_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA0, pathA] = *pathA_opt;
 
@@ -782,9 +1328,9 @@ static void test_add_part_graph_to_usd() {
 	assert(pidA);
 
 	// Regular env -> /World/envs/env_X/managed/Parts/...
-	std::int64_t env_id = 10;
+	EnvId env_id = 10;
 	create_env_root(stage, env_id);
-	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
 	assert(pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidB0, pathB] = *pathB_opt;
 
@@ -798,8 +1344,8 @@ static void test_add_part_graph_to_usd() {
 	assert(g.topology().parts().size() == 2);
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
-	assert(g.unrealized_parts().empty());
-	assert(g.unrealized_connections().empty());
+	assert(g.unresolved_endpoint_paths().empty());
+	assert(g.unrealized_connection_paths().empty());
 }
 
 // remove_part on a managed part with no connections should:
@@ -816,11 +1362,11 @@ static void test_remove_part_no_connections_graph_api() {
 
 	G g(stage);
 
-	std::int64_t env_id = 3;
+	EnvId env_id = 3;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA1, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB1, pathB] = *pathB_opt;
@@ -828,13 +1374,14 @@ static void test_remove_part_no_connections_graph_api() {
 	assert(g.topology().parts().size() == 2);
 
 	// Remove B, which has no connections.
-	bool removedB = g.remove_part(pathB);
+	bool removedB = g.remove_part(ignored_pidB1);
 	assert(removedB);
 	assert(g.topology().parts().size() == 1);
 	assert(!stage->GetPrimAtPath(pathB).IsValid());
+	assert(!stage->GetRootLayer()->GetPrimAtPath(pathB));
 
 	// Second attempt: nothing to remove -> false, no further changes.
-	bool removedB_again = g.remove_part(pathB);
+	bool removedB_again = g.remove_part(ignored_pidB1);
 	assert(!removedB_again);
 	assert(g.topology().parts().size() == 1);
 	assert(stage->GetPrimAtPath(pathA).IsValid());
@@ -851,14 +1398,17 @@ static void test_remove_part_unmanaged_returns_false() {
 	// Author a brick directly under /World via PrototypeBrickAuthor, which
 	// is NOT under any managed group; initial_sync should still recognize it.
 	pxr::SdfPath unmanaged_path("/World/FreeBrick");
-	PrototypeBrickAuthor{}(stage, unmanaged_path, brick);
+	PrototypeBrickAuthor{}(AuthoringContext{stage}, unmanaged_path, brick);
 
 	G g(stage);
 
 	assert(g.topology().parts().size() == 1);
 
 	// remove_part should fail for unmanaged bricks and leave state intact.
-	bool removed = g.remove_part(unmanaged_path);
+	const PartId *pid =
+	    g.topology().parts().template find_key<PartId>(unmanaged_path);
+	assert(pid);
+	bool removed = g.remove_part(*pid);
 	assert(!removed);
 	assert(g.topology().parts().size() == 1);
 	assert(stage->GetPrimAtPath(unmanaged_path).IsValid());
@@ -870,7 +1420,7 @@ static void test_authored_mass_properties_roundtrip_inertia_tensor() {
 
 	auto assert_mass_properties = [&](const BrickPart &brick,
 	                                  const pxr::SdfPath &path) {
-		SimpleBrickAuthor{}(stage, path, brick);
+		SimpleBrickAuthor{}(AuthoringContext{stage}, path, brick);
 
 		pxr::UsdPrim prim = stage->GetPrimAtPath(path);
 		assert(prim);
@@ -908,7 +1458,7 @@ static void test_authored_mass_properties_roundtrip_inertia_tensor() {
 
 // Helper behavior: with only a managed connection authored in USD that
 // references non-existent parts, the graph should report one unrealized
-// connection and two unrealized part paths, and no realized topology.
+// connection and two unresolved endpoint paths, and no realized topology.
 static void test_unrealized_helpers_for_managed_connection_only() {
 	auto stage = make_stage();
 
@@ -928,14 +1478,14 @@ static void test_unrealized_helpers_for_managed_connection_only() {
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
 
-	auto unreal_parts = g.unrealized_parts();
-	auto unreal_conns = g.unrealized_connections();
+	auto unresolved_endpoints = g.unresolved_endpoint_paths();
+	auto unreal_conns = g.unrealized_connection_paths();
 
 	assert(unreal_conns.size() == 1);
 	assert(unreal_conns[0] == connPath);
-	assert(unreal_parts.size() == 2);
-	assert(contains_path(unreal_parts, stud_path));
-	assert(contains_path(unreal_parts, hole_path));
+	assert(unresolved_endpoints.size() == 2);
+	assert(contains_path(unresolved_endpoints, stud_path));
+	assert(contains_path(unresolved_endpoints, hole_path));
 }
 
 // remove_part on a realized part that participates in an unrealized
@@ -943,7 +1493,7 @@ static void test_unrealized_helpers_for_managed_connection_only() {
 // - remove the part prim from USD
 // - remove the unrealized connection prim from USD
 // - clean up unrealized bookkeeping so that there are no lingering
-//   unrealized parts or connections.
+//   unresolved endpoint paths or unrealized connections.
 static void test_remove_part_with_unrealized_connection() {
 	auto stage = make_stage();
 	LegoAllocator alloc(stage);
@@ -951,7 +1501,7 @@ static void test_remove_part_with_unrealized_connection() {
 	BrickColor red{255, 0, 0};
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 
-	std::int64_t env_id = 5;
+	EnvId env_id = 5;
 	create_env_root(stage, env_id);
 
 	// Realized brick part at a managed path.
@@ -1006,16 +1556,19 @@ static void test_remove_part_with_unrealized_connection() {
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
 
-	auto unreal_parts_before = g.unrealized_parts();
-	auto unreal_conns_before = g.unrealized_connections();
+	auto unresolved_endpoints_before = g.unresolved_endpoint_paths();
+	auto unreal_conns_before = g.unrealized_connection_paths();
 	assert(unreal_conns_before.size() == 1);
 	assert(unreal_conns_before[0] == conn_path);
-	// Only the missing endpoint should appear as an unrealized part.
-	assert(!contains_path(unreal_parts_before, part_path));
-	assert(contains_path(unreal_parts_before, hole_path));
+	// Only the missing endpoint should appear as unresolved.
+	assert(!contains_path(unresolved_endpoints_before, part_path));
+	assert(contains_path(unresolved_endpoints_before, hole_path));
 
 	// Now remove the realized part via the graph API.
-	bool removed = g.remove_part(part_path);
+	const PartId *pid =
+	    g.topology().parts().template find_key<PartId>(part_path);
+	assert(pid);
+	bool removed = g.remove_part(*pid);
 	assert(removed);
 
 	// The part prim and connection prim should be gone from USD.
@@ -1028,11 +1581,11 @@ static void test_remove_part_with_unrealized_connection() {
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
 
-	auto unreal_parts_after = g.unrealized_parts();
-	auto unreal_conns_after = g.unrealized_connections();
+	auto unresolved_endpoints_after = g.unresolved_endpoint_paths();
+	auto unreal_conns_after = g.unrealized_connection_paths();
 	assert(unreal_conns_after.empty());
-	assert(!contains_path(unreal_parts_after, part_path));
-	assert(!contains_path(unreal_parts_after, hole_path));
+	assert(!contains_path(unresolved_endpoints_after, part_path));
+	assert(!contains_path(unresolved_endpoints_after, hole_path));
 }
 
 // TopologyView::connect() should create a managed connection prim and
@@ -1047,11 +1600,11 @@ static void test_connect_and_disconnect_realized_view_api() {
 
 	G g(stage);
 
-	std::int64_t env_id = 7;
+	EnvId env_id = 7;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA2, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB2, pathB] = *pathB_opt;
@@ -1065,9 +1618,9 @@ static void test_connect_and_disconnect_realized_view_api() {
 	ConnectionSegment cs{};
 
 	V view{g};
-	auto connPath_opt = view.connect(stud_if, hole_if, cs);
-	assert(connPath_opt.has_value());
-	ConnSegId csid = *connPath_opt;
+	auto connected = view.connect(stud_if, hole_if, cs);
+	assert(connected.has_value());
+	ConnSegId csid = *connected;
 	const pxr::SdfPath &connPath =
 	    g.topology().connection_segments().template key_of<pxr::SdfPath>(csid);
 
@@ -1090,10 +1643,11 @@ static void test_connect_and_disconnect_realized_view_api() {
 	assert(connPrim.IsValid());
 
 	// disconnect should succeed and tear down both USD and topology state.
-	bool disconnected = g.disconnect(connPath);
+	bool disconnected = view.disconnect(csid);
 	assert(disconnected);
 
 	assert(!stage->GetPrimAtPath(connPath).IsValid());
+	assert(!stage->GetRootLayer()->GetPrimAtPath(connPath));
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
 
@@ -1106,13 +1660,13 @@ static void test_connect_and_disconnect_realized_view_api() {
 	assert(!pB->neighbor_parts().contains(*pidA));
 
 	// No unrealized connections should be left behind.
-	assert(g.unrealized_connections().empty());
+	assert(g.unrealized_connection_paths().empty());
 }
 
 // TopologyView::connect() given InterfaceRefs that do not map to any
 // existing parts in the topology should fail and author no USD connection
 // prim.
-static void test_connect_invalid_interfaces_returns_nullopt() {
+static void test_connect_invalid_interfaces_returns_error() {
 	auto stage = make_stage();
 	G g(stage);
 
@@ -1121,12 +1675,12 @@ static void test_connect_invalid_interfaces_returns_nullopt() {
 	ConnectionSegment cs{};
 
 	V view{g};
-	auto connPath_opt = view.connect(bad_stud, bad_hole, cs);
-	assert(!connPath_opt.has_value());
-	assert(connPath_opt.error() == ConnectError::NoSuchInterface);
+	auto connected = view.connect(bad_stud, bad_hole, cs);
+	assert(!connected.has_value());
+	assert(connected.error() == ConnectError::NoSuchInterface);
 }
 
-static void test_connect_cross_env_returns_nullopt_without_pose_changes() {
+static void test_connect_cross_env_returns_error_without_pose_changes() {
 	auto stage = make_stage();
 	G g(stage);
 
@@ -1135,13 +1689,13 @@ static void test_connect_cross_env_returns_nullopt_without_pose_changes() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t stud_env = 51;
-	std::int64_t hole_env = 52;
+	EnvId stud_env = 51;
+	EnvId hole_env = 52;
 	create_env_root(stage, stud_env);
 	create_env_root(stage, hole_env);
 
-	auto addedA = g.add_part(stud_env, brickA);
-	auto addedB = g.add_part(hole_env, brickB);
+	auto addedA = add_part_with_path(g, stud_env, brickA);
+	auto addedB = add_part_with_path(g, hole_env, brickB);
 	assert(addedA.has_value() && addedB.has_value());
 	pxr::SdfPath pathA = std::get<1>(*addedA);
 	pxr::SdfPath pathB = std::get<1>(*addedB);
@@ -1169,10 +1723,10 @@ static void test_connect_cross_env_returns_nullopt_without_pose_changes() {
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
-	auto connPath_opt =
+	auto connected =
 	    view.connect(stud_if, hole_if, cs, AlignPolicy::MoveHoleComponent);
-	assert(!connPath_opt.has_value());
-	assert(connPath_opt.error() == ConnectError::InconsistentEnv);
+	assert(!connected.has_value());
+	assert(connected.error() == ConnectError::InconsistentEnv);
 
 	Transformd poseA_after = view.part_pose<Frame::EnvLocal>(*pidA);
 	Transformd poseB_after = view.part_pose<Frame::EnvLocal>(*pidB);
@@ -1181,7 +1735,7 @@ static void test_connect_cross_env_returns_nullopt_without_pose_changes() {
 
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
-	assert(g.unrealized_connections().empty());
+	assert(g.unrealized_connection_paths().empty());
 
 	std::size_t connection_prim_count = 0;
 	for (pxr::UsdPrim prim : stage->Traverse()) {
@@ -1201,10 +1755,10 @@ static void test_rejected_aligned_connect_preserves_poses() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t env_id = 53;
+	EnvId env_id = 53;
 	create_env_root(stage, env_id);
-	auto addedA = g.add_part(env_id, brickA);
-	auto addedB = g.add_part(env_id, brickB);
+	auto addedA = add_part_with_path(g, env_id, brickA);
+	auto addedB = add_part_with_path(g, env_id, brickB);
 	assert(addedA.has_value() && addedB.has_value());
 	PartId pidA = std::get<0>(*addedA);
 	PartId pidB = std::get<0>(*addedB);
@@ -1238,7 +1792,7 @@ static void test_rejected_aligned_connect_preserves_poses() {
 	assert(SE3d{}.almost_equal(poseB_before, poseB_after));
 	assert(g.topology().connection_segments().empty());
 	assert(g.topology().connection_bundles().empty());
-	assert(g.unrealized_connections().empty());
+	assert(g.unrealized_connection_paths().empty());
 
 	std::size_t connection_prim_count = 0;
 	for (pxr::UsdPrim prim : stage->Traverse()) {
@@ -1263,11 +1817,11 @@ static void test_connect_align_move_hole_component() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t env_id = 11;
+	EnvId env_id = 11;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA3, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB3, pathB] = *pathB_opt;
@@ -1292,9 +1846,9 @@ static void test_connect_align_move_hole_component() {
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
-	auto connPath_opt =
+	auto connected =
 	    view.connect(stud_if, hole_if, cs, AlignPolicy::MoveHoleComponent);
-	assert(connPath_opt.has_value());
+	assert(connected.has_value());
 
 	// After connect, A's env pose must be unchanged.
 	Transformd T_env_A_after = view.part_pose<Frame::EnvLocal>(*pidA);
@@ -1340,11 +1894,11 @@ static void test_connect_align_move_stud_component() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t env_id = 12;
+	EnvId env_id = 12;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA4, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB4, pathB] = *pathB_opt;
@@ -1367,9 +1921,9 @@ static void test_connect_align_move_stud_component() {
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
-	auto connPath_opt =
+	auto connected =
 	    view.connect(stud_if, hole_if, cs, AlignPolicy::MoveStudComponent);
-	assert(connPath_opt.has_value());
+	assert(connected.has_value());
 
 	Transformd T_env_A_after = view.part_pose<Frame::EnvLocal>(*pidA);
 	Transformd T_env_B_after = view.part_pose<Frame::EnvLocal>(*pidB);
@@ -1410,11 +1964,11 @@ static void test_connect_align_policy_none_preserves_env_poses() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t env_id = 13;
+	EnvId env_id = 13;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA5, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB5, pathB] = *pathB_opt;
@@ -1444,8 +1998,8 @@ static void test_connect_align_policy_none_preserves_env_poses() {
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
-	auto connPath_opt = view.connect(stud_if, hole_if, cs, AlignPolicy::None);
-	assert(connPath_opt.has_value());
+	auto connected = view.connect(stud_if, hole_if, cs, AlignPolicy::None);
+	assert(connected.has_value());
 
 	Transformd T_env_A_after = view.part_pose<Frame::EnvLocal>(*pidA);
 	Transformd T_env_B_after = view.part_pose<Frame::EnvLocal>(*pidB);
@@ -1465,15 +2019,14 @@ static void test_connect_align_policy_none_preserves_env_poses() {
 	    almost_equal(as<pxr::GfVec3d>(tB_before), as<pxr::GfVec3d>(tB_after)));
 }
 
-// disconnect() on a non-existent or unmanaged path should return false and
-// not affect state.
-static void test_disconnect_nonexistent_or_unmanaged_returns_false() {
+// disconnect() on an unknown ID or an unmanaged realized connection should
+// return false and not affect state.
+static void test_disconnect_unknown_id_or_unmanaged_returns_false() {
 	auto stage = make_stage();
 	G g(stage);
 
-	// Non-existent managed-like path.
-	pxr::SdfPath bogus_managed("/World/managed/Conns/DoesNotExist");
-	assert(!g.disconnect(bogus_managed));
+	// Unknown connection ID.
+	assert(!V{g}.disconnect(ConnSegId{999}));
 
 	// Unmanaged connection prim: author it directly, but outside managed
 	// groups, so LegoAllocator's deallocate_managed_conn will return false.
@@ -1483,22 +2036,25 @@ static void test_disconnect_nonexistent_or_unmanaged_returns_false() {
 	BrickColor green{0, 255, 0};
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
-	PrototypeBrickAuthor{}(stage, stud_path, brickA);
-	PrototypeBrickAuthor{}(stage, hole_path, brickB);
+	PrototypeBrickAuthor{}(AuthoringContext{stage}, stud_path, brickA);
+	PrototypeBrickAuthor{}(AuthoringContext{stage}, hole_path, brickB);
 
-	LegoAllocator alloc(stage);
 	ConnectionSegment cs{};
 	pxr::SdfPath unmanaged_conn("/World/UnmanagedConn");
-	author_connection(stage, unmanaged_conn, stud_path, BrickPart::StudId,
-	                  hole_path, BrickPart::HoleId, cs);
+	author_connection(AuthoringContext{stage}, unmanaged_conn, stud_path,
+	                  BrickPart::StudId, hole_path, BrickPart::HoleId, cs);
 
 	// Reconstruct G so it picks up the bricks and the unmanaged connection.
 	G g2(stage);
 
-	// The unmanaged connection is realized in topology/conn_path_table_, but
-	// disconnect via graph API should return false because the prim is not
-	// in a managed group.
-	assert(!g2.disconnect(unmanaged_conn));
+	// The unmanaged connection is realized in topology and connection records,
+	// but disconnect via the graph API should return false because the prim is
+	// not in a managed group.
+	const ConnSegId *unmanaged_csid =
+	    g2.topology().connection_segments().template find_key<ConnSegId>(
+	        unmanaged_conn);
+	assert(unmanaged_csid);
+	assert(!TopologyView{g2}.disconnect(*unmanaged_csid));
 }
 
 // TopologyView::set_component_pose<Frame::EnvLocal> on a single managed part
@@ -1511,8 +2067,8 @@ static void test_usd_graph_view_set_component_pose_env_local_single_part() {
 	BrickColor red{255, 0, 0};
 	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, red);
 
-	std::int64_t env_id = kNoEnv;
-	auto path_opt = g.add_part(env_id, brick);
+	EnvId env_id = RootEnvId;
+	auto path_opt = add_part_with_path(g, env_id, brick);
 	assert(path_opt.has_value());
 	[[maybe_unused]] auto [ignored_pid_single, path] = *path_opt;
 
@@ -1554,6 +2110,69 @@ static void test_usd_graph_view_set_component_pose_env_local_single_part() {
 	assert(almost_equal(got_q, pxr::GfQuatd(1.0, 0.0, 0.0, 0.0)));
 }
 
+// Pose authoring preserves a valid current-layer float orient attribute and
+// updates both the composed USD transform and cached graph pose.
+static void test_usd_graph_pose_preserves_float_orient_precision() {
+	auto stage = make_stage();
+	G g(stage);
+	auto added = add_part_with_path(
+	    g, RootEnvId, make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
+	assert(added);
+	auto [pid, path] = *added;
+	pxr::SdfPrimSpecHandle part_spec =
+	    stage->GetEditTarget().GetLayer()->GetPrimAtPath(path);
+	assert(part_spec);
+	SetAttr<pxr::GfQuatf>(part_spec, xformOpOrient,
+	                      pxr::GfQuatf::GetIdentity());
+	SetAttr<pxr::VtTokenArray>(part_spec, pxr::UsdGeomTokens->xformOpOrder,
+	                           {xformOpOrient});
+	const PartId *current_pid =
+	    g.topology().parts().template find_key<PartId>(path);
+	assert(current_pid && *current_pid == pid);
+
+	Transformd target{
+	    Eigen::Quaterniond{Eigen::AngleAxisd{0.35, Eigen::Vector3d::UnitZ()}},
+	    {0.1, -0.2, 0.3}};
+	V view{g};
+	view.set_part_pose<Frame::EnvLocal>(pid, target);
+
+	pxr::SdfAttributeSpecHandle orient_spec =
+	    stage->GetEditTarget().GetLayer()->GetAttributeAtPath(
+	        path.AppendProperty(xformOpOrient));
+	assert(orient_spec &&
+	       orient_spec->GetTypeName() == pxr::SdfValueTypeNames->Quatf);
+	pxr::GfQuatf authored_orient;
+	assert(stage->GetPrimAtPath(path)
+	           .GetAttribute(xformOpOrient)
+	           .Get(&authored_orient));
+	assert(almost_equal(as<pxr::GfQuatd>(authored_orient),
+	                    as<pxr::GfQuatd>(target.first)));
+	assert(SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(pid), target));
+}
+
+// An incompatible existing Sdf attribute type is an authoring failure rather
+// than a logged no-op that appears successful to its caller.
+static void test_set_attr_throws_on_incompatible_existing_type() {
+	auto stage = make_stage();
+	pxr::SdfPath path{"/World/SetAttrFailure"};
+	pxr::SdfPrimSpecHandle prim =
+	    pxr::SdfCreatePrimInLayer(stage->GetEditTarget().GetLayer(), path);
+	prim->SetSpecifier(pxr::SdfSpecifierDef);
+	pxr::TfToken name{"test:value"};
+	pxr::SdfAttributeSpecHandle attr =
+	    pxr::SdfAttributeSpec::New(prim, name, pxr::SdfValueTypeNames->String);
+	assert(attr->SetDefaultValue(pxr::VtValue{std::string{"unchanged"}}));
+
+	bool rejected = false;
+	try {
+		SetAttr<int>(prim, name, 1);
+	} catch (const std::runtime_error &) {
+		rejected = true;
+	}
+	assert(rejected);
+	assert(attr->GetDefaultValue().Get<std::string>() == "unchanged");
+}
+
 // TopologyView::set_component_pose<Frame::EnvLocal> on a connected component
 // should move both parts consistently with the gain-graph relative transform.
 static void
@@ -1566,11 +2185,11 @@ test_usd_graph_view_set_component_pose_env_local_two_parts_connected() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t env_id = 7;
+	EnvId env_id = 7;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA6, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB6, pathB] = *pathB_opt;
@@ -1585,16 +2204,21 @@ test_usd_graph_view_set_component_pose_env_local_two_parts_connected() {
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
 	V view{g};
-	auto connPath_opt = view.connect(stud_if, hole_if, cs);
-	assert(connPath_opt.has_value());
+	auto connected = view.connect(stud_if, hole_if, cs);
+	assert(connected.has_value());
 
-	// Choose a non-trivial env pose for A.
-	Eigen::Quaterniond qA(
+	// Choose a non-trivial env pose for A and deliberately scale the input
+	// quaternion. Component propagation must normalize the anchor before its
+	// rotation is applied to B's relative translation.
+	Eigen::Quaterniond qA_unit(
 	    Eigen::AngleAxisd(0.25 * std::numbers::pi, Eigen::Vector3d::UnitZ()));
+	Eigen::Quaterniond qA_scaled{2.0 * qA_unit.w(), 2.0 * qA_unit.x(),
+	                             2.0 * qA_unit.y(), 2.0 * qA_unit.z()};
 	Eigen::Vector3d tA(0.3, 0.4, 0.5);
-	Transformd T_env_A{qA, tA};
+	Transformd T_env_A_request{qA_scaled, tA};
+	Transformd T_env_A_expected{qA_unit, tA};
 
-	view.set_component_pose<Frame::EnvLocal>(*pidA, T_env_A);
+	view.set_component_pose<Frame::EnvLocal>(*pidA, T_env_A_request);
 
 	pxr::UsdPrim primA = stage->GetPrimAtPath(pathA);
 	pxr::UsdPrim primB = stage->GetPrimAtPath(pathB);
@@ -1607,14 +2231,20 @@ test_usd_graph_view_set_component_pose_env_local_two_parts_connected() {
 	pxr::UsdPrim env_prim =
 	    stage->GetPrimAtPath(path_for_env(env_id)); // /World/envs/env_7
 
-	pxr::GfMatrix4d M_env_A = ComputeRelativeTransform(primA, env_prim);
-	pxr::GfMatrix4d M_env_B = ComputeRelativeTransform(primB, env_prim);
+	pxr::UsdGeomXformCache xform_cache;
+	bool resets_xform_stack = false;
+	pxr::GfMatrix4d M_env_A = xform_cache.ComputeRelativeTransform(
+	    primA, env_prim, &resets_xform_stack);
+	assert(!resets_xform_stack);
+	pxr::GfMatrix4d M_env_B = xform_cache.ComputeRelativeTransform(
+	    primB, env_prim, &resets_xform_stack);
+	assert(!resets_xform_stack);
 
 	pxr::GfVec3d got_tA = M_env_A.ExtractTranslation();
 	pxr::GfQuatd got_qA = M_env_A.ExtractRotationQuat();
 
 	MetricSystem metricsA(stage);
-	Transformd T_env_A_stage = metricsA.from_m(T_env_A);
+	Transformd T_env_A_stage = metricsA.from_m(T_env_A_expected);
 	pxr::GfTransform env_A_tf =
 	    as<pxr::GfTransform>(T_env_A_stage.first, T_env_A_stage.second);
 	pxr::GfMatrix4d M_env_A_expected = env_A_tf.GetMatrix();
@@ -1630,7 +2260,7 @@ test_usd_graph_view_set_component_pose_env_local_two_parts_connected() {
 	    TopologyView{g.topology()}.lookup_topology_transform<PartId>(*pidA,
 	                                                                 *pidB);
 	assert(T_A_B_opt.has_value());
-	Transformd T_env_B_expected = SE3d{}.project(T_env_A * *T_A_B_opt);
+	Transformd T_env_B_expected = SE3d{}.project(T_env_A_expected * *T_A_B_opt);
 	Transformd T_env_B_expected_stage =
 	    MetricSystem(stage).from_m(T_env_B_expected);
 	pxr::GfTransform env_B_tf = as<pxr::GfTransform>(
@@ -1655,8 +2285,8 @@ static void test_usd_graph_view_part_pose_env_local_single_part() {
 	BrickColor red{255, 0, 0};
 	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, red);
 
-	std::int64_t env_id = kNoEnv;
-	auto path_opt = g.add_part(env_id, brick);
+	EnvId env_id = RootEnvId;
+	auto path_opt = add_part_with_path(g, env_id, brick);
 	assert(path_opt.has_value());
 	[[maybe_unused]] auto [ignored_pid_pose, path] = *path_opt;
 
@@ -1683,11 +2313,11 @@ static void test_usd_graph_view_part_pose_env_local_two_parts_connected() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t env_id = 9;
+	EnvId env_id = 9;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA7, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB7, pathB] = *pathB_opt;
@@ -1701,8 +2331,8 @@ static void test_usd_graph_view_part_pose_env_local_two_parts_connected() {
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
 	V view{g};
-	auto connPath_opt = view.connect(stud_if, hole_if, cs);
-	assert(connPath_opt.has_value());
+	auto connected = view.connect(stud_if, hole_if, cs);
+	assert(connected.has_value());
 
 	// Set a non-trivial env pose for A in SI.
 	Eigen::Quaterniond qA(
@@ -1761,7 +2391,7 @@ static void test_usd_graph_view_env_origin_and_pose_frames() {
 	BrickColor red{255, 0, 0};
 	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, red);
 
-	std::int64_t env_id = 61;
+	EnvId env_id = 61;
 	create_env_root(stage, env_id);
 
 	pxr::UsdPrim env_prim = stage->GetPrimAtPath(path_for_env(env_id));
@@ -1771,7 +2401,7 @@ static void test_usd_graph_view_env_origin_and_pose_frames() {
 	env_xf.AddTranslateOp().Set(
 	    as<pxr::GfVec3d>(MetricSystem(stage).from_m(t_world_env)));
 
-	auto path_opt = g.add_part(env_id, brick);
+	auto path_opt = add_part_with_path(g, env_id, brick);
 	assert(path_opt.has_value());
 	[[maybe_unused]] auto [ignored_pid_view_pose, path] = *path_opt;
 
@@ -1782,7 +2412,7 @@ static void test_usd_graph_view_env_origin_and_pose_frames() {
 	assert(view.part_env_id(*pid) == env_id);
 
 	bool part_seen = false;
-	for (PartId part : view.parts_in_env(env_id)) {
+	for (PartId part : V{g}.parts_in_env(env_id)) {
 		if (part == *pid) {
 			part_seen = true;
 		}
@@ -1826,11 +2456,11 @@ static void test_usd_graph_view_set_part_pose_moves_only_one_part() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t env_id = 62;
+	EnvId env_id = 62;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA_view_part, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB_view_part, pathB] = *pathB_opt;
@@ -1876,7 +2506,7 @@ static void test_usd_graph_view_set_component_pose_world() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t env_id = 63;
+	EnvId env_id = 63;
 	create_env_root(stage, env_id);
 
 	pxr::UsdPrim env_prim = stage->GetPrimAtPath(path_for_env(env_id));
@@ -1886,8 +2516,8 @@ static void test_usd_graph_view_set_component_pose_world() {
 	env_xf.AddTranslateOp().Set(
 	    as<pxr::GfVec3d>(MetricSystem(stage).from_m(t_world_env)));
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA_view_component, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB_view_component, pathB] = *pathB_opt;
@@ -1932,14 +2562,14 @@ static void test_usd_graph_view_connect_disconnect_and_errors() {
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 	BrickPart brickC = make_brick(2, 4, BrickHeightPerPlate, blue);
 
-	std::int64_t env_id = 64;
-	std::int64_t other_env_id = 65;
+	EnvId env_id = 64;
+	EnvId other_env_id = 65;
 	create_env_root(stage, env_id);
 	create_env_root(stage, other_env_id);
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
-	auto pathC_opt = g.add_part(other_env_id, brickC);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathC_opt = add_part_with_path(g, other_env_id, brickC);
 	assert(pathA_opt.has_value() && pathB_opt.has_value() &&
 	       pathC_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA_view_conn, pathA] = *pathA_opt;
@@ -1961,7 +2591,7 @@ static void test_usd_graph_view_connect_disconnect_and_errors() {
 	assert(view.conn_env_id(csid) == env_id);
 
 	bool conn_seen = false;
-	for (ConnSegId env_csid : view.conns_in_env(env_id)) {
+	for (ConnSegId env_csid : V{g}.conns_in_env(env_id)) {
 		if (env_csid == csid) {
 			conn_seen = true;
 		}
@@ -2001,12 +2631,12 @@ static void test_usd_graph_view_connect_allows_consistent_cycle_edge() {
 	BrickPart brickB = make_brick(2, 4, 0, green);
 	BrickPart brickC = make_brick(2, 4, 0, blue);
 
-	std::int64_t env_id = 66;
+	EnvId env_id = 66;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
-	auto pathC_opt = g.add_part(env_id, brickC);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathC_opt = add_part_with_path(g, env_id, brickC);
 	assert(pathA_opt.has_value() && pathB_opt.has_value() &&
 	       pathC_opt.has_value());
 	PartId pidA = std::get<0>(*pathA_opt);
@@ -2046,12 +2676,12 @@ static void test_usd_graph_view_connect_preserves_topology_errors() {
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 	BrickPart brickC = make_brick(2, 4, BrickHeightPerPlate, blue);
 
-	std::int64_t env_id = 67;
+	EnvId env_id = 67;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
-	auto pathC_opt = g.add_part(env_id, brickC);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathC_opt = add_part_with_path(g, env_id, brickC);
 	assert(pathA_opt.has_value() && pathB_opt.has_value() &&
 	       pathC_opt.has_value());
 	PartId pidA = std::get<0>(*pathA_opt);
@@ -2112,10 +2742,414 @@ static void test_usd_graph_view_connect_preserves_topology_errors() {
 	       ConnectError::InconsistentTransform);
 }
 
+static void test_raw_allocator_projection_waits_for_outer_change_block() {
+	auto stage = make_stage();
+	G g(stage);
+	pxr::SdfLayerHandle layer = stage->GetEditTarget().GetLayer();
+
+	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0});
+	pxr::SdfPath path;
+	{
+		pxr::SdfChangeBlock outer_changes;
+		auto [allocated_path, colliders] =
+		    g.allocator().allocate_part_managed<PrototypeBrickAuthor>(RootEnvId,
+		                                                              brick);
+		path = std::move(allocated_path);
+		assert(colliders.size() == 2);
+		assert(layer->GetPrimAtPath(path));
+		assert(g.topology().parts().empty());
+	}
+
+	assert(stage->GetPrimAtPath(path));
+	assert(g.topology().parts().size() == 1);
+	assert(g.topology().parts().template find_key<PartId>(path));
+}
+
+static void test_managed_allocation_avoids_loaded_layer_collisions() {
+	auto weak_stage = make_stage();
+	auto stage = make_stage();
+	pxr::SdfLayerHandle weak_layer = weak_stage->GetRootLayer();
+	pxr::SdfLayerHandle layer = stage->GetRootLayer();
+	layer->InsertSubLayerPath(weak_layer->GetIdentifier());
+
+	LegoAllocator weak_allocator{weak_stage};
+	LegoAllocator allocator{stage};
+	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0});
+	pxr::SdfPath weak_path;
+	pxr::SdfPath path;
+	{
+		pxr::SdfChangeBlock outer_changes;
+		auto [allocated_weak_path, weak_colliders] =
+		    weak_allocator.allocate_part_managed<PrototypeBrickAuthor>(
+		        RootEnvId, brick);
+		weak_path = std::move(allocated_weak_path);
+		auto [allocated_path, colliders] =
+		    allocator.allocate_part_managed<PrototypeBrickAuthor>(RootEnvId,
+		                                                          brick);
+		path = std::move(allocated_path);
+
+		assert(weak_colliders.size() == 2);
+		assert(colliders.size() == 2);
+		assert(weak_path != path);
+		assert(weak_layer->GetPrimAtPath(weak_path));
+		assert(layer->GetPrimAtPath(path));
+	}
+
+	assert(stage->GetPrimAtPath(weak_path));
+	assert(stage->GetPrimAtPath(path));
+	G g{stage};
+	assert(g.topology().parts().size() == 2);
+}
+
+static void test_part_root_rejects_non_rigid_and_reset_xforms() {
+	auto stage = make_stage();
+	pxr::SdfPath grandparent_path{"/World/TransformGrandparent"};
+	pxr::SdfPath parent_path =
+	    grandparent_path.AppendChild(pxr::TfToken{"TransformParent"});
+	pxr::SdfPath part_path = parent_path.AppendChild(pxr::TfToken("Brick"));
+	pxr::TfToken matrix_op{"xformOp:transform"};
+	pxr::GfMatrix4d scaled{1.0};
+	scaled[0][0] = 2.0;
+	{
+		pxr::SdfChangeBlock changes;
+		pxr::SdfPrimSpecHandle grandparent_spec = pxr::SdfCreatePrimInLayer(
+		    stage->GetEditTarget().GetLayer(), grandparent_path);
+		grandparent_spec->SetSpecifier(pxr::SdfSpecifierDef);
+		grandparent_spec->SetTypeName(pxr::UsdGeomTokens->Xform);
+		SetAttr<pxr::GfMatrix4d>(grandparent_spec, matrix_op,
+		                         pxr::GfMatrix4d{1.0});
+		SetAttr<pxr::VtTokenArray>(
+		    grandparent_spec, pxr::UsdGeomTokens->xformOpOrder, {matrix_op});
+		pxr::SdfPrimSpecHandle parent_spec = pxr::SdfCreatePrimInLayer(
+		    stage->GetEditTarget().GetLayer(), parent_path);
+		parent_spec->SetSpecifier(pxr::SdfSpecifierDef);
+		parent_spec->SetTypeName(pxr::UsdGeomTokens->Xform);
+		SetAttr<pxr::GfMatrix4d>(parent_spec, matrix_op, scaled);
+		SetAttr<pxr::VtTokenArray>(
+		    parent_spec, pxr::UsdGeomTokens->xformOpOrder, {matrix_op});
+		PrototypeBrickAuthor{}(
+		    AuthoringContext{stage}, part_path,
+		    make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
+	}
+
+	G g(stage);
+	assert(g.topology().parts().empty());
+	pxr::UsdPrim parent_prim = stage->GetPrimAtPath(parent_path);
+	auto matrix_attr = parent_prim.GetAttribute(matrix_op);
+	pxr::GfMatrix4d identity{1.0};
+	assert(matrix_attr.Set(identity));
+	assert(g.topology().parts().size() == 1);
+
+	pxr::UsdGeomXformable parent_xform{parent_prim};
+	assert(parent_xform.SetResetXformStack(true));
+	assert(g.topology().parts().empty());
+	assert(parent_xform.SetResetXformStack(false));
+	assert(g.topology().parts().size() == 1);
+
+	pxr::GfMatrix4d shear{1.0};
+	shear[0][1] = 0.25;
+	assert(matrix_attr.Set(shear));
+	assert(g.topology().parts().empty());
+	assert(matrix_attr.Set(identity));
+	assert(g.topology().parts().size() == 1);
+
+	pxr::GfMatrix4d reflection{1.0};
+	reflection[0][0] = -1.0;
+	assert(matrix_attr.Set(reflection));
+	assert(g.topology().parts().empty());
+	assert(matrix_attr.Set(identity));
+	assert(g.topology().parts().size() == 1);
+
+	pxr::GfMatrix4d perspective{1.0};
+	perspective[0][3] = 0.1;
+	assert(matrix_attr.Set(perspective));
+	assert(g.topology().parts().empty());
+	assert(matrix_attr.Set(identity));
+	assert(g.topology().parts().size() == 1);
+}
+
+static void test_projection_eligibility_matches_default_traversal() {
+	auto stage = make_stage();
+	pxr::SdfPath part_path{"/World/EligibilityBrick"};
+	PrototypeBrickAuthor{}(AuthoringContext{stage}, part_path,
+	                       make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
+	pxr::SdfPrimSpecHandle part_spec =
+	    stage->GetEditTarget().GetLayer()->GetPrimAtPath(part_path);
+	assert(part_spec);
+	part_spec->SetSpecifier(pxr::SdfSpecifierClass);
+
+	G g(stage);
+	assert(!g.topology().parts().template find_key<PartId>(part_path));
+
+	part_spec->SetSpecifier(pxr::SdfSpecifierDef);
+	assert(g.topology().parts().template find_key<PartId>(part_path));
+
+	part_spec->SetSpecifier(pxr::SdfSpecifierClass);
+	assert(!g.topology().parts().template find_key<PartId>(part_path));
+	assert(g.unresolved_endpoint_paths().empty());
+}
+
+static void test_collider_order_is_part_identity() {
+	auto stage = make_stage();
+	pxr::SdfPath part_path{"/World/ColliderIdentityBrick"};
+	PrototypeBrickAuthor{}(AuthoringContext{stage}, part_path,
+	                       make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
+	pxr::SdfPrimSpecHandle part_spec =
+	    stage->GetEditTarget().GetLayer()->GetPrimAtPath(part_path);
+	SetAttr<bool>(part_spec, pxr::TfToken("test:reverseColliders"), false);
+
+	ColliderIdentityGraph g(stage);
+	const PartId *initial =
+	    g.topology().parts().template find_key<PartId>(part_path);
+	assert(initial);
+	PartId initial_pid = *initial;
+	SetAttr<bool>(part_spec, pxr::TfToken("test:reverseColliders"), true);
+
+	const PartId *reordered =
+	    g.topology().parts().template find_key<PartId>(part_path);
+	assert(reordered && *reordered != initial_pid);
+	const auto *wrapper =
+	    g.topology().parts().template find_value<UsdPartWrapper<BrickPart>>(
+	        *reordered);
+	assert(wrapper && wrapper->colliders().size() == 2);
+	assert(wrapper->colliders().front().first == BrickPart::StudId);
+}
+
+static void test_environment_membership_is_exact() {
+	auto stage = make_stage();
+	G g(stage);
+	EnvId env_id = 80;
+	create_env_root(stage, env_id);
+	auto root_part = add_part_with_path(
+	    g, RootEnvId, make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
+	auto nested_part = add_part_with_path(
+	    g, env_id, make_brick(2, 4, BrickHeightPerPlate, {0, 255, 0}));
+	assert(root_part && nested_part);
+
+	TopologyView view{g};
+	std::vector<PartId> root_parts;
+	for (PartId pid : view.parts_in_env(RootEnvId)) {
+		root_parts.push_back(pid);
+	}
+	std::vector<PartId> nested_parts;
+	for (PartId pid : view.parts_in_env(env_id)) {
+		nested_parts.push_back(pid);
+	}
+	assert(root_parts == std::vector{root_part->first});
+	assert(nested_parts == std::vector{nested_part->first});
+}
+
+// Changing an existing `/World/envs` xform is changed-info, so it refreshes
+// environment origins without rebuilding canonical environment-local parts.
+static void
+test_env_roots_changed_info_updates_world_pose_without_part_id_churn() {
+	auto stage = make_stage();
+	constexpr EnvId env_id = 81;
+	create_env_root(stage, env_id);
+
+	pxr::SdfPrimSpecHandle env_roots_spec =
+	    stage->GetEditTarget().GetLayer()->GetPrimAtPath(EnvRootsPath);
+	assert(env_roots_spec);
+	env_roots_spec->SetTypeName(pxr::UsdGeomTokens->Xform);
+	MetricSystem metrics{stage};
+	Eigen::Vector3d initial_origin{0.1, -0.2, 0.3};
+	SetAttr<pxr::GfVec3d>(env_roots_spec, xformOpTranslate,
+	                      as<pxr::GfVec3d>(metrics.from_m(initial_origin)));
+	SetAttr<pxr::VtTokenArray>(env_roots_spec, pxr::UsdGeomTokens->xformOpOrder,
+	                           {xformOpTranslate});
+
+	G g(stage);
+	auto added = add_part_with_path(
+	    g, env_id, make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
+	assert(added);
+	auto [pid, part_path] = *added;
+	TopologyView view{g};
+	Transformd T_env_part{
+	    Eigen::Quaterniond{Eigen::AngleAxisd{0.2, Eigen::Vector3d::UnitZ()}},
+	    {0.4, 0.5, -0.1}};
+	view.set_part_pose<Frame::EnvLocal>(pid, T_env_part);
+
+	Transformd initial_T_world_env{Eigen::Quaterniond::Identity(),
+	                               initial_origin};
+	assert(SE3d{}.almost_equal(view.env_origin(env_id), initial_T_world_env));
+	assert(
+	    SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(pid), T_env_part));
+	assert(SE3d{}.almost_equal(view.part_pose<Frame::World>(pid),
+	                           initial_T_world_env * T_env_part));
+
+	Eigen::Vector3d updated_origin{-0.6, 0.7, 0.8};
+	auto translate =
+	    stage->GetPrimAtPath(EnvRootsPath).GetAttribute(xformOpTranslate);
+	assert(translate.Set(as<pxr::GfVec3d>(metrics.from_m(updated_origin))));
+
+	const PartId *updated_pid =
+	    g.topology().parts().template find_key<PartId>(part_path);
+	assert(updated_pid && *updated_pid == pid);
+	Transformd updated_T_world_env{Eigen::Quaterniond::Identity(),
+	                               updated_origin};
+	assert(SE3d{}.almost_equal(view.env_origin(env_id), updated_T_world_env));
+	assert(
+	    SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(pid), T_env_part));
+	assert(SE3d{}.almost_equal(view.part_pose<Frame::World>(pid),
+	                           updated_T_world_env * T_env_part));
+}
+
+static void test_meters_per_unit_refreshes_cached_pose_without_id_churn() {
+	auto stage = make_stage();
+	pxr::SdfPath parent_path{"/World/MetricParent"};
+	pxr::SdfPath part_path = parent_path.AppendChild(pxr::TfToken("Brick"));
+	{
+		pxr::SdfChangeBlock changes;
+		pxr::SdfPrimSpecHandle parent_spec = pxr::SdfCreatePrimInLayer(
+		    stage->GetEditTarget().GetLayer(), parent_path);
+		parent_spec->SetSpecifier(pxr::SdfSpecifierDef);
+		parent_spec->SetTypeName(pxr::UsdGeomTokens->Xform);
+		SetAttr<pxr::GfVec3d>(parent_spec, xformOpTranslate, {2.0, 0.0, 0.0});
+		SetAttr<pxr::VtTokenArray>(
+		    parent_spec, pxr::UsdGeomTokens->xformOpOrder, {xformOpTranslate});
+		PrototypeBrickAuthor{}(
+		    AuthoringContext{stage}, part_path,
+		    make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
+	}
+
+	G g(stage);
+	const PartId *pid_ptr =
+	    g.topology().parts().template find_key<PartId>(part_path);
+	assert(pid_ptr);
+	PartId pid = *pid_ptr;
+	double old_mpu = MetricSystem{stage}.mpu();
+	assert(std::abs(TopologyView{g}.part_pose<Frame::EnvLocal>(pid).second.x() -
+	                2.0 * old_mpu) < 1e-9);
+
+	double new_mpu = old_mpu * 2.0;
+	assert(stage->SetMetadata(pxr::TfToken("metersPerUnit"), new_mpu));
+	const PartId *refreshed_pid =
+	    g.topology().parts().template find_key<PartId>(part_path);
+	assert(refreshed_pid && *refreshed_pid == pid);
+	assert(std::abs(TopologyView{g}.part_pose<Frame::EnvLocal>(pid).second.x() -
+	                2.0 * new_mpu) < 1e-9);
+}
+
+static void test_managed_part_removal_preserves_unmanaged_connection_spec() {
+	auto stage = make_stage();
+	G g(stage);
+	auto part_a = add_part_with_path(
+	    g, RootEnvId, make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
+	auto part_b = add_part_with_path(
+	    g, RootEnvId, make_brick(2, 4, BrickHeightPerPlate, {0, 255, 0}));
+	assert(part_a && part_b);
+	pxr::SdfPath conn_path{"/World/UnmanagedPreservedConnection"};
+	author_connection(AuthoringContext{stage}, conn_path, part_a->second,
+	                  BrickPart::StudId, part_b->second, BrickPart::HoleId, {});
+	assert(g.topology().connection_segments().size() == 1);
+
+	assert(g.remove_part(part_a->first));
+	assert(stage->GetPrimAtPath(conn_path));
+	assert(g.topology().connection_segments().empty());
+	assert(contains_path(g.unrealized_connection_paths(), conn_path));
+	assert(contains_path(g.unresolved_endpoint_paths(), part_a->second));
+}
+
+static void test_topology_blocked_connections_retry_on_notice() {
+	{
+		auto stage = make_stage();
+		G g(stage);
+		auto part_a = add_part_with_path(
+		    g, RootEnvId, make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
+		auto part_b = add_part_with_path(
+		    g, RootEnvId, make_brick(2, 4, BrickHeightPerPlate, {0, 255, 0}));
+		assert(part_a && part_b);
+		TopologyView view{g};
+		auto primary = view.connect({part_a->first, BrickPart::StudId},
+		                            {part_b->first, BrickPart::HoleId}, {},
+		                            AlignPolicy::None);
+		assert(primary);
+
+		pxr::SdfPath duplicate_path{"/World/DuplicateConnection"};
+		author_connection(AuthoringContext{stage}, duplicate_path,
+		                  part_a->second, BrickPart::StudId, part_b->second,
+		                  BrickPart::HoleId, {});
+		assert(contains_path(g.unrealized_connection_paths(), duplicate_path));
+		{
+			pxr::SdfChangeBlock changes;
+			assert(view.disconnect(*primary));
+			assert(
+			    contains_path(g.unrealized_connection_paths(), duplicate_path));
+			assert(!g.topology()
+			            .connection_segments()
+			            .template find_key<ConnSegId>(duplicate_path));
+		}
+		assert(g.unrealized_connection_paths().empty());
+		assert(g.topology().connection_segments().template find_key<ConnSegId>(
+		    duplicate_path));
+	}
+
+	{
+		auto stage = make_stage();
+		G g(stage);
+		BrickPart brick = make_brick(2, 4, 0, {255, 0, 0});
+		auto part_a = add_part_with_path(g, RootEnvId, brick);
+		auto part_b = add_part_with_path(g, RootEnvId, brick);
+		auto part_c = add_part_with_path(g, RootEnvId, brick);
+		assert(part_a && part_b && part_c);
+		TopologyView view{g};
+		auto ab = view.connect({part_a->first, BrickPart::StudId},
+		                       {part_b->first, BrickPart::HoleId}, {},
+		                       AlignPolicy::None);
+		auto bc = view.connect({part_b->first, BrickPart::StudId},
+		                       {part_c->first, BrickPart::HoleId}, {},
+		                       AlignPolicy::None);
+		assert(ab && bc);
+
+		ConnectionSegment inconsistent;
+		inconsistent.offset = {1, 0};
+		pxr::SdfPath inconsistent_path{"/World/InconsistentConnection"};
+		author_connection(AuthoringContext{stage}, inconsistent_path,
+		                  part_a->second, BrickPart::StudId, part_c->second,
+		                  BrickPart::HoleId, inconsistent);
+		assert(
+		    contains_path(g.unrealized_connection_paths(), inconsistent_path));
+		{
+			pxr::SdfChangeBlock changes;
+			assert(view.disconnect(*bc));
+			assert(contains_path(g.unrealized_connection_paths(),
+			                     inconsistent_path));
+			assert(!g.topology()
+			            .connection_segments()
+			            .template find_key<ConnSegId>(inconsistent_path));
+		}
+		assert(g.unrealized_connection_paths().empty());
+		assert(g.topology().connection_segments().template find_key<ConnSegId>(
+		    inconsistent_path));
+	}
+}
+
+static void test_notice_sync_is_local() {
+	auto stage = make_stage();
+	pxr::SdfPath changed_path{"/World/ObservedBrick"};
+	pxr::SdfPath sentinel_path{"/World/UnrelatedSentinel"};
+	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0});
+	PrototypeBrickAuthor{}(AuthoringContext{stage}, changed_path, brick);
+	PrototypeBrickAuthor{}(AuthoringContext{stage}, sentinel_path, brick);
+
+	ObservingGraph g(stage);
+	parser_observations.clear();
+	pxr::UsdPrim changed_prim = stage->GetPrimAtPath(changed_path);
+	assert(changed_prim.GetAttribute(LegoTokens->BrickColor)
+	           .Set(pxr::GfVec3i{0, 255, 0}));
+	assert(parser_observations.contains(changed_path));
+	assert(!parser_observations.contains(sentinel_path));
+
+	assert(g.add_part(RootEnvId, brick));
+	parser_observations.clear();
+	assert(g.add_part(RootEnvId, brick));
+	assert(!parser_observations.contains(sentinel_path));
+}
+
 // --------------------------- hook tests ---------------------------
 
 struct Hooks;
-using GH = UsdLegoGraph<Parts, PartAuthors, PartParsers, Hooks>;
+using GH = UsdGraph<Parts, PartAuthors, PartParsers, Hooks>;
 using GHT = GH::TopologyGraph;
 
 struct Hooks {
@@ -2211,8 +3245,72 @@ static_assert(GH::HasOnDisconnectingHook);
 static_assert(GH::HasOnBundleCreatedHook);
 static_assert(GH::HasOnBundleRemovingHook);
 
+static void test_graph_calls_are_synchronous_inside_outer_change_block() {
+	auto stage = make_stage();
+	GH g(stage);
+	pxr::SdfLayerHandle layer = stage->GetEditTarget().GetLayer();
+	Hooks hooks;
+	g.set_hooks(&hooks);
+	hooks.g = &g;
+	TopologyView view{g};
+	BrickPart brick_a = make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0});
+	BrickPart brick_b = make_brick(2, 4, BrickHeightPerPlate, {0, 255, 0});
+	PartId pid_a;
+	PartId pid_b;
+	ConnSegId csid;
+	pxr::SdfPath path_a;
+	pxr::SdfPath path_b;
+	pxr::SdfPath conn_path;
+	Transformd pose_a{Eigen::Quaterniond::Identity(), {0.2, -0.1, 0.3}};
+
+	{
+		pxr::SdfChangeBlock outer_changes;
+		auto added_a = g.add_part(RootEnvId, brick_a);
+		auto added_b = g.add_part(RootEnvId, brick_b);
+		assert(added_a && added_b);
+		pid_a = *added_a;
+		pid_b = *added_b;
+		path_a = g.topology().parts().template key_of<pxr::SdfPath>(pid_a);
+		path_b = g.topology().parts().template key_of<pxr::SdfPath>(pid_b);
+		view.set_part_pose<Frame::EnvLocal>(pid_a, pose_a);
+		auto connected =
+		    view.connect({pid_a, BrickPart::StudId}, {pid_b, BrickPart::HoleId},
+		                 {}, AlignPolicy::None);
+		assert(connected);
+		csid = *connected;
+		conn_path =
+		    g.topology().connection_segments().template key_of<pxr::SdfPath>(
+		        csid);
+
+		assert(g.topology().parts().size() == 2);
+		assert(g.topology().connection_segments().size() == 1);
+		assert(SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(pid_a),
+		                           pose_a));
+		assert(layer->GetPrimAtPath(path_a));
+		assert(layer->GetPrimAtPath(path_b));
+		assert(layer->GetPrimAtPath(conn_path));
+		assert(hooks.added_calls == 2);
+		assert(hooks.connected_calls == 1);
+		assert(hooks.bundle_created_calls == 1);
+	}
+
+	assert(stage->GetPrimAtPath(path_a));
+	assert(stage->GetPrimAtPath(path_b));
+	assert(stage->GetPrimAtPath(conn_path));
+	assert(g.topology().parts().template key_of<PartId>(path_a) == pid_a);
+	assert(g.topology().parts().template key_of<PartId>(path_b) == pid_b);
+	assert(g.topology().connection_segments().template key_of<ConnSegId>(
+	           conn_path) == csid);
+	assert(hooks.added_calls == 2);
+	assert(hooks.removing_calls == 0);
+	assert(hooks.connected_calls == 1);
+	assert(hooks.disconnecting_calls == 0);
+	assert(hooks.bundle_created_calls == 1);
+	assert(hooks.bundle_removing_calls == 0);
+}
+
 // Hooks should be plumbed through get_hooks/set_hooks and invoked on graph ops.
-static void test_usd_lego_graph_hooks_part_added_and_get_set() {
+static void test_usd_graph_hooks_part_added_and_get_set() {
 	auto stage = make_stage();
 	GH g(stage);
 
@@ -2230,11 +3328,11 @@ static void test_usd_lego_graph_hooks_part_added_and_get_set() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t env_id = 42;
+	EnvId env_id = 42;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	auto [pidA_added, pathA] = *pathA_opt;
 	auto [pidB_added, pathB] = *pathB_opt;
@@ -2249,7 +3347,7 @@ static void test_usd_lego_graph_hooks_part_added_and_get_set() {
 }
 
 // Connection lifecycle from graph API should drive connection-related hooks.
-static void test_usd_lego_graph_hooks_connection_lifecycle() {
+static void test_usd_graph_hooks_connection_lifecycle() {
 	auto stage = make_stage();
 	GH g(stage);
 
@@ -2262,11 +3360,11 @@ static void test_usd_lego_graph_hooks_connection_lifecycle() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	std::int64_t env_id = 7;
+	EnvId env_id = 7;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA8, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB8, pathB] = *pathB_opt;
@@ -2280,12 +3378,9 @@ static void test_usd_lego_graph_hooks_connection_lifecycle() {
 	ConnectionSegment cs{};
 
 	TopologyView view{g};
-	auto connPath_opt = view.connect(stud_if, hole_if, cs);
-	assert(connPath_opt.has_value());
-	ConnSegId csid = *connPath_opt;
-	const pxr::SdfPath &connPath =
-	    g.topology().connection_segments().template key_of<pxr::SdfPath>(csid);
-
+	auto connected = view.connect(stud_if, hole_if, cs);
+	assert(connected.has_value());
+	ConnSegId csid = *connected;
 	// First realized connection between this pair creates a bundle and a segment.
 	assert(hooks.bundle_created_calls == 1);
 	assert(hooks.connected_calls == 1);
@@ -2294,7 +3389,7 @@ static void test_usd_lego_graph_hooks_connection_lifecycle() {
 	assert(hooks.connect_bundle_has_csid);
 
 	// Disconnect via USD-facing API should drive disconnecting + bundle_removing.
-	bool disconnected = g.disconnect(connPath);
+	bool disconnected = view.disconnect(csid);
 	assert(disconnected);
 
 	assert(hooks.disconnecting_calls == 1);
@@ -2308,7 +3403,12 @@ static void test_usd_lego_graph_hooks_connection_lifecycle() {
 } // namespace
 
 int main() {
+	test_environment_paths_are_canonical();
+	test_unmanaged_part_rejects_structural_roots();
+	test_unmanaged_connection_rejects_structural_roots();
 	test_initial_sync_prepopulated_stage();
+	test_initial_sync_part_without_collider_prims();
+	test_prototype_author_replaces_existing_roots();
 	test_initial_sync_cross_env_connection_stays_unrealized();
 	test_incremental_alloc_via_allocator();
 	test_connection_before_parts_unrealized_then_realized();
@@ -2317,6 +3417,13 @@ int main() {
 	test_resync_part_modified_updates_brick();
 	test_resync_part_becomes_unrecognized();
 	test_resync_connection_modified_segment_updates_topology();
+	test_layered_connection_authoring_replaces_targets();
+	test_layered_pose_override_and_lower_part_removal();
+	test_layered_overlapping_part_removal_reuses_current_spec();
+	test_layered_class_blocks_deeper_definition_on_removal();
+	test_layered_inactive_lower_part_removal_deletes_current_spec();
+	test_layered_lower_connection_disconnect();
+	test_stronger_local_spec_rejects_graph_mutation();
 	test_resync_cross_env_connection_stays_unrealized();
 	test_resync_unrealized_connection_deleted_cleans_state();
 	test_add_part_graph_to_usd();
@@ -2326,14 +3433,16 @@ int main() {
 	test_unrealized_helpers_for_managed_connection_only();
 	test_remove_part_with_unrealized_connection();
 	test_connect_and_disconnect_realized_view_api();
-	test_connect_invalid_interfaces_returns_nullopt();
-	test_connect_cross_env_returns_nullopt_without_pose_changes();
+	test_connect_invalid_interfaces_returns_error();
+	test_connect_cross_env_returns_error_without_pose_changes();
 	test_rejected_aligned_connect_preserves_poses();
 	test_connect_align_move_hole_component();
 	test_connect_align_move_stud_component();
 	test_connect_align_policy_none_preserves_env_poses();
-	test_disconnect_nonexistent_or_unmanaged_returns_false();
+	test_disconnect_unknown_id_or_unmanaged_returns_false();
 	test_usd_graph_view_set_component_pose_env_local_single_part();
+	test_usd_graph_pose_preserves_float_orient_precision();
+	test_set_attr_throws_on_incompatible_existing_type();
 	test_usd_graph_view_set_component_pose_env_local_two_parts_connected();
 	test_usd_graph_view_part_pose_env_local_single_part();
 	test_usd_graph_view_part_pose_env_local_two_parts_connected();
@@ -2343,7 +3452,19 @@ int main() {
 	test_usd_graph_view_connect_disconnect_and_errors();
 	test_usd_graph_view_connect_allows_consistent_cycle_edge();
 	test_usd_graph_view_connect_preserves_topology_errors();
-	test_usd_lego_graph_hooks_part_added_and_get_set();
-	test_usd_lego_graph_hooks_connection_lifecycle();
+	test_raw_allocator_projection_waits_for_outer_change_block();
+	test_managed_allocation_avoids_loaded_layer_collisions();
+	test_part_root_rejects_non_rigid_and_reset_xforms();
+	test_projection_eligibility_matches_default_traversal();
+	test_collider_order_is_part_identity();
+	test_environment_membership_is_exact();
+	test_env_roots_changed_info_updates_world_pose_without_part_id_churn();
+	test_meters_per_unit_refreshes_cached_pose_without_id_churn();
+	test_managed_part_removal_preserves_unmanaged_connection_spec();
+	test_topology_blocked_connections_retry_on_notice();
+	test_notice_sync_is_local();
+	test_graph_calls_are_synchronous_inside_outer_change_block();
+	test_usd_graph_hooks_part_added_and_get_set();
+	test_usd_graph_hooks_connection_lifecycle();
 	return 0;
 }

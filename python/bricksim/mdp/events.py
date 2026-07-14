@@ -110,18 +110,17 @@ def reset_scene_to_default_no_kinematic_vel(
 
 
 def reset_bricksim_managed(env: ManagerBasedEnv, env_ids: torch.Tensor) -> None:
-    """Deallocate all BrickSim-managed runtime objects for the selected environments.
+    """Clear managed specs in the current USD edit-target layer.
 
-    BrickSim maintains a native allocator for managed LEGO parts and
-    connections keyed by environment id. This event clears all such managed
-    objects for each selected environment id.
+    For each selected environment, this removes managed part and connection
+    specs authored in the current edit-target layer. Managed objects authored in
+    weaker layers may consequently become visible.
 
     Args:
         env: The Isaac Lab environment. This parameter is unused by the
             implementation and exists only to match the Isaac Lab event-term
             calling convention.
-        env_ids: Environment ids whose managed BrickSim state should be
-            cleared.
+        env_ids: Environment IDs to clear in the current edit-target layer.
     """
     del env
     if env_ids.device.type != "cpu":

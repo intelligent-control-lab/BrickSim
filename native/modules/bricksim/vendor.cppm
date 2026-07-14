@@ -61,6 +61,7 @@ __attribute__((visibility("hidden"))) float sqrtf(float x) noexcept {
 
 #include <pxr/usd/kind/registry.h>
 #include <pxr/usd/sdf/attributeSpec.h>
+#include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/sdf/pathTable.h>
 #include <pxr/usd/sdf/primSpec.h>
@@ -427,6 +428,7 @@ using pxr::SdfAttributeSpecHandle;
 using pxr::SdfChangeBlock;
 using pxr::SdfCreatePrimInLayer;
 using pxr::SdfFieldKeys;
+using pxr::SdfLayer;
 using pxr::SdfLayerHandle;
 using pxr::SdfPath;
 using pxr::SdfPathTable;

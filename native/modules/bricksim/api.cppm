@@ -9,6 +9,7 @@ import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
 import bricksim.core.pose_capabilities;
 import bricksim.core.connections;
+import bricksim.core.env_capabilities;
 import bricksim.physx.assembly;
 import bricksim.physx.breakage;
 import bricksim.physx.physics_graph;
@@ -114,7 +115,7 @@ TransformTuple transform_to_arrays(const Transformd &T) {
 }
 
 export PathStr allocate_brick_part(const std::array<BrickUnit, 3> &dimensions,
-                                   const BrickColor &color, std::int64_t env_id,
+                                   const BrickColor &color, EnvId env_id,
                                    const std::optional<QuatArray> &rot,
                                    const std::optional<PosArray> &pos) {
 	BrickPart part{dimensions[0], dimensions[1], dimensions[2], color};
@@ -125,7 +126,9 @@ export PathStr allocate_brick_part(const std::array<BrickUnit, 3> &dimensions,
 		    "Failed to allocate brick part of dimensions {}x{}x{} in env {}",
 		    dimensions[0], dimensions[1], dimensions[2], env_id));
 	}
-	const auto &[pid, path] = *added;
+	PartId pid = *added;
+	pxr::SdfPath path =
+	    usd_topology().parts().template key_of<pxr::SdfPath>(pid);
 	if (rot || pos) {
 		Transformd T_env_part = transform_from_arrays(rot, pos);
 		TopologyView view{usd_graph()};
@@ -144,8 +147,11 @@ allocate_unmanaged_brick_part(const std::array<BrickUnit, 3> &dimensions,
 	        pxr::SdfPath{path}, part);
 }
 
+// Deallocates one realized managed part selected by its Sdf path.
 export bool deallocate_part(const PathStr &part_path) {
-	return usd_graph().remove_part(pxr::SdfPath{part_path});
+	const PartId *pid = usd_topology().parts().template find_key<PartId>(
+	    pxr::SdfPath{part_path});
+	return pid && usd_graph().remove_part(*pid);
 }
 
 export TransformTuple compute_graph_transform(const PathStr &a_path,
@@ -222,20 +228,26 @@ export PathStr create_connection(const PathStr &stud_path, InterfaceId stud_if,
 }
 
 export bool deallocate_connection(const PathStr &connection_path) {
-	return usd_graph().disconnect(pxr::SdfPath{connection_path});
+	const ConnSegId *csid =
+	    usd_topology().connection_segments().template find_key<ConnSegId>(
+	        pxr::SdfPath{connection_path});
+	return csid && TopologyView{usd_graph()}.disconnect(*csid);
 }
 
-export bool deallocate_all_managed(std::int64_t env_id) {
+// Clears managed parts and connections authored in the current edit-target
+// layer for one environment. Returns false if that layer has no managed root;
+// weaker-layer managed objects may become visible.
+export bool deallocate_all_managed(EnvId env_id) {
 	return usd_graph().allocator().deallocate_managed_all(env_id);
 }
 
-export nlohmann::ordered_json export_lego(std::int64_t env_id) {
+export nlohmann::ordered_json export_lego(EnvId env_id) {
 	return LegoRuntime::Serializer{}.export_usd_graph(usd_graph(), env_id);
 }
 
 export std::tuple<std::unordered_map<std::int64_t, PathStr>,
                   std::unordered_map<std::int64_t, PathStr>>
-import_lego(const nlohmann::ordered_json &json, std::int64_t env_id,
+import_lego(const nlohmann::ordered_json &json, EnvId env_id,
             const std::optional<QuatArray> &ref_rot,
             const std::optional<PosArray> &ref_pos) {
 	Transformd T_env_ref = transform_from_arrays(ref_rot, ref_pos);
@@ -518,7 +530,7 @@ export struct ConnectionInfo {
 	InterfaceId hole_ifid;
 	std::array<int, 2> offset;
 	int yaw;
-	std::int64_t env_id;
+	EnvId env_id;
 	PartId usd_stud_pid;
 	PartId usd_hole_pid;
 	PathStr stud_path;
@@ -729,8 +741,12 @@ export bool get_sync_to_usd() {
 	return LegoRuntime::instance().get_sync_to_usd();
 }
 
+// Reauthors brick prototypes in the current edit-target layer after releasing
+// any active physical projection, then rebuilds that projection from USD. This
+// resets transient physics state and must run outside caller-owned Sdf change
+// blocks.
 export void update_part_prototypes() {
-	usd_graph().update_part_prototypes();
+	lego_world().update_part_prototypes();
 }
 
 export using PhysicsStepProfiling = bricksim::PhysicsStepProfiling;

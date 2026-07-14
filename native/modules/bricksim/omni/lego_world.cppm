@@ -4,6 +4,7 @@ import std;
 import bricksim.core.connection_edit_capabilities;
 import bricksim.physx.assembly;
 import bricksim.physx.breakage;
+import bricksim.usd.author;
 import bricksim.usd.usd_graph;
 import bricksim.omni.usd_physics_bridge;
 import bricksim.utils.type_list;
@@ -131,6 +132,31 @@ class LegoWorld<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 
 	bool is_simulation_active() const {
 		return px_scene_ != nullptr;
+	}
+
+	// Reauthors every supported prototype family in the current edit-target
+	// layer, releasing and rebuilding any active physical projection. Must run
+	// outside caller-owned Sdf change blocks; rebuilding resets transient state.
+	void update_part_prototypes()
+	    requires(PrototypePartAuthorLike<PAs> || ...)
+	{
+		bool reload_physics = is_simulation_active();
+		if (reload_physics) {
+			omni_px_->releasePhysicsObjects();
+		}
+
+		AuthoringContext context{stage_};
+		(
+		    [&]<class PA>(PA author) {
+			    if constexpr (PrototypePartAuthorLike<PA>) {
+				    author.update_prototypes(context);
+			    }
+		    }(PAs{}),
+		    ...);
+
+		if (reload_physics) {
+			omni_px_->forceLoadPhysicsFromUSD();
+		}
 	}
 
 	AssemblyThresholds get_assembly_thresholds() const {

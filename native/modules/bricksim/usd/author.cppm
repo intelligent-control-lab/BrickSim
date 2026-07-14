@@ -20,14 +20,29 @@ namespace bricksim {
 
 // ==== Parts ====
 
+// Sdf-only inputs for part and connection authors. `metrics` converts SI
+// values to the stage units represented by `layer`; composed stage reads are
+// deliberately unavailable while an outer SdfChangeBlock may be active.
+export struct AuthoringContext {
+	AuthoringContext(pxr::SdfLayerHandle layer, MetricSystem metrics)
+	    : layer{std::move(layer)}, metrics{std::move(metrics)} {}
+
+	explicit AuthoringContext(const pxr::UsdStageRefPtr &stage)
+	    : AuthoringContext{stage->GetEditTarget().GetLayer(),
+	                       MetricSystem{stage}} {}
+
+	pxr::SdfLayerHandle layer;
+	MetricSystem metrics;
+};
+
 export template <class T>
 concept PartAuthor =
     requires {
 	    typename T::PartType;
 	    requires PartLike<typename T::PartType>;
-    } && requires(T t, const pxr::UsdStageRefPtr &stage,
+    } && requires(T t, const AuthoringContext &context,
                   const pxr::SdfPath &path, const typename T::PartType &part) {
-	    { t(stage, path, part) } -> std::same_as<InterfaceCollidersVector>;
+	    { t(context, path, part) } -> std::same_as<InterfaceCollidersVector>;
     };
 
 export template <class T, class P>
@@ -42,8 +57,8 @@ concept PartPrototypeNaming =
 
 export template <class T>
 concept PrototypePartAuthorLike =
-    PartAuthor<T> && requires(T t, const pxr::UsdStageRefPtr &stage) {
-	    { t.update_prototypes(stage) };
+    PartAuthor<T> && requires(T t, const AuthoringContext &context) {
+	    { t.update_prototypes(context) } -> std::same_as<void>;
     };
 
 const pxr::SdfPath PrototypesPath{"/_Prototypes"};
@@ -53,13 +68,12 @@ struct PrototypePartAuthor {
   public:
 	using PartType = typename PA::PartType;
 
-	InterfaceCollidersVector operator()(const pxr::UsdStageRefPtr &stage,
+	InterfaceCollidersVector operator()(const AuthoringContext &context,
 	                                    const pxr::SdfPath &path,
 	                                    const PartType &part) {
-		auto layer = stage->GetEditTarget().GetLayer();
 		pxr::SdfChangeBlock _changes;
-		auto class_path = ensure_prototype(stage, part);
-		auto prim = pxr::SdfCreatePrimInLayer(layer, path);
+		auto class_path = ensure_prototype(context, part);
+		auto prim = pxr::SdfCreatePrimInLayer(context.layer, path);
 		prim->SetSpecifier(pxr::SdfSpecifierDef);
 		auto inherits_list = prim->GetInheritPathList();
 		inherits_list.ClearEditsAndMakeExplicit();
@@ -67,10 +81,14 @@ struct PrototypePartAuthor {
 		return PN{}.get_colliders(part, path);
 	}
 
-	void update_prototypes(const pxr::UsdStageRefPtr &stage) {
+	// Reauthors recognized prototype roots in this layer. Call only outside a
+	// caller-owned SdfChangeBlock and after releasing any physical projection
+	// that uses these prototypes; runtime code should use
+	// api::update_part_prototypes(), which coordinates that lifecycle.
+	void update_prototypes(const AuthoringContext &context) {
+		// Weaker-layer prototypes and descendants are outside this operation.
 		pxr::SdfChangeBlock _changes;
-		auto layer = stage->GetEditTarget().GetLayer();
-		auto prototypes_root = layer->GetPrimAtPath(PrototypesPath);
+		auto prototypes_root = context.layer->GetPrimAtPath(PrototypesPath);
 		if (!prototypes_root) {
 			return;
 		}
@@ -81,26 +99,28 @@ struct PrototypePartAuthor {
 				continue;
 			}
 			pxr::SdfPath prototype_path = prototype->GetPath();
-			prototype->SetNameChildren({});
-			PA{}(stage, prototype_path, *part);
+			prototypes_root->RemoveNameChild(prototype);
+			PA{}(context, prototype_path, *part);
+			context.layer->GetPrimAtPath(prototype_path)
+			    ->SetSpecifier(pxr::SdfSpecifierClass);
 			log_info("Updated prototype {}", prototype_path.GetAsString());
 		}
 	}
 
   private:
-	pxr::SdfPath ensure_prototype(const pxr::UsdStageRefPtr &stage,
+	pxr::SdfPath ensure_prototype(const AuthoringContext &context,
 	                              const PartType &part) {
-		auto layer = stage->GetEditTarget().GetLayer();
-		if (!layer->GetPrimAtPath(PrototypesPath)) {
-			auto class_root = pxr::SdfCreatePrimInLayer(layer, PrototypesPath);
+		if (!context.layer->GetPrimAtPath(PrototypesPath)) {
+			auto class_root =
+			    pxr::SdfCreatePrimInLayer(context.layer, PrototypesPath);
 			class_root->SetSpecifier(pxr::SdfSpecifierDef);
 			class_root->SetTypeName(pxr::UsdGeomTokens->Scope);
 		}
 		auto proto_name = PN{}.get_name(part);
 		auto proto_path = PrototypesPath.AppendChild(pxr::TfToken(proto_name));
-		if (!layer->GetPrimAtPath(proto_path)) {
-			PA{}(stage, proto_path, part);
-			auto proto_prim = layer->GetPrimAtPath(proto_path);
+		if (!context.layer->GetPrimAtPath(proto_path)) {
+			PA{}(context, proto_path, part);
+			auto proto_prim = context.layer->GetPrimAtPath(proto_path);
 			if (!proto_prim) {
 				throw std::runtime_error(
 				    std::format("Failed to create prototype prim at path {}",
@@ -151,10 +171,11 @@ void setup_mass_properties(const MetricSystem &metrics,
 export struct SimpleBrickAuthor {
 	using PartType = BrickPart;
 
-	InterfaceCollidersVector operator()(const pxr::UsdStageRefPtr &stage,
+	InterfaceCollidersVector operator()(const AuthoringContext &context,
 	                                    const pxr::SdfPath &root_path,
 	                                    const BrickPart &part) {
-		MetricSystem metrics(stage);
+		const pxr::SdfLayerHandle &layer = context.layer;
+		const MetricSystem &metrics = context.metrics;
 		std::array<BrickUnit, 3> dimensions{part.L(), part.W(), part.H()};
 		std::array<double, 3> realDimensions{
 		    dimensions[0] * BrickUnitLength,
@@ -163,7 +184,6 @@ export struct SimpleBrickAuthor {
 		};
 		BrickColor color = part.color();
 
-		auto layer = stage->GetEditTarget().GetLayer();
 		pxr::SdfChangeBlock _changes;
 
 		auto root = pxr::SdfCreatePrimInLayer(layer, root_path);
@@ -525,14 +545,13 @@ export using PrototypeBrickAuthor =
 static_assert(PartAuthor<PrototypeBrickAuthor>);
 
 // ==== Connections ====
-export void author_connection(const pxr::UsdStageRefPtr &stage,
+export void author_connection(const AuthoringContext &context,
                               const pxr::SdfPath &path,
                               const pxr::SdfPath &stud, InterfaceId stud_if,
                               const pxr::SdfPath &hole, InterfaceId hole_if,
                               const ConnectionSegment &conn_seg) {
-	auto layer = stage->GetEditTarget().GetLayer();
 	pxr::SdfChangeBlock _changes;
-	auto prim = pxr::SdfCreatePrimInLayer(layer, path);
+	auto prim = pxr::SdfCreatePrimInLayer(context.layer, path);
 	prim->SetSpecifier(pxr::SdfSpecifierDef);
 	prim->SetTypeName(LegoTokens->Connection);
 	SetRelationship(prim, LegoTokens->ConnStud, stud);

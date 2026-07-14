@@ -1,6 +1,7 @@
 export module bricksim.usd.allocator;
 
 import std;
+import bricksim.core.env_capabilities;
 import bricksim.core.parts;
 import bricksim.core.connections;
 import bricksim.usd.author;
@@ -20,6 +21,89 @@ const pxr::TfToken kManaged("managed");
 const pxr::TfToken kParts("Parts");
 const pxr::TfToken kConns("Conns");
 
+// Returns the allocator-owned managed subtree root for an environment.
+export pxr::SdfPath path_for_managed_root(EnvId env_id) {
+	return path_for_env(env_id).AppendChild(kManaged);
+}
+
+// Returns the allocator-owned managed group path for an environment.
+export pxr::SdfPath path_for_managed_group(EnvId env_id,
+                                           const pxr::TfToken &group) {
+	return path_for_managed_root(env_id).AppendChild(group);
+}
+
+// Returns the canonical parent path for managed part specs in an environment.
+export pxr::SdfPath path_for_managed_parts(EnvId env_id) {
+	return path_for_managed_group(env_id, kParts);
+}
+
+// Returns the canonical parent path for managed connection specs in an
+// environment.
+export pxr::SdfPath path_for_managed_conns(EnvId env_id) {
+	return path_for_managed_group(env_id, kConns);
+}
+
+// Validates prim authoring in the current edit target against ordinary local
+// session/root sublayers using only Sdf reads. Returns whether deleting the
+// current spec would reveal an active weaker concrete definition; managed-path
+// composition arcs, layer muting, and reordered or expression-based sublayers
+// are outside this contract.
+export bool validate_prim_authoring(const pxr::UsdStageRefPtr &stage,
+                                    const pxr::SdfPath &path) {
+	pxr::SdfLayerHandle edit_layer = stage->GetEditTarget().GetLayer();
+	bool edit_layer_seen = false;
+	bool stronger_spec_seen = false;
+	std::optional<bool> weaker_concrete_definition;
+	std::optional<bool> weaker_active;
+
+	auto inspect_layer = [&](this auto &self,
+	                         const pxr::SdfLayerHandle &layer) -> void {
+		if (!layer) {
+			return;
+		}
+
+		if (layer == edit_layer) {
+			edit_layer_seen = true;
+		} else if (pxr::SdfPrimSpecHandle prim = layer->GetPrimAtPath(path)) {
+			if (!edit_layer_seen) {
+				stronger_spec_seen = true;
+			} else {
+				if (!weaker_concrete_definition.has_value()) {
+					if (prim->GetSpecifier() == pxr::SdfSpecifierDef) {
+						weaker_concrete_definition = true;
+					} else if (prim->GetSpecifier() == pxr::SdfSpecifierClass) {
+						weaker_concrete_definition = false;
+					}
+				}
+				if (!weaker_active.has_value() && prim->HasActive()) {
+					weaker_active = prim->GetActive();
+				}
+			}
+		}
+
+		for (const std::string &sublayer_path : layer->GetSubLayerPaths()) {
+			pxr::SdfLayerHandle sublayer =
+			    pxr::SdfLayer::FindRelativeToLayer(layer, sublayer_path);
+			if (sublayer) {
+				self(sublayer);
+			}
+		}
+	};
+
+	inspect_layer(stage->GetSessionLayer());
+	inspect_layer(stage->GetRootLayer());
+	if (!edit_layer_seen) {
+		throw std::runtime_error(
+		    "Prim authoring requires a local Sdf edit-target layer");
+	}
+	if (stronger_spec_seen) {
+		throw std::runtime_error(
+		    std::format("Edit target is not strongest at {}", path.GetText()));
+	}
+	return weaker_concrete_definition.value_or(false) &&
+	       weaker_active.value_or(true);
+}
+
 export class LegoAllocator {
   public:
 	explicit LegoAllocator(pxr::UsdStageRefPtr stage)
@@ -27,10 +111,11 @@ export class LegoAllocator {
 
 	template <PartAuthor PA>
 	std::tuple<pxr::SdfPath, InterfaceCollidersVector>
-	allocate_part_managed(std::int64_t env_id,
-	                      const typename PA::PartType &part) {
-		auto path = allocate_part_path(env_id);
-		auto colliders = PA{}(stage_, path, part);
+	allocate_part_managed(EnvId env_id, const typename PA::PartType &part) {
+		AuthoringContext context{stage_};
+		pxr::SdfChangeBlock _changes;
+		pxr::SdfPath path = allocate_part_path(context.layer, env_id);
+		InterfaceCollidersVector colliders = PA{}(context, path, part);
 		return {path, colliders};
 	}
 
@@ -43,7 +128,16 @@ export class LegoAllocator {
 			throw std::invalid_argument(
 			    "Cannot allocate unmanaged part outside of an environment.");
 		}
-		auto colliders = PA{}(stage_, path, part);
+		if (path == path_for_env(*env_id) ||
+		    path == path_for_managed_root(*env_id) ||
+		    path == path_for_managed_parts(*env_id) ||
+		    path == path_for_managed_conns(*env_id)) [[unlikely]] {
+			throw std::invalid_argument(
+			    "Cannot allocate unmanaged part at a structural path.");
+		}
+		AuthoringContext context{stage_};
+		pxr::SdfChangeBlock _changes;
+		InterfaceCollidersVector colliders = PA{}(context, path, part);
 		return {path, colliders};
 	}
 
@@ -61,8 +155,11 @@ export class LegoAllocator {
 			    "environments.");
 		}
 		auto env_id = stud_env.value();
-		auto path = allocate_conn_path(env_id);
-		author_connection(stage_, path, stud, stud_if, hole, hole_if, conn_seg);
+		AuthoringContext context{stage_};
+		pxr::SdfChangeBlock _changes;
+		pxr::SdfPath path = allocate_conn_path(context.layer, env_id);
+		author_connection(context, path, stud, stud_if, hole, hole_if,
+		                  conn_seg);
 		return path;
 	}
 
@@ -80,21 +177,45 @@ export class LegoAllocator {
 			    "Cannot allocate connection between interfaces in different "
 			    "environments.");
 		}
-		author_connection(stage_, conn_path, stud, stud_if, hole, hole_if,
+		if (conn_path == path_for_env(*conn_env) ||
+		    conn_path == path_for_managed_root(*conn_env) ||
+		    conn_path == path_for_managed_parts(*conn_env) ||
+		    conn_path == path_for_managed_conns(*conn_env)) [[unlikely]] {
+			throw std::invalid_argument(
+			    "Cannot allocate unmanaged connection at a structural path.");
+		}
+		AuthoringContext context{stage_};
+		pxr::SdfChangeBlock _changes;
+		author_connection(context, conn_path, stud, stud_if, hole, hole_if,
 		                  conn_seg);
 	}
 
 	bool deallocate_managed_part(const pxr::SdfPath &path) {
-		return deallocate_managed(path, kParts);
+		pxr::SdfLayerHandle layer = stage_->GetEditTarget().GetLayer();
+		std::optional<EnvId> env_id = env_id_from_path(path);
+		if (!env_id) {
+			return false;
+		}
+		pxr::SdfChangeBlock _changes;
+		return deallocate_managed(layer, path, path_for_managed_parts(*env_id));
 	}
 
 	bool deallocate_managed_conn(const pxr::SdfPath &path) {
-		return deallocate_managed(path, kConns);
+		pxr::SdfLayerHandle layer = stage_->GetEditTarget().GetLayer();
+		std::optional<EnvId> env_id = env_id_from_path(path);
+		if (!env_id) {
+			return false;
+		}
+		pxr::SdfChangeBlock _changes;
+		return deallocate_managed(layer, path, path_for_managed_conns(*env_id));
 	}
 
-	bool deallocate_managed_all(std::int64_t env_id) {
-		auto layer = stage_->GetEditTarget().GetLayer();
-		auto managed_root = get_managed_root(env_id);
+	// Clears the managed-root children authored in the current edit-target
+	// layer. Returns false if that layer has no managed root; weaker-layer
+	// managed objects may become visible.
+	bool deallocate_managed_all(EnvId env_id) {
+		pxr::SdfLayerHandle layer = stage_->GetEditTarget().GetLayer();
+		pxr::SdfPath managed_root = path_for_managed_root(env_id);
 		auto managed_root_prim = layer->GetPrimAtPath(managed_root);
 		if (!managed_root_prim) {
 			return false;
@@ -107,30 +228,34 @@ export class LegoAllocator {
   private:
 	pxr::UsdStageRefPtr stage_;
 
-	bool deallocate_managed(const pxr::SdfPath &path,
-	                        const pxr::TfToken &group) {
-		auto env_id = env_id_from_path(path);
-		if (!env_id.has_value()) [[unlikely]] {
-			return false;
-		}
-		auto managed_group = get_managed_group(env_id.value(), group);
+	// Removes one path owned by `managed_group` from local composition, masking
+	// a weaker concrete definition only when physical deletion would reveal it.
+	bool deallocate_managed(const pxr::SdfLayerHandle &layer,
+	                        const pxr::SdfPath &path,
+	                        const pxr::SdfPath &managed_group) {
 		if (!path.HasPrefix(managed_group)) [[unlikely]] {
 			return false;
 		}
-		auto layer = stage_->GetEditTarget().GetLayer();
-		if (auto prim = layer->GetPrimAtPath(path)) {
-			if (auto parent = prim->GetNameParent()) [[likely]] {
-				pxr::SdfChangeBlock _changes;
-				parent->RemoveNameChild(prim);
-				return true;
+
+		bool weaker_concrete_definition = validate_prim_authoring(stage_, path);
+		pxr::SdfPrimSpecHandle prim = layer->GetPrimAtPath(path);
+		if (weaker_concrete_definition) {
+			if (!prim) {
+				prim = pxr::SdfCreatePrimInLayer(layer, path);
 			}
+			prim->SetActive(false);
+			return true;
 		}
-		return false;
+		if (!prim) {
+			return false;
+		}
+		prim->GetNameParent()->RemoveNameChild(prim);
+		return true;
 	}
 
-	pxr::SdfPath ensure_managed_root(std::int64_t env_id) {
-		auto layer = stage_->GetEditTarget().GetLayer();
-		auto managed_root = get_managed_root(env_id);
+	pxr::SdfPath ensure_managed_root(const pxr::SdfLayerHandle &layer,
+	                                 EnvId env_id) {
+		pxr::SdfPath managed_root = path_for_managed_root(env_id);
 		if (layer->GetPrimAtPath(managed_root)) [[likely]] {
 			return managed_root;
 		}
@@ -142,16 +267,15 @@ export class LegoAllocator {
 		return managed_root;
 	}
 
-	pxr::SdfPath ensure_managed_group(std::int64_t env_id,
-	                                  const pxr::TfToken &group) {
-		auto layer = stage_->GetEditTarget().GetLayer();
-		auto managed_group = get_managed_group(env_id, group);
+	pxr::SdfPath ensure_managed_group(const pxr::SdfLayerHandle &layer,
+	                                  EnvId env_id,
+	                                  const pxr::SdfPath &managed_group) {
 		if (layer->GetPrimAtPath(managed_group)) [[likely]] {
 			return managed_group;
 		}
 
 		pxr::SdfChangeBlock _changes;
-		auto managed_root = ensure_managed_root(env_id);
+		auto managed_root = ensure_managed_root(layer, env_id);
 		auto managed_group_prim =
 		    pxr::SdfCreatePrimInLayer(layer, managed_group);
 		managed_group_prim->SetSpecifier(pxr::SdfSpecifierDef);
@@ -159,31 +283,23 @@ export class LegoAllocator {
 		return managed_group;
 	}
 
-	pxr::SdfPath get_managed_root(std::int64_t env_id) {
-		return path_for_env(env_id).AppendChild(kManaged);
+	pxr::SdfPath allocate_part_path(const pxr::SdfLayerHandle &layer,
+	                                EnvId env_id) {
+		return allocate_path(layer, LegoStateNextPartIdProp,
+		                     path_for_managed_parts(env_id), "Part_{}", env_id);
 	}
 
-	pxr::SdfPath get_managed_group(std::int64_t env_id,
-	                               const pxr::TfToken &group) {
-		return get_managed_root(env_id).AppendChild(group);
+	pxr::SdfPath allocate_conn_path(const pxr::SdfLayerHandle &layer,
+	                                EnvId env_id) {
+		return allocate_path(layer, LegoStateNextConnIdProp,
+		                     path_for_managed_conns(env_id), "Conn_{}", env_id);
 	}
 
-	pxr::SdfPath allocate_part_path(std::int64_t env_id) {
-		return allocate_path(LegoStateNextPartIdProp, kParts, "Part_{}",
-		                     env_id);
-	}
-
-	pxr::SdfPath allocate_conn_path(std::int64_t env_id) {
-		return allocate_path(LegoStateNextConnIdProp, kConns, "Conn_{}",
-		                     env_id);
-	}
-
-	pxr::SdfPath allocate_path(const pxr::SdfPath &id_prop,
-	                           const pxr::TfToken &group,
+	pxr::SdfPath allocate_path(const pxr::SdfLayerHandle &layer,
+	                           const pxr::SdfPath &id_prop,
+	                           const pxr::SdfPath &managed_group,
 	                           std::format_string<std::int64_t> fname,
-	                           std::int64_t env_id) {
-		auto layer = stage_->GetEditTarget().GetLayer();
-		pxr::SdfChangeBlock _changes;
+	                           EnvId env_id) {
 
 		std::int64_t next_id;
 		auto attr = layer->GetAttributeAtPath(id_prop);
@@ -202,15 +318,23 @@ export class LegoAllocator {
 			next_id = 0;
 		}
 
-		pxr::SdfPath parent = ensure_managed_group(env_id, group);
+		pxr::SdfPath parent =
+		    ensure_managed_group(layer, env_id, managed_group);
+		// Allocators can target different layers at the same scene path. Inspect
+		// their Sdf specs directly because a caller-owned change block can leave
+		// every downstream UsdStage stale.
+		auto loaded_layers = pxr::SdfLayer::GetLoadedLayers();
 		pxr::SdfPath path;
-		while (layer->GetPrimAtPath(
-		    path = parent.AppendChild(
-		        pxr::TfToken(std::format(fname, std::int64_t{next_id}))))) {
+		do {
+			path = parent.AppendChild(
+			    pxr::TfToken(std::format(fname, std::int64_t{next_id})));
 			next_id++;
-		}
+		} while (std::ranges::any_of(
+		    loaded_layers, [&path](const pxr::SdfLayerHandle &loaded_layer) {
+			    return loaded_layer->GetPrimAtPath(path);
+		    }));
 
-		if (!attr->SetDefaultValue(pxr::VtValue(next_id + 1))) [[unlikely]] {
+		if (!attr->SetDefaultValue(pxr::VtValue(next_id))) [[unlikely]] {
 			throw std::runtime_error("Failed to update next_id.");
 		}
 		return path;

@@ -9,6 +9,7 @@ import bricksim.utils.transforms;
 
 namespace bricksim {
 
+// Environment IDs are nonnegative except for the root-environment sentinel.
 export using EnvId = std::int64_t;
 export constexpr EnvId RootEnvId = -1;
 

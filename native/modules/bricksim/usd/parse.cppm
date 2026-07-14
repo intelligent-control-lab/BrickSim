@@ -18,6 +18,9 @@ namespace bricksim {
 export template <PartLike P>
 using PartPrimParseResult = std::pair<P, InterfaceCollidersVector>;
 
+// Part recognition and data are root-local and must not depend on resolved
+// asset paths because resolver-only invalidations are not projected. Returned
+// collider paths are stable locators and need not resolve to composed prims.
 export template <class T>
 concept PartParser = requires {
 	typename T::PartType;
@@ -25,8 +28,7 @@ concept PartParser = requires {
 } && requires(T t, const pxr::UsdPrim &prim) {
 	{
 		t(prim)
-	} -> std::convertible_to<
-	    std::optional<PartPrimParseResult<typename T::PartType>>>;
+	} -> std::same_as<std::optional<PartPrimParseResult<typename T::PartType>>>;
 };
 
 export class BrickParser {
@@ -55,20 +57,15 @@ export class BrickParser {
 			return std::nullopt;
 		}
 
-		auto hole_collider_prim = prim.GetChild(LegoTokens->BodyCollider);
-		auto stud_collider_prim = prim.GetChild(LegoTokens->TopCollider);
-		if (!hole_collider_prim || !stud_collider_prim) {
-			return std::nullopt;
-		}
-
 		BrickUnit L = dimensions_gf[0];
 		BrickUnit W = dimensions_gf[1];
 		PlateUnit H = dimensions_gf[2];
 		BrickColor brick_color = as<BrickColor>(color_gf);
 		BrickPart part(L, W, H, brick_color);
+		const pxr::SdfPath &path = prim.GetPath();
 		InterfaceCollidersVector colliders{
-		    {BrickPart::HoleId, hole_collider_prim.GetPath()},
-		    {BrickPart::StudId, stud_collider_prim.GetPath()},
+		    {BrickPart::HoleId, path.AppendChild(LegoTokens->BodyCollider)},
+		    {BrickPart::StudId, path.AppendChild(LegoTokens->TopCollider)},
 		};
 		return {{part, colliders}};
 	}

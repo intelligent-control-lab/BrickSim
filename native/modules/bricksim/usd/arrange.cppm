@@ -1,6 +1,7 @@
 export module bricksim.usd.arrange;
 
 import std;
+import bricksim.core.env_capabilities;
 import bricksim.core.topology;
 import bricksim.core.pose_capabilities;
 import bricksim.core.topology_graph;
@@ -110,9 +111,9 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 	pack2d::Bin bin{Nx, Ny};
 
 	// Determine environment id, ensure all parts are in the same env
-	std::optional<std::int64_t> env_id;
+	std::optional<EnvId> env_id;
 	auto ensure_env = [&](PartId pid) {
-		std::int64_t e = view.part_env_id(pid);
+		EnvId e = view.part_env_id(pid);
 		if (env_id) {
 			if (e != *env_id) {
 				throw std::runtime_error(std::format(
@@ -144,7 +145,7 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 		// Whether the structure is valid for packing
 		bool valid;
 
-		std::optional<Transformd> arranged_T_env_s;
+		std::optional<Transformd> T_env_s_arranged;
 	};
 	std::vector<ComponentInfo> components;
 	std::unordered_map<std::int32_t, StructureInfo> structures;
@@ -194,7 +195,7 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 			        .bbox = {.min = {inf, inf, inf}, .max = {-inf, -inf, -inf}},
 			        .T_env_s = T_env_u,
 			        .valid = false,
-			        .arranged_T_env_s = std::nullopt,
+			        .T_env_s_arranged = std::nullopt,
 			    });
 			if (!inserted) {
 				throw std::runtime_error(
@@ -321,21 +322,21 @@ arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
 		t.head<2>() = target_center_xy - (q * local_center).head<2>();
 		t.z() = region.z - structure.bbox.min.z();
 
-		structure.arranged_T_env_s = {q, t};
+		structure.T_env_s_arranged = {q, t};
 	}
 
 	// Apply arranged transforms to parts
 	ArrangeResult result;
 	for (ComponentInfo &cc : components) {
 		StructureInfo &structure = structures.at(cc.structure_id);
-		if (!structure.arranged_T_env_s) {
+		if (!structure.T_env_s_arranged) {
 			// Structure was not packed
 			result.not_placed.insert(result.not_placed.end(),
 			                         cc.arranged_part_ids.begin(),
 			                         cc.arranged_part_ids.end());
 			continue;
 		}
-		Transformd T_env_s = *structure.arranged_T_env_s;
+		Transformd T_env_s = *structure.T_env_s_arranged;
 		Transformd T_env_root = T_env_s * cc.T_s_root;
 		view.template set_component_pose<Frame::EnvLocal>(cc.root_pid,
 		                                                  T_env_root);
@@ -370,7 +371,7 @@ compute_regions_to_avoid(const pxr::UsdStageRefPtr &stage,
 	std::vector<BBox2d> zones;
 	zones.reserve(obstacle_paths.size());
 
-	std::optional<std::int64_t> env_id;
+	std::optional<EnvId> env_id;
 	pxr::UsdPrim env_prim;
 
 	for (const pxr::SdfPath &path : obstacle_paths) {
@@ -427,7 +428,7 @@ compute_regions_to_avoid(const pxr::UsdStageRefPtr &stage,
 }
 
 export struct WorkspaceConfig {
-	std::int64_t env_id{kNoEnv};
+	EnvId env_id{RootEnvId};
 	Eigen::Vector3d bbox_min{0.0, 0.0, 0.0};
 	Eigen::Vector3d bbox_max{0.0, 0.0, 0.0};
 	double clearance_xy{0.008};
@@ -463,7 +464,7 @@ export struct WorkspaceConfig {
 			return std::nullopt;
 		}
 		pxr::SdfPath prim_path = prim.GetPath();
-		std::optional<std::int64_t> env_id = env_id_from_path(prim_path);
+		std::optional<EnvId> env_id = env_id_from_path(prim_path);
 		if (!env_id) {
 			return std::nullopt;
 		}

@@ -7,12 +7,12 @@ import bricksim.core.units;
 import bricksim.core.topology;
 import bricksim.core.connections;
 import bricksim.core.connection_edit_capabilities;
+import bricksim.core.env_capabilities;
 import bricksim.core.pose_capabilities;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
 import bricksim.usd.usd_graph;
 import bricksim.utils.type_list;
-import bricksim.utils.usd_envs;
 import bricksim.utils.conversions;
 import bricksim.utils.transforms;
 import bricksim.utils.c4_rotation;
@@ -270,12 +270,12 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 		    g, [&](PartId) { return true; }, [&](ConnSegId) { return true; });
 	}
 
-	// For UsdLegoGraph
+	// For UsdGraph
 	template <class Graph>
 	    requires(PartTypeList::template is_superset_of<
 	             typename Graph::TopologyGraph::PartTypeList>)
 	JsonTopology export_usd_graph(const Graph &g,
-	                              std::int64_t env_id = kNoEnv) const {
+	                              EnvId env_id = RootEnvId) const {
 		TopologyView view{g};
 		JsonTopology result = export_graph(
 		    g.topology(),
@@ -365,7 +365,7 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 	template <class UsdGraph>
 	ImportedMapping
 	import_usd_graph(const JsonTopology &topology, UsdGraph &g,
-	                 std::int64_t env_id = kNoEnv,
+	                 EnvId env_id = RootEnvId,
 	                 const Transformd &T_env_ref = SE3d{}.identity()) const {
 		ImportedMapping imported;
 		TopologyView view{g};
@@ -387,8 +387,7 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 						        jp.id, jp.type);
 						    return;
 					    }
-					    const auto &[pid, path] = *added;
-					    imported.parts.emplace(jp.id, pid);
+					    imported.parts.emplace(jp.id, *added);
 				    });
 				if (!matched) {
 					log_warn("TopologySerializer: unknown part type string {} "
@@ -429,20 +428,21 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 				}
 				imported.conns.emplace(jc.id, *connected);
 			}
-		}
 
-		// 3) Apply pose hints
-		for (const JsonPoseHint &jph : topology.pose_hints) {
-			auto it = imported.parts.find(jph.part);
-			if (it == imported.parts.end()) {
-				// part failed to import; skip
-				continue;
+			// 3) Apply pose hints while the same outer Sdf block is active.
+			for (const JsonPoseHint &jph : topology.pose_hints) {
+				auto it = imported.parts.find(jph.part);
+				if (it == imported.parts.end()) {
+					// part failed to import; skip
+					continue;
+				}
+				PartId pid = it->second;
+				Transformd T_ref_part{as<Eigen::Quaterniond>(jph.rot),
+				                      as<Eigen::Vector3d>(jph.pos)};
+				Transformd T_env_part = T_env_ref * T_ref_part;
+				view.template set_component_pose<Frame::EnvLocal>(pid,
+				                                                  T_env_part);
 			}
-			PartId pid = it->second;
-			Transformd T_ref_part{as<Eigen::Quaterniond>(jph.rot),
-			                      as<Eigen::Vector3d>(jph.pos)};
-			Transformd T_env_part = T_env_ref * T_ref_part;
-			view.template set_component_pose<Frame::EnvLocal>(pid, T_env_part);
 		}
 		return imported;
 	}

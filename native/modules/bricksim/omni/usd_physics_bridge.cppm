@@ -4,6 +4,7 @@ import std;
 import bricksim.core.parts;
 import bricksim.core.topology;
 import bricksim.core.connection_edit_capabilities;
+import bricksim.core.env_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_capabilities;
 import bricksim.core.connections;
@@ -15,7 +16,6 @@ import bricksim.utils.type_list;
 import bricksim.utils.multi_key_set;
 import bricksim.utils.typed_id;
 import bricksim.utils.logging;
-import bricksim.utils.usd_envs;
 import bricksim.vendor;
 
 namespace bricksim {
@@ -28,7 +28,7 @@ export struct ConnectionInfo {
 	InterfaceId hole_ifid{};
 	ConnectionSegment conn_seg{};
 
-	std::int64_t env_id{};
+	EnvId env_id{};
 	PartId usd_stud_pid{};
 	PartId usd_hole_pid{};
 	pxr::SdfPath stud_path{};
@@ -71,7 +71,7 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 	class Hooks;
 	using PhysicsGraph = PhysicsLegoGraph<PartTypeList, Hooks>;
 	using UsdGraph =
-	    UsdLegoGraph<PartTypeList, PartAuthorList, PartParserList, Hooks>;
+	    bricksim::UsdGraph<PartTypeList, PartAuthorList, PartParserList, Hooks>;
 
 	class Hooks {
 	  private:
@@ -325,7 +325,7 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		info.hole_path =
 		    usd_graph_->topology().parts().template key_of<pxr::SdfPath>(
 		        info.usd_hole_pid);
-		info.env_id = env_id_from_path(info.stud_path).value_or(kNoEnv);
+		info.env_id = TopologyView{*usd_graph_}.part_env_id(info.usd_stud_pid);
 		const auto *usd_csid_ptr =
 		    csid_mapping_.template find_key<UsdConnSegId>(
 		        PhysicsConnSegId{info.physics_csid});
@@ -402,12 +402,8 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 			return false;
 		}
 		ConnSegId usd_csid = t_usd_csid_ptr->value();
-		pxr::SdfPath usd_conn_path =
-		    usd_graph_->topology()
-		        .connection_segments()
-		        .template key_of<pxr::SdfPath>(usd_csid);
 		SuppressUsdCallbacks _suppress_cbk{this};
-		bool disconnected = usd_graph_->disconnect(usd_conn_path);
+		bool disconnected = TopologyView{*usd_graph_}.disconnect(usd_csid);
 		if (!disconnected) {
 			// This happens when it's not a managed connection
 			// Fallthrough
@@ -432,6 +428,8 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 			physx::PxShape *px_shape = static_cast<physx::PxShape *>(
 			    omni_px_->getPhysXPtr(path, omni::physx::ePTShape));
 			if (px_shape == nullptr) [[unlikely]] {
+				// Root-local part parsing may return a stable locator whose
+				// collider prim is absent or does not produce a PhysX shape.
 				log_error("UsdPhysicsBridge: failed to get PxShape for "
 				          "collider path {}",
 				          path.GetText());

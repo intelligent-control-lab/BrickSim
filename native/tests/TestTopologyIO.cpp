@@ -5,6 +5,7 @@ import bricksim.core.units;
 import bricksim.core.topology;
 import bricksim.core.connections;
 import bricksim.core.connection_edit_capabilities;
+import bricksim.core.env_capabilities;
 import bricksim.core.pose_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
@@ -636,12 +637,12 @@ test_structure_transforms_without_root_hint_skips_other_components() {
 	assert(!got.contains(pid21));
 }
 
-// -------------------- TopologySerializer with UsdLegoGraph --------------------
+// -------------------- TopologySerializer with UsdGraph --------------------
 
 using PartsUsd = PartList<BrickPart>;
 using PartAuthors = type_list<PrototypeBrickAuthor>;
 using PartParsers = type_list<BrickParser>;
-using UsdGraphG = UsdLegoGraph<PartsUsd, PartAuthors, PartParsers>;
+using UsdGraphG = UsdGraph<PartsUsd, PartAuthors, PartParsers>;
 
 static pxr::UsdStageRefPtr make_stage() {
 	pxr::UsdStageRefPtr stage = pxr::UsdStage::CreateInMemory();
@@ -653,20 +654,17 @@ static pxr::UsdStageRefPtr make_stage() {
 	return stage;
 }
 
-static void create_env_root(const pxr::UsdStageRefPtr &stage,
-                            std::int64_t env_id) {
-	if (env_id == kNoEnv) {
+static void create_env_root(const pxr::UsdStageRefPtr &stage, EnvId env_id) {
+	if (env_id == RootEnvId) {
 		return;
 	}
 	auto layer = stage->GetEditTarget().GetLayer();
-	pxr::SdfPath EnvRootPath("/World/envs");
-	if (!layer->GetPrimAtPath(EnvRootPath)) {
-		auto class_root = pxr::SdfCreatePrimInLayer(layer, EnvRootPath);
+	if (!layer->GetPrimAtPath(EnvRootsPath)) {
+		auto class_root = pxr::SdfCreatePrimInLayer(layer, EnvRootsPath);
 		class_root->SetSpecifier(pxr::SdfSpecifierDef);
 		class_root->SetTypeName(pxr::UsdGeomTokens->Scope);
 	}
-	auto env_name = std::format("env_{}", env_id);
-	auto env_path = EnvRootPath.AppendChild(pxr::TfToken(env_name));
+	pxr::SdfPath env_path = path_for_env(env_id);
 	if (!layer->GetPrimAtPath(env_path)) {
 		auto env_prim = pxr::SdfCreatePrimInLayer(layer, env_path);
 		env_prim->SetSpecifier(pxr::SdfSpecifierDef);
@@ -674,12 +672,28 @@ static void create_env_root(const pxr::UsdStageRefPtr &stage,
 	}
 }
 
+// Returns both identifiers needed by serializer assertions while exercising
+// the ID-only public add_part result.
+static std::optional<std::pair<PartId, pxr::SdfPath>>
+add_part_with_path(UsdGraphG &graph, EnvId env_id, BrickPart part) {
+	std::optional<PartId> pid = graph.add_part(env_id, std::move(part));
+	if (!pid) {
+		return std::nullopt;
+	}
+	const pxr::SdfPath *path =
+	    graph.topology().parts().template find_key<pxr::SdfPath>(*pid);
+	if (!path) {
+		throw std::logic_error("Added part has no topology path");
+	}
+	return std::pair{*pid, *path};
+}
+
 static void test_topology_serializer_export_usd_graph_env_and_pose_hints() {
 	auto stage = make_stage();
 	BrickColor red{255, 0, 0};
 	BrickColor green{0, 255, 0};
 
-	std::int64_t env_id = 5;
+	EnvId env_id = 5;
 	create_env_root(stage, env_id);
 
 	UsdGraphG g(stage);
@@ -687,8 +701,8 @@ static void test_topology_serializer_export_usd_graph_env_and_pose_hints() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	auto pathA_opt = g.add_part(env_id, brickA);
-	auto pathB_opt = g.add_part(env_id, brickB);
+	auto pathA_opt = add_part_with_path(g, env_id, brickA);
+	auto pathB_opt = add_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB, pathB] = *pathB_opt;
@@ -701,8 +715,8 @@ static void test_topology_serializer_export_usd_graph_env_and_pose_hints() {
 	InterfaceRef hole_if{*pidB, BrickPart::HoleId};
 	ConnectionSegment cs{};
 	TopologyView view{g};
-	auto connPath_opt = view.connect(stud_if, hole_if, cs, AlignPolicy::None);
-	assert(connPath_opt.has_value());
+	auto connected = view.connect(stud_if, hole_if, cs, AlignPolicy::None);
+	assert(connected.has_value());
 
 	TopologySerializer<BrickSerializer> ser;
 	JsonTopology topo = ser.export_usd_graph(g, env_id);
@@ -730,8 +744,8 @@ static void test_topology_serializer_export_usd_graph_env_filtering() {
 	BrickColor red{255, 0, 0};
 	BrickColor green{0, 255, 0};
 
-	std::int64_t env_keep = 3;
-	std::int64_t env_other = 4;
+	EnvId env_keep = 3;
+	EnvId env_other = 4;
 	create_env_root(stage, env_keep);
 	create_env_root(stage, env_other);
 
@@ -740,8 +754,8 @@ static void test_topology_serializer_export_usd_graph_env_filtering() {
 	// Two parts in env_keep
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
-	auto pathA_opt = g.add_part(env_keep, brickA);
-	auto pathB_opt = g.add_part(env_keep, brickB);
+	auto pathA_opt = add_part_with_path(g, env_keep, brickA);
+	auto pathB_opt = add_part_with_path(g, env_keep, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA2, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB2, pathB] = *pathB_opt;
@@ -758,7 +772,7 @@ static void test_topology_serializer_export_usd_graph_env_filtering() {
 
 	// One part in a different env; should be excluded when exporting env_keep.
 	BrickPart brickC = make_brick(2, 4, BrickHeightPerPlate, red);
-	auto pathC_opt = g.add_part(env_other, brickC);
+	auto pathC_opt = add_part_with_path(g, env_other, brickC);
 	assert(pathC_opt.has_value());
 
 	TopologySerializer<BrickSerializer> ser;
@@ -786,7 +800,7 @@ static void test_topology_serializer_export_usd_graph_env_filtering() {
 static void
 test_topology_serializer_import_unknown_part_type_skips_parts_and_connections() {
 	auto stage = make_stage();
-	std::int64_t env_id = 7;
+	EnvId env_id = 7;
 	create_env_root(stage, env_id);
 
 	UsdGraphG g(stage);
@@ -835,9 +849,10 @@ test_topology_serializer_import_unknown_part_type_skips_parts_and_connections() 
 	// No connections should have been created.
 	assert(g.topology().connection_segments().size() == 0);
 	assert(g.topology().connection_bundles().size() == 0);
-	// Import should not create any unrealized parts or connections.
-	assert(g.unrealized_parts().empty());
-	assert(g.unrealized_connections().empty());
+	// Import should not create unresolved endpoint paths or unrealized
+	// connections.
+	assert(g.unresolved_endpoint_paths().empty());
+	assert(g.unrealized_connection_paths().empty());
 }
 
 // Round-trip invariant: export_usd_graph -> import -> export_usd_graph again
@@ -850,7 +865,7 @@ test_topology_serializer_export_import_usd_graph_roundtrip_with_env_transform() 
 	BrickColor red{255, 0, 0};
 	BrickColor green{0, 255, 0};
 
-	std::int64_t env_src = 3;
+	EnvId env_src = 3;
 	create_env_root(stage_src, env_src);
 
 	UsdGraphG g_src(stage_src);
@@ -860,8 +875,8 @@ test_topology_serializer_export_import_usd_graph_roundtrip_with_env_transform() 
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(1, 2, BrickHeightPerPlate, green);
 
-	auto pathA_opt = g_src.add_part(env_src, brickA);
-	auto pathB_opt = g_src.add_part(env_src, brickB);
+	auto pathA_opt = add_part_with_path(g_src, env_src, brickA);
+	auto pathB_opt = add_part_with_path(g_src, env_src, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	auto [pidA_src, pathA] = *pathA_opt;
 	auto [pidB_src, pathB] = *pathB_opt;
@@ -885,7 +900,7 @@ test_topology_serializer_export_import_usd_graph_roundtrip_with_env_transform() 
 	// Import into a different environment on a fresh stage, applying a
 	// non-trivial env transform.
 	auto stage_dst = make_stage();
-	std::int64_t env_dst = 10;
+	EnvId env_dst = 10;
 	create_env_root(stage_dst, env_dst);
 
 	UsdGraphG g_dst(stage_dst);

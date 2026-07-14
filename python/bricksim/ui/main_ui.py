@@ -102,9 +102,7 @@ class LegoUI:
                     )
                     omni.ui.Button(
                         "Update Prototypes",
-                        clicked_fn=lambda: asyncio.ensure_future(
-                            self._update_part_prototypes()
-                        ),
+                        clicked_fn=update_part_prototypes,
                     )
                     # Hot reload button for demo iteration. Visible only when a target
                     # has been run via kit_runner (driven by carb settings).
@@ -480,15 +478,6 @@ class LegoUI:
         ) as f:
             json.dump(result, f, indent=2)
             print(f"Dumped ID mappings to {f.name}")
-
-    async def _update_part_prototypes(self):
-        update_part_prototypes()
-        # Force full USD stage resync
-        stage = get_current_stage()
-        world = stage.GetDefaultPrim()
-        world.SetActive(False)
-        await update_stage_async()
-        world.ClearActive()
 
     async def _set_bricks_color(self):
         color = self.get_selected_color()
