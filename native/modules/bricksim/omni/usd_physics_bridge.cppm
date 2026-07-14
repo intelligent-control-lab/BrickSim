@@ -72,6 +72,10 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 	using PhysicsGraph = PhysicsLegoGraph<PartTypeList, Hooks>;
 	using UsdGraph =
 	    bricksim::UsdGraph<PartTypeList, PartAuthorList, PartParserList, Hooks>;
+	using PhysicsPartId = TypedId<struct PhysicsPartTag, PartId>;
+	using UsdPartId = TypedId<struct UsdPartTag, PartId>;
+	using PhysicsConnSegId = TypedId<struct PhysicsConnSegTag, ConnSegId>;
+	using UsdConnSegId = TypedId<struct UsdConnSegTag, ConnSegId>;
 
 	class Hooks {
 	  private:
@@ -118,6 +122,30 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 
 		// Thead safety: called on USD/Kit thread
 
+		// Bind a replacement logical part when PhysX retained its actor.
+		void on_part_added(G::PartEntry entry) {
+			PartId usd_pid = entry.template key<PartId>();
+			const pxr::SdfPath &part_path = entry.template key<pxr::SdfPath>();
+			physx::PxRigidDynamic *px_actor =
+			    owner_->resolve_rigid_dynamic(part_path);
+			if (!px_actor) {
+				return;
+			}
+			entry.visit([&]<PartLike P>(const UsdPartWrapper<P> &wrapper) {
+				owner_->bind_part(usd_pid, wrapper, px_actor);
+			});
+		}
+
+		// Discard the obsolete logical binding without changing actor ownership.
+		void on_part_removing(G::PartEntry entry) {
+			UsdPartId usd_pid{entry.template key<PartId>()};
+			const PhysicsPartId *physics_pid =
+			    owner_->pid_mapping_.template find_key<PhysicsPartId>(usd_pid);
+			if (physics_pid) {
+				owner_->unbind_part(physics_pid->value());
+			}
+		}
+
 		void on_connected(G::ConnSegEntry cs_entry,
 		                  [[maybe_unused]] G::ConnBundleEntry cb_entry,
 		                  [[maybe_unused]] const InterfaceSpec &stud_spec,
@@ -142,11 +170,6 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 			}
 		}
 	};
-
-	using PhysicsPartId = TypedId<struct PhysicsPartTag, PartId>;
-	using UsdPartId = TypedId<struct UsdPartTag, PartId>;
-	using PhysicsConnSegId = TypedId<struct PhysicsConnSegTag, ConnSegId>;
-	using UsdConnSegId = TypedId<struct UsdConnSegTag, ConnSegId>;
 
 	using PartIdMapping = MultiKeySet<type_list<PhysicsPartId, UsdPartId>>;
 	using ConnSegIdMapping =
@@ -721,6 +744,8 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 
 	static_assert(PhysicsGraph::HasOnAssembledHook);
 	static_assert(PhysicsGraph::HasOnDisassembledHook);
+	static_assert(UsdGraph::HasOnPartAddedHook);
+	static_assert(UsdGraph::HasOnPartRemovingHook);
 	static_assert(UsdGraph::HasOnConnectedHook);
 	static_assert(UsdGraph::HasOnDisconnectingHook);
 };
