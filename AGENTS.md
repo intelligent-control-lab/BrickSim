@@ -40,6 +40,7 @@ These rules are non-negotiable. Enforce them strictly and always check for viola
    - Tensor shapes: ordering and conventions
    - Quaternions: ordering (xyzw vs wxyz)
 - Less code > more code: avoid unnecessary abstractions and boilerplate.
+- No ad hoc NaN/infinity checks: they require explicit function responsibility and negligible cost; iterative checks are prohibited.
 - Never delete tests because they can't pass. If you do this, you are cheating. A programmer who cheats will be fired.
 - Naming conventions:
    - Reuse canonical domain terms. Do not invent synonyms.
