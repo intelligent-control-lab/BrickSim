@@ -150,7 +150,9 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		                  [[maybe_unused]] G::ConnBundleEntry cb_entry,
 		                  [[maybe_unused]] const InterfaceSpec &stud_spec,
 		                  [[maybe_unused]] const InterfaceSpec &hole_spec) {
-			if (owner_->suppress_usd_callbacks_) {
+			const ConnSegRef *echo =
+			    std::get_if<ConnSegRef>(&owner_->usd_conn_echo_);
+			if (echo && *echo == cs_entry.template key<ConnSegRef>()) {
 				return;
 			}
 			if (owner_->sync_conns_to_physics_) {
@@ -162,7 +164,9 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 
 		void on_disconnecting(G::ConnSegEntry cs_entry,
 		                      [[maybe_unused]] G::ConnBundleEntry cb_entry) {
-			if (owner_->suppress_usd_callbacks_) {
+			const ConnSegId *echo =
+			    std::get_if<ConnSegId>(&owner_->usd_conn_echo_);
+			if (echo && *echo == cs_entry.template key<ConnSegId>()) {
 				return;
 			}
 			if (owner_->sync_conns_to_physics_) {
@@ -299,23 +303,33 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 	std::optional<omni::physx::SubscriptionId> physx_obj_sub_;
 	bool active_ = true;
 
-	std::size_t suppress_usd_callbacks_ = 0;
-	class SuppressUsdCallbacks {
-	  public:
-		explicit SuppressUsdCallbacks(Self *owner)
-		    : counter_(owner->suppress_usd_callbacks_) {
-			counter_++;
+	// Exact USD callback echoes produced by the current physics writeback.
+	using UsdConnEcho = std::variant<std::monostate, ConnSegRef, ConnSegId>;
+	UsdConnEcho usd_conn_echo_;
+
+	// Installs one exact echo for its lifetime and restores the prior state.
+	struct SuppressUsdConnEcho {
+		explicit SuppressUsdConnEcho(UsdPhysicsBridge &owner,
+		                             const ConnSegRef &csref)
+		    : owner_{owner}, previous_{std::exchange(owner_.usd_conn_echo_,
+		                                             UsdConnEcho{csref})} {}
+
+		explicit SuppressUsdConnEcho(UsdPhysicsBridge &owner, ConnSegId csid)
+		    : owner_{owner}, previous_{std::exchange(owner_.usd_conn_echo_,
+		                                             UsdConnEcho{csid})} {}
+
+		~SuppressUsdConnEcho() {
+			owner_.usd_conn_echo_ = std::move(previous_);
 		}
-		~SuppressUsdCallbacks() {
-			counter_--;
-		}
-		SuppressUsdCallbacks(const SuppressUsdCallbacks &) = delete;
-		SuppressUsdCallbacks &operator=(const SuppressUsdCallbacks &) = delete;
-		SuppressUsdCallbacks(SuppressUsdCallbacks &&) = delete;
-		SuppressUsdCallbacks &operator=(SuppressUsdCallbacks &&) = delete;
+
+		SuppressUsdConnEcho(const SuppressUsdConnEcho &) = delete;
+		SuppressUsdConnEcho &operator=(const SuppressUsdConnEcho &) = delete;
+		SuppressUsdConnEcho(SuppressUsdConnEcho &&) = delete;
+		SuppressUsdConnEcho &operator=(SuppressUsdConnEcho &&) = delete;
 
 	  private:
-		std::size_t &counter_;
+		UsdPhysicsBridge &owner_;
+		UsdConnEcho previous_;
 	};
 
 	std::vector<ConnectionInfo> assembled_conns_;
@@ -382,10 +396,11 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		PartId usd_hole_pid =
 		    pid_mapping_.key_of<UsdPartId>(PhysicsPartId{physics_hole_pid})
 		        .value();
-		SuppressUsdCallbacks _suppress_cbk{this};
+		ConnSegRef usd_csref{{usd_stud_pid, stud_ifid},
+		                     {usd_hole_pid, hole_ifid}};
+		SuppressUsdConnEcho suppress_echo{*this, usd_csref};
 		TopologyView usd_view{*usd_graph_};
-		auto usd_conn_opt = usd_view.connect({usd_stud_pid, stud_ifid},
-		                                     {usd_hole_pid, hole_ifid},
+		auto usd_conn_opt = usd_view.connect(usd_csref.first, usd_csref.second,
 		                                     conn_seg, align_policy_);
 		if (!usd_conn_opt) {
 			// This happens on graph divergence
@@ -425,7 +440,7 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 			return false;
 		}
 		ConnSegId usd_csid = t_usd_csid_ptr->value();
-		SuppressUsdCallbacks _suppress_cbk{this};
+		SuppressUsdConnEcho suppress_echo{*this, usd_csid};
 		bool disconnected = TopologyView{*usd_graph_}.disconnect(usd_csid);
 		if (!disconnected) {
 			// This happens when it's not a managed connection

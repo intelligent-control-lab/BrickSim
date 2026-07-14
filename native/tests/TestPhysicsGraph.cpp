@@ -5,12 +5,20 @@ import bricksim.core.units;
 import bricksim.core.topology;
 import bricksim.core.connection_bundles;
 import bricksim.core.connections;
+import bricksim.core.env_capabilities;
+import bricksim.physx.breakage;
 import bricksim.physx.shape_mapping;
 import bricksim.physx.physics_graph;
 import bricksim.physx.patcher;
+import bricksim.usd.author;
+import bricksim.usd.allocator;
+import bricksim.usd.parse;
+import bricksim.usd.tokens;
+import bricksim.omni.usd_physics_bridge;
 import bricksim.utils.type_list;
 import bricksim.utils.metric_system;
 import bricksim.utils.conversions;
+import bricksim.utils.transforms;
 import bricksim.vendor;
 
 #include <cassert>
@@ -46,6 +54,9 @@ struct TestHooks {
 
 using TestGraph = PhysicsLegoGraph<type_list<BrickPart>, TestHooks>;
 using TopologyGraph = TestGraph::TopologyGraph;
+using TestBridge =
+    UsdPhysicsBridge<PartList<BrickPart>, type_list<PrototypeBrickAuthor>,
+                     type_list<BrickParser>>;
 
 static_assert(TestGraph::HasOnAssembledHook);
 static_assert(TestGraph::HasOnDisassembledHook);
@@ -107,6 +118,48 @@ struct PhysxEnv {
 			foundation = nullptr;
 		}
 	}
+};
+
+// Supplies only the IPhysx entries used by bridge construction and teardown.
+struct TestOmniPhysx {
+	inline static TestOmniPhysx *active = nullptr;
+
+	omni::physx::IPhysx api{};
+	std::map<pxr::SdfPath, physx::PxRigidDynamic *> actors;
+	std::map<pxr::SdfPath, physx::PxShape *> shapes;
+
+	TestOmniPhysx() {
+		assert(active == nullptr);
+		active = this;
+		api.getPhysXPtr = [](const pxr::SdfPath &path,
+		                     omni::physx::PhysXType type) -> void * {
+			assert(active != nullptr);
+			if (type == omni::physx::ePTActor) {
+				auto it = active->actors.find(path);
+				return it == active->actors.end() ? nullptr : it->second;
+			}
+			if (type == omni::physx::ePTShape) {
+				auto it = active->shapes.find(path);
+				return it == active->shapes.end() ? nullptr : it->second;
+			}
+			return nullptr;
+		};
+		api.subscribeObjectChangeNotifications =
+		    [](const omni::physx::IPhysicsObjectChangeCallback &) {
+			    return omni::physx::SubscriptionId{1};
+		    };
+		api.unsubscribeObjectChangeNotifications =
+		    [](omni::physx::SubscriptionId) {};
+	}
+
+	~TestOmniPhysx() {
+		active = nullptr;
+	}
+
+	TestOmniPhysx(const TestOmniPhysx &) = delete;
+	TestOmniPhysx &operator=(const TestOmniPhysx &) = delete;
+	TestOmniPhysx(TestOmniPhysx &&) = delete;
+	TestOmniPhysx &operator=(TestOmniPhysx &&) = delete;
 };
 
 // Helper to build a tiny brick-like rigid actor with two shapes:
@@ -572,6 +625,117 @@ static void test_event_callback_onContact() {
 	}
 }
 
+// A physics removal closes a USD writeback block. Its deferred self-notice may
+// realize another connection, which must not be mistaken for the removal echo.
+static void test_removal_writeback_binds_retried_usd_connection() {
+	pxr::UsdStageRefPtr stage = pxr::UsdStage::CreateInMemory();
+	pxr::SdfPrimSpecHandle world = pxr::SdfCreatePrimInLayer(
+	    stage->GetEditTarget().GetLayer(), pxr::SdfPath{"/World"});
+	world->SetSpecifier(pxr::SdfSpecifierDef);
+	world->SetTypeName(pxr::UsdGeomTokens->Xform);
+
+	BrickPart part_a{BrickUnit{2}, BrickUnit{4}, PlateUnit{BrickHeightPerPlate},
+	                 BrickColor{255, 0, 0}};
+	BrickPart part_b{BrickUnit{2}, BrickUnit{4}, PlateUnit{BrickHeightPerPlate},
+	                 BrickColor{0, 255, 0}};
+	ConnectionSegment connection;
+	LegoAllocator allocator{stage};
+	auto allocation_a = allocator.allocate_part_managed<PrototypeBrickAuthor>(
+	    RootEnvId, part_a);
+	auto allocation_b = allocator.allocate_part_managed<PrototypeBrickAuthor>(
+	    RootEnvId, part_b);
+	pxr::SdfPath path_a = std::get<0>(allocation_a);
+	pxr::SdfPath path_b = std::get<0>(allocation_b);
+	pxr::SdfPath primary_path = allocator.allocate_conn_managed(
+	    path_a, BrickPart::StudId, path_b, BrickPart::HoleId, connection);
+	pxr::SdfPath duplicate_path{"/World/zzDuplicateConnection"};
+	author_connection(AuthoringContext{stage}, duplicate_path, path_a,
+	                  BrickPart::StudId, path_b, BrickPart::HoleId, connection);
+
+	TestBridge::UsdGraph usd_graph{stage};
+	const ConnSegId *primary_usd_csid =
+	    usd_graph.topology().connection_segments().find_key<ConnSegId>(
+	        primary_path);
+	assert(primary_usd_csid != nullptr);
+	assert(usd_graph.topology().connection_segments().find_key<ConnSegId>(
+	           duplicate_path) == nullptr);
+	assert(std::ranges::contains(usd_graph.unrealized_connection_paths(),
+	                             duplicate_path));
+
+	PhysxEnv env;
+	physx::PxShape *hole_shape_a = nullptr;
+	physx::PxShape *stud_shape_a = nullptr;
+	physx::PxShape *hole_shape_b = nullptr;
+	physx::PxShape *stud_shape_b = nullptr;
+	physx::PxRigidDynamic *actor_a =
+	    create_brick_actor(env, part_a, physx::PxTransform{physx::PxIdentity},
+	                       hole_shape_a, stud_shape_a);
+	Transformd T_a_b = connection.compute_transform(part_a.stud_interface(),
+	                                                part_b.hole_interface());
+	physx::PxRigidDynamic *actor_b = create_brick_actor(
+	    env, part_b, as<physx::PxTransform>(T_a_b), hole_shape_b, stud_shape_b);
+
+	TestOmniPhysx omni_px;
+	omni_px.actors.emplace(path_a, actor_a);
+	omni_px.actors.emplace(path_b, actor_b);
+	omni_px.shapes.emplace(path_a.AppendChild(LegoTokens->BodyCollider),
+	                       hole_shape_a);
+	omni_px.shapes.emplace(path_a.AppendChild(LegoTokens->TopCollider),
+	                       stud_shape_a);
+	omni_px.shapes.emplace(path_b.AppendChild(LegoTokens->BodyCollider),
+	                       hole_shape_b);
+	omni_px.shapes.emplace(path_b.AppendChild(LegoTokens->TopCollider),
+	                       stud_shape_b);
+
+	{
+		BreakageThresholds thresholds;
+		thresholds.Enabled = false;
+		thresholds.BreakageCooldownTime = 0.0;
+		thresholds.PreloadedForce = 0.1;
+		TestBridge::PhysicsGraph physics_graph{
+		    MetricSystem{stage}, env.physics, nullptr, {}, thresholds};
+		assert(physics_graph.bind_physx_scene(env.scene));
+		{
+			TestBridge bridge{&physics_graph, &usd_graph, &omni_px.api};
+			assert(bridge.connection_mapping().size() == 1);
+
+			physics_graph.do_pre_step();
+			env.scene->simulate(1.0f / 60.0f);
+			env.scene->fetchResults(true);
+			physics_graph.do_post_step();
+			assert(bridge.get_disassembled_connections().empty());
+
+			physics_graph.breakage_checker().thresholds.Enabled = true;
+			physics_graph.do_pre_step();
+			actor_b->setGlobalPose(
+			    physx::PxTransform{physx::PxVec3{10.0f, 0.0f, 0.0f}});
+			actor_b->setLinearVelocity(physx::PxVec3{1000.0f, 0.0f, 0.0f});
+			env.scene->simulate(1.0f / 60.0f);
+			env.scene->fetchResults(true);
+			physics_graph.do_post_step();
+
+			assert(bridge.get_disassembled_connections().size() == 1);
+			assert(!stage->GetPrimAtPath(primary_path));
+			assert(stage->GetPrimAtPath(duplicate_path));
+			const ConnSegId *duplicate_usd_csid =
+			    usd_graph.topology().connection_segments().find_key<ConnSegId>(
+			        duplicate_path);
+			assert(duplicate_usd_csid != nullptr);
+			const TestBridge::PhysicsConnSegId *duplicate_physics_csid =
+			    bridge.connection_mapping()
+			        .find_key<TestBridge::PhysicsConnSegId>(
+			            TestBridge::UsdConnSegId{*duplicate_usd_csid});
+			assert(duplicate_physics_csid != nullptr);
+			assert(physics_graph.topology().connection_segments().contains(
+			    duplicate_physics_csid->value()));
+		}
+		assert(physics_graph.unbind_physx_scene());
+	}
+
+	actor_a->release();
+	actor_b->release();
+}
+
 } // namespace
 
 int main() {
@@ -579,5 +743,6 @@ int main() {
 	test_topology_and_constraints();
 	test_filter_callback_pairFound();
 	test_event_callback_onContact();
+	test_removal_writeback_binds_retried_usd_connection();
 	return 0;
 }
