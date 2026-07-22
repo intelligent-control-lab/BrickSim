@@ -286,16 +286,16 @@ class LegoStructuresBrowser:
 
         workspace_path = get_env_path(env_id) + "/LegoWorkspace"
         try:
-            _, not_placed = arrange_parts_in_workspace(
-                workspace_path, imported_parts, [1] * len(imported_parts)
+            _, unplaced_paths = arrange_parts_in_workspace(
+                workspace_path, [imported_parts]
             )
         except Exception as exc:
             carb.log_warn(f"Failed to arrange parts in workspace: {exc}")
             self._set_status("Arrangement in workspace failed.")
             return
-        if not_placed:
+        if unplaced_paths:
             carb.log_warn(
-                f"Could not place parts {not_placed} in workspace {workspace_path}"
+                f"Could not place parts {unplaced_paths} in workspace {workspace_path}"
             )
             self._set_status("Some parts could not be placed in workspace.")
             return

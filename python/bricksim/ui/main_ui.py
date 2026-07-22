@@ -348,13 +348,15 @@ class LegoUI:
 
         workspace_path = get_env_path(env_id) + "/LegoWorkspace"
         try:
-            _, not_placed = arrange_parts_in_workspace(workspace_path, [brick_path])
+            _, unplaced_paths = arrange_parts_in_workspace(
+                workspace_path, [[brick_path]]
+            )
         except Exception as exc:
             carb.log_warn(f"Failed to arrange part in workspace: {exc}")
             return
-        if not_placed:
+        if unplaced_paths:
             carb.log_warn(
-                f"Could not place part {not_placed} in workspace {workspace_path}"
+                f"Could not place part {unplaced_paths} in workspace {workspace_path}"
             )
 
     def _reset_env_clicked(self):
@@ -419,15 +421,15 @@ class LegoUI:
 
         workspace_path = get_env_path(env_id) + "/LegoWorkspace"
         try:
-            _, not_placed = arrange_parts_in_workspace(
-                workspace_path, imported_parts, [1] * len(imported_parts)
+            _, unplaced_paths = arrange_parts_in_workspace(
+                workspace_path, [imported_parts]
             )
         except Exception as exc:
             carb.log_warn(f"Failed to arrange parts in workspace: {exc}")
             return
-        if not_placed:
+        if unplaced_paths:
             carb.log_warn(
-                f"Could not place parts {not_placed} in workspace {workspace_path}"
+                f"Could not place parts {unplaced_paths} in workspace {workspace_path}"
             )
 
     def _set_threshold(self, name: str, value: float):

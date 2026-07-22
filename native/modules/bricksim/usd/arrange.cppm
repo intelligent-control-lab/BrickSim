@@ -4,9 +4,7 @@ import std;
 import bricksim.core.env_capabilities;
 import bricksim.core.topology;
 import bricksim.core.pose_capabilities;
-import bricksim.core.topology_graph;
-import bricksim.core.topology_capabilities;
-import bricksim.usd.usd_graph;
+import bricksim.core.topology_selection;
 import bricksim.usd.tokens;
 import bricksim.utils.transforms;
 import bricksim.utils.pack2d_maxrect;
@@ -14,11 +12,15 @@ import bricksim.utils.metric_system;
 import bricksim.utils.usd_envs;
 import bricksim.utils.conversions;
 import bricksim.utils.bbox;
+import bricksim.utils.concepts;
 import bricksim.vendor;
 
 namespace bricksim {
 
 export struct TableRect {
+	// Axis-aligned table surface in SI metres in the common EnvLocal frame.
+	// The x/y bounds delimit the packing region; z is the surface height.
+	// Required: x_min < x_max and y_min < y_max.
 	double x_min{};
 	double y_min{};
 	double x_max{};
@@ -27,329 +29,343 @@ export struct TableRect {
 };
 
 export struct ArrangeConfig {
-	// Target region on the table (env frame, meters).
+	// Target table region in SI metres in the common EnvLocal frame.
 	TableRect region{};
 
-	// Extra clearance around each brick's 2D footprint (meters).
-	// This is added on all sides before packing, so actual spacing
-	// between bricks is >= 2 * clearance_xy in both axes.
+	// Extra clearance around each structure's 2D footprint, in metres.
+	// This is added on all sides before packing, so spacing between packed
+	// structures is at least 2 * clearance_xy along each axis. Required: >= 0.
 	double clearance_xy{0.008};
 
-	// Discretization step for the 2D packer grid (meters per cell).
+	// Discretization step for the 2D packer, in metres per cell. Required: > 0.
 	double grid_resolution{0.008};
 
-	// Whether the 2D packer is allowed to rotate rectangles
-	// (swap width/height).
+	// Permit the packer to swap a footprint's width and height. A swapped
+	// footprint is applied as a +90-degree rotation around EnvLocal +Z.
 	bool allow_rotation{true};
-
-	// Whether to avoid all other parts in the environment,
-	// or only those in parts_to_avoid. If true, parts_to_avoid is ignored.
-	bool avoid_all_other_parts{true};
 };
 
 export struct ArrangeResult {
-	std::vector<PartId> placed;
-	std::vector<PartId> not_placed;
+	// These logically disjoint vectors contain every selected PartId after
+	// component expansion exactly once. Their ordering is unspecified.
+	std::vector<PartId> placed_parts;
+	std::vector<PartId> unplaced_parts;
 
 	[[nodiscard]] bool all_placed() const noexcept {
-		return not_placed.empty();
+		return unplaced_parts.empty();
 	}
 };
 
+// Materialized state for one selected connected component. Arrangement builds
+// every instance before solving or writing poses.
+struct ArrangeComponentInfo {
+	// {}^{structure}T_root, preserving this component's pose relative to
+	// the structure frame selected by the first root.
+	Transformd T_structure_root;
+
+	// Root used to move this connected component.
+	PartId root;
+
+	// Complete component closure, retained for ArrangeResult.
+	std::vector<PartId> part_ids;
+};
+
+// Materialized state for one rigid input structure. All component poses and
+// bounds use the frame selected by the structure's first root.
+struct ArrangeStructureInfo {
+	std::vector<ArrangeComponentInfo> components;
+
+	// Union of all selected part bounds in the first root's part frame.
+	BBox3d bbox;
+
+	// Initial {}^{EnvLocal}T_structure.
+	Transformd T_env_structure;
+
+	// Target {}^{EnvLocal}T_structure; empty when packing failed.
+	std::optional<Transformd> T_env_structure_arranged;
+};
+
+// Clamp an EnvLocal SI obstacle bound to the table, then conservatively
+// discretize it: floor minima and ceil maxima so every intersected grid cell
+// is occupied. A disjoint axis produces zero extent on that axis.
 pack2d::Rect discretize_bbox_2d(const BBox2d &box, const TableRect &region,
                                 double grid) {
 	auto discretize =
 	    [&](double box_min, double box_max, double region_min,
 	        double region_max) -> std::tuple<std::int32_t, std::int32_t> {
-		double x0 = std::max(box_min, region_min);
-		double x1 = std::min(box_max, region_max);
+		const double x0 = std::max(box_min, region_min);
+		const double x1 = std::min(box_max, region_max);
 		if (x1 <= x0) {
 			return {0, 0};
 		}
-		std::int32_t cell_min =
+		const std::int32_t cell_min =
 		    static_cast<std::int32_t>(std::floor((x0 - region_min) / grid));
-		std::int32_t cell_max =
+		const std::int32_t cell_max =
 		    static_cast<std::int32_t>(std::ceil((x1 - region_min) / grid));
 		return {cell_min, cell_max - cell_min};
 	};
-	auto [cell_x, cell_w] =
+	const auto [cell_x, cell_width] =
 	    discretize(box.min.x(), box.max.x(), region.x_min, region.x_max);
-	auto [cell_y, cell_h] =
+	const auto [cell_y, cell_height] =
 	    discretize(box.min.y(), box.max.y(), region.y_min, region.y_max);
-	return {.x = cell_x, .y = cell_y, .w = cell_w, .h = cell_h};
+	return {
+	    .x = cell_x,
+	    .y = cell_y,
+	    .w = cell_width,
+	    .h = cell_height,
+	};
 }
 
-BBox3d get_part_bbox(auto &g, PartId pid) {
-	return g.topology().parts().visit(
-	    pid, [&](const auto &pw) { return pw.wrapped().bbox(); });
-}
+// An input range yielding topology-selection descriptors for a view.
+export template <class R, class V>
+concept StructuresRangeFor =
+    std::ranges::input_range<R> &&
+    TopologySelectionFor<std::ranges::range_reference_t<R>, V>;
 
-export template <class UsdGraph>
-ArrangeResult
-arrange_parts_on_table(UsdGraph &g, const ArrangeConfig &config,
-                       std::span<const PartId> parts_to_arrange,
-                       std::span<const PartId> parts_to_avoid = {},
-                       std::span<const BBox2d> regions_to_avoid = {},
-                       std::span<const std::int32_t> structure_ids = {}) {
-	if (!structure_ids.empty() &&
-	    structure_ids.size() != parts_to_arrange.size()) {
-		throw std::invalid_argument(
-		    "arrange_parts_on_table: structure_ids size must match "
-		    "parts_to_arrange size.");
-	}
-	TopologyView view{g};
-
-	// Compute bin size in cells.
+// Each element of structures is one nonempty, component-closed rigid
+// structure selection for view. Selections must be pairwise disjoint after
+// component expansion. The first root yielded by each bound selection defines
+// that structure's frame; relative poses among its selected components are
+// preserved.
+//
+// obstacle_parts is an exact range of PartIds. Their posed 3D bounds are
+// projected onto XY; selected parts appearing in this range are ignored.
+// obstacle_regions contains already-projected XY bounds. All table coordinates,
+// poses, and obstacle bounds must be SI values in one common EnvLocal frame;
+// environment identity is deliberately not inspected here.
+export template <class V>
+    requires PoseReadCapability<V> && PoseWriteCapability<V>
+ArrangeResult arrange_parts_on_table(V &view, const ArrangeConfig &config,
+                                     StructuresRangeFor<V> auto &&structures,
+                                     range_of<PartId> auto &&obstacle_parts,
+                                     range_of<BBox2d> auto &&obstacle_regions) {
 	const auto &region = config.region;
-	double grid = config.grid_resolution;
-	double region_w = region.x_max - region.x_min;
-	double region_h = region.y_max - region.y_min;
-	std::int32_t Nx =
-	    std::max(1, static_cast<std::int32_t>(std::ceil(region_w / grid)));
-	std::int32_t Ny =
-	    std::max(1, static_cast<std::int32_t>(std::ceil(region_h / grid)));
-	pack2d::Bin bin{Nx, Ny};
+	if (region.x_max <= region.x_min || region.y_max <= region.y_min) {
+		throw std::invalid_argument(
+		    "arrange_parts_on_table: table region must have positive area");
+	}
+	if (config.grid_resolution <= 0.0) {
+		throw std::invalid_argument(
+		    "arrange_parts_on_table: grid resolution must be positive");
+	}
+	if (config.clearance_xy < 0.0) {
+		throw std::invalid_argument(
+		    "arrange_parts_on_table: clearance must be nonnegative");
+	}
 
-	// Determine environment id, ensure all parts are in the same env
-	std::optional<EnvId> env_id;
-	auto ensure_env = [&](PartId pid) {
-		EnvId e = view.part_env_id(pid);
-		if (env_id) {
-			if (e != *env_id) {
-				throw std::runtime_error(std::format(
-				    "arrange_parts_on_table: part id {} is in env {}, "
-				    "different from other parts in env {}",
-				    pid, e, *env_id));
-			}
-		} else {
-			env_id = e;
-		}
-	};
+	// Materialize every selected component and its geometry before solving or
+	// writing poses. This also makes overlap errors occur before any mutation.
+	std::vector<ArrangeStructureInfo> structure_infos;
+	std::unordered_set<PartId> arranged_parts;
 
-	// Collect parts to arrange
-	struct ComponentInfo {
-		PartId root_pid;
-		std::int32_t structure_id;
-		Transformd T_s_root;
-		std::vector<PartId> arranged_part_ids;
-	};
-	struct StructureInfo {
-		std::size_t root_cc_idx;
-
-		// BBox in root CC's root part frame
-		BBox3d bbox;
-
-		// Transform from env to structure root CC root part frame
-		Transformd T_env_s;
-
-		// Whether the structure is valid for packing
-		bool valid;
-
-		std::optional<Transformd> T_env_s_arranged;
-	};
-	std::vector<ComponentInfo> components;
-	std::unordered_map<std::int32_t, StructureInfo> structures;
-
-	// Map from part id to index in components
-	std::unordered_map<PartId, std::size_t> arranged_parts;
-
-	// Collect connected components
-	for (std::size_t idx_u = 0; idx_u < parts_to_arrange.size(); idx_u++) {
-		PartId u = parts_to_arrange[idx_u];
-		auto arranged_parts_it = arranged_parts.find(u);
-		if (arranged_parts_it != arranged_parts.end()) {
-			// Already arranged as part of another component
-			ComponentInfo &cc_info = components[arranged_parts_it->second];
-			if (!structure_ids.empty() &&
-			    cc_info.structure_id != structure_ids[idx_u]) {
-				throw std::runtime_error(std::format(
-				    "arrange_parts_on_table: part id {} is specified to be in "
-				    "{}, but it's already in structure {}",
-				    u, structure_ids[idx_u], cc_info.structure_id));
-			}
-			cc_info.arranged_part_ids.emplace_back(u);
-			continue;
+	// Bind each descriptor once. roots() yields exactly one representative for
+	// every selected connected component.
+	for (auto &&structure_descriptor : structures) {
+		auto selection = view | structure_descriptor;
+		auto roots = selection.roots();
+		auto root_it = std::ranges::begin(roots);
+		const auto root_end = std::ranges::end(roots);
+		if (root_it == root_end) {
+			throw std::invalid_argument(
+			    "arrange_parts_on_table: structures must be nonempty");
 		}
 
-		// New component
-		ensure_env(u);
-		std::size_t cc_idx = components.size();
-		ComponentInfo &cc = components.emplace_back();
-		cc.root_pid = u;
-		cc.arranged_part_ids.emplace_back(u);
+		const PartId structure_root = *root_it;
+		constexpr double inf = std::numeric_limits<double>::infinity();
+		ArrangeStructureInfo &structure =
+		    structure_infos.emplace_back(ArrangeStructureInfo{
+		        .components = {},
+		        .bbox = {.min = {inf, inf, inf}, .max = {-inf, -inf, -inf}},
+		        .T_env_structure =
+		            view.template part_pose<Frame::EnvLocal>(structure_root),
+		        .T_env_structure_arranged = std::nullopt,
+		    });
 
-		// Lookup root part pose
-		Transformd T_env_u = view.template part_pose<Frame::EnvLocal>(u);
-
-		cc.structure_id = structure_ids.empty() ? idx_u : structure_ids[idx_u];
-		StructureInfo *structure;
-		auto structures_it = structures.find(cc.structure_id);
-		if (structures_it == structures.end()) {
-			// First time seeing this structure id
-			// Make current CC its root
-			constexpr double inf = std::numeric_limits<double>::infinity();
-			auto [new_it, inserted] = structures.emplace(
-			    cc.structure_id,
-			    StructureInfo{
-			        .root_cc_idx = cc_idx,
-			        .bbox = {.min = {inf, inf, inf}, .max = {-inf, -inf, -inf}},
-			        .T_env_s = T_env_u,
-			        .valid = false,
-			        .T_env_s_arranged = std::nullopt,
+		// Express every component root relative to the first root, then expand
+		// its complete topology component into the structure-frame bound.
+		for (; root_it != root_end; ++root_it) {
+			const PartId root = *root_it;
+			const Transformd T_env_root =
+			    view.template part_pose<Frame::EnvLocal>(root);
+			ArrangeComponentInfo &component =
+			    structure.components.emplace_back(ArrangeComponentInfo{
+			        .T_structure_root =
+			            inverse(structure.T_env_structure) * T_env_root,
+			        .root = root,
+			        .part_ids = {},
 			    });
-			if (!inserted) {
-				throw std::runtime_error(
-				    "Internal error: structure insertion failed");
+
+			for (auto [pid, T_root_part] :
+			     view.component_view(root).topology_transforms()) {
+				// A part may not belong to two rigid input structures. This check
+				// also catches overlap through component closure, not only duplicate
+				// roots.
+				auto [_, inserted] = arranged_parts.insert(pid);
+				if (!inserted) {
+					throw std::invalid_argument(std::format(
+					    "arrange_parts_on_table: structures overlap at part {}",
+					    pid));
+				}
+				component.part_ids.emplace_back(pid);
+				const Transformd T_structure_part =
+				    component.T_structure_root * T_root_part;
+				BBox3d bbox_local = view.part_entry_at(pid).visit(
+				    [](const auto &part) -> BBox3d {
+					    return part.wrapped().bbox();
+				    });
+				structure.bbox.expand_to_include(
+				    bbox_local.transform(T_structure_part));
 			}
-			structure = &new_it->second;
-			cc.T_s_root = SE3d{}.identity();
-		} else {
-			// Compute relative transform to existing structure root
-			structure = &structures_it->second;
-			cc.T_s_root = inverse(structure->T_env_s) * T_env_u;
-		}
-
-		// Expand the structure's bbox
-		const auto &T_s_u = cc.T_s_root;
-		auto topology_view = TopologyView{g.topology()};
-		for (auto [v, T_u_v] :
-		     topology_view.component_view(u).topology_transforms()) {
-			arranged_parts.emplace(v, cc_idx);
-			Transformd T_s_v = T_s_u * T_u_v;
-			BBox3d bbox_local = get_part_bbox(g, v);
-			BBox3d bbox_in_s = bbox_local.transform(T_s_v);
-			structure->bbox.expand_to_include(bbox_in_s);
 		}
 	}
 
-	// Prepare structure rectangles for packing
-	std::vector<pack2d::RectInput> structure_rects;
-	for (auto &[structure_id, structure] : structures) {
-		BBox2d bbox_2d = structure.bbox.to_2d();
-		double w = bbox_2d.max.x() - bbox_2d.min.x();
-		double h = bbox_2d.max.y() - bbox_2d.min.y();
-		structure.valid = w > 0.0 && h > 0.0;
-		if (!structure.valid) {
-			continue;
-		}
-		w += 2.0 * config.clearance_xy;
-		h += 2.0 * config.clearance_xy;
-		std::int32_t w_cells = static_cast<std::int32_t>(std::ceil(w / grid));
-		std::int32_t h_cells = static_cast<std::int32_t>(std::ceil(h / grid));
-		structure_rects.push_back({
-		    .id = structure_id,
-		    .width = w_cells,
-		    .height = h_cells,
-		});
-	}
-
-	if (!env_id) {
-		// No parts to arrange
+	if (structure_infos.empty()) {
+		// An empty outer range is a successful no-op.
 		return {};
 	}
 
-	// Build obstacle list
-	std::vector<pack2d::Rect> obstacles;
-	auto add_obstacle_bbox = [&](const BBox2d &bbox) {
-		pack2d::Rect rect =
-		    discretize_bbox_2d(bbox, config.region, config.grid_resolution);
-		if (rect.w > 0 && rect.h > 0) {
-			obstacles.emplace_back(rect);
+	// Compute the rectangular packing bin in integer grid cells. Ceil covers the
+	// configured SI region; when an extent is not grid-aligned, the final cell
+	// extends less than one grid step beyond the exact maximum coordinate.
+	const double grid = config.grid_resolution;
+	const double region_width = region.x_max - region.x_min;
+	const double region_height = region.y_max - region.y_min;
+	const std::int32_t grid_width = static_cast<std::int32_t>(
+	    std::ceil(region_width / config.grid_resolution));
+	const std::int32_t grid_height = static_cast<std::int32_t>(
+	    std::ceil(region_height / config.grid_resolution));
+	pack2d::Bin bin{grid_width, grid_height};
+
+	// Prepare one packer rectangle per rigid structure. Degenerate XY geometry
+	// is not submitted and will therefore be reported as unplaced.
+	std::vector<pack2d::RectInput> structure_rects;
+	structure_rects.reserve(structure_infos.size());
+	for (std::size_t structure_index = 0;
+	     structure_index < structure_infos.size(); ++structure_index) {
+		ArrangeStructureInfo &structure = structure_infos[structure_index];
+		BBox2d bbox_2d = structure.bbox.to_2d();
+		double width = bbox_2d.max.x() - bbox_2d.min.x();
+		double height = bbox_2d.max.y() - bbox_2d.min.y();
+		if (width <= 0.0 || height <= 0.0) {
+			continue;
 		}
-	};
-	auto add_obstacle_part = [&](PartId pid) {
-		BBox3d bbox_local = get_part_bbox(g, pid);
-		Transformd T_env_part = view.template part_pose<Frame::EnvLocal>(pid);
-		BBox3d bbox_env = bbox_local.transform(T_env_part);
-		BBox2d bbox_env_2d = bbox_env.to_2d();
-		add_obstacle_bbox(bbox_env_2d);
-	};
-	for (const auto &zone : regions_to_avoid) {
-		add_obstacle_bbox(zone);
+		// Clearance is added on both sides of each footprint. Centering the
+		// original bound inside this allocation produces clearance from
+		// obstacles and twice the clearance between two packed structures.
+		width += 2.0 * config.clearance_xy;
+		height += 2.0 * config.clearance_xy;
+		const std::int32_t width_cells =
+		    static_cast<std::int32_t>(std::ceil(width / grid));
+		const std::int32_t height_cells =
+		    static_cast<std::int32_t>(std::ceil(height / grid));
+		structure_rects.push_back({
+		    .id = static_cast<std::int32_t>(structure_index),
+		    .width = width_cells,
+		    .height = height_cells,
+		});
 	}
-	if (config.avoid_all_other_parts) {
-		for (PartId pid : view.parts_in_env(*env_id)) {
-			if (!arranged_parts.contains(pid)) {
-				add_obstacle_part(pid);
-			}
+
+	// Build obstacle bounds in the common EnvLocal frame. Region inputs are
+	// already projected; part inputs are transformed from part-local geometry.
+	std::vector<BBox2d> obstacle_bboxes;
+	obstacle_bboxes.append_range(obstacle_regions);
+	for (PartId pid : obstacle_parts) {
+		// A selected part is movable structure geometry, not a fixed obstacle.
+		if (arranged_parts.contains(pid)) {
+			continue;
 		}
-	} else {
-		for (PartId pid : parts_to_avoid) {
-			ensure_env(pid);
-			if (!arranged_parts.contains(pid)) {
-				add_obstacle_part(pid);
-			}
+		BBox3d bbox_local = view.part_entry_at(pid).visit(
+		    [](const auto &part) -> BBox3d { return part.wrapped().bbox(); });
+		const Transformd T_env_part =
+		    view.template part_pose<Frame::EnvLocal>(pid);
+		obstacle_bboxes.emplace_back(bbox_local.transform(T_env_part).to_2d());
+	}
+
+	// Convert obstacle bounds with the conservative table-clamped discretization
+	// documented above. Bounds outside the table do not occupy packer cells.
+	std::vector<pack2d::Rect> obstacles;
+	obstacles.reserve(obstacle_bboxes.size());
+	for (const BBox2d &bbox : obstacle_bboxes) {
+		const pack2d::Rect obstacle = discretize_bbox_2d(bbox, region, grid);
+		if (obstacle.w > 0 && obstacle.h > 0) {
+			obstacles.emplace_back(obstacle);
 		}
 	}
 
-	// Solve packing
+	// Solve the discrete 2D packing problem. The packer IDs are stable indices
+	// into structure_infos, independent of any caller-defined structure ID.
 	pack2d::PackResult pack_result = pack2d::pack_all(
 	    bin, structure_rects, obstacles, pack2d::Heuristic::BestShortSideFit,
 	    config.allow_rotation);
 
-	// Compute arranged transforms
-	for (auto &packed_rect : pack_result.packed) {
-		StructureInfo &structure = structures.at(packed_rect.id);
-
-		// Determine rotation
+	// Convert each packed rectangle back into an EnvLocal structure pose.
+	for (const pack2d::PackedRect &packed_rect : pack_result.packed) {
+		ArrangeStructureInfo &structure =
+		    structure_infos.at(static_cast<std::size_t>(packed_rect.id));
 		Eigen::Quaterniond q;
 		if (packed_rect.rotated) {
-			// 90 deg around +z
+			// A packer width/height swap is a +90-degree rotation around +Z.
 			q = Eigen::Quaterniond(Eigen::AngleAxisd(std::numbers::pi / 2.0,
 			                                         Eigen::Vector3d::UnitZ()));
 		} else {
 			q = Eigen::Quaterniond::Identity();
 		}
 
-		// Calculate the target center in the env frame.
-		// The packer returns integer coordinates for the bottom-left corner.
-		Eigen::Vector2d world_xy_min{region.x_min + (packed_rect.x * grid),
-		                             region.y_min + (packed_rect.y * grid)};
+		// The packer returns integer coordinates for the allocation's lower-left
+		// corner. Convert that corner and the allocated size back to SI metres.
+		const Eigen::Vector2d env_xy_min{
+		    region.x_min + (packed_rect.x * grid),
+		    region.y_min + (packed_rect.y * grid),
+		};
+		const Eigen::Vector2d allocated_size{packed_rect.width * grid,
+		                                     packed_rect.height * grid};
 
-		// The allocated size in meters
-		Eigen::Vector2d alloc_size_xy{packed_rect.width * grid,
-		                              packed_rect.height * grid};
-
-		// The geometric center of the allocated space on the table
-		Eigen::Vector2d target_center_xy = world_xy_min + 0.5 * alloc_size_xy;
-
-		// Calculate geometric center
-		Eigen::Vector3d local_center =
+		// Place the rotated structure-bound center at the allocation center.
+		const Eigen::Vector2d target_center = env_xy_min + 0.5 * allocated_size;
+		const Eigen::Vector3d local_center =
 		    0.5 * (structure.bbox.min + structure.bbox.max);
 
-		// Calculate translation
+		// XY aligns the centers. Z rests the lowest point of the unrotated
+		// structure bound on the table; allowed rotations are around Z only and
+		// therefore do not change the bound's minimum Z.
 		Eigen::Vector3d t;
-		t.head<2>() = target_center_xy - (q * local_center).head<2>();
+		t.head<2>() = target_center - (q * local_center).head<2>();
 		t.z() = region.z - structure.bbox.min.z();
-
-		structure.T_env_s_arranged = {q, t};
+		structure.T_env_structure_arranged = {q, t};
 	}
 
-	// Apply arranged transforms to parts
+	// Apply one pose per selected connected component. Unpacked structures are
+	// left unchanged. Both result vectors contain complete component closures,
+	// not merely the caller's selection roots or seeds.
 	ArrangeResult result;
-	for (ComponentInfo &cc : components) {
-		StructureInfo &structure = structures.at(cc.structure_id);
-		if (!structure.T_env_s_arranged) {
-			// Structure was not packed
-			result.not_placed.insert(result.not_placed.end(),
-			                         cc.arranged_part_ids.begin(),
-			                         cc.arranged_part_ids.end());
-			continue;
+	for (ArrangeStructureInfo &structure : structure_infos) {
+		const bool placed = structure.T_env_structure_arranged.has_value();
+		for (ArrangeComponentInfo &component : structure.components) {
+			if (placed) {
+				const Transformd T_env_root =
+				    *structure.T_env_structure_arranged *
+				    component.T_structure_root;
+				view.template set_component_pose<Frame::EnvLocal>(
+				    component.root, T_env_root);
+				result.placed_parts.append_range(component.part_ids);
+			} else {
+				result.unplaced_parts.append_range(component.part_ids);
+			}
 		}
-		Transformd T_env_s = *structure.T_env_s_arranged;
-		Transformd T_env_root = T_env_s * cc.T_s_root;
-		view.template set_component_pose<Frame::EnvLocal>(cc.root_pid,
-		                                                  T_env_root);
-		result.placed.insert(result.placed.end(), cc.arranged_part_ids.begin(),
-		                     cc.arranged_part_ids.end());
 	}
 	return result;
 }
 
+// Project USD obstacle prim bounds into SI-metres XY regions. The first valid
+// obstacle path inside an environment establishes the EnvLocal frame; invalid
+// paths, paths outside an environment, and later paths in other environments
+// are skipped. Only bounds intersecting the inclusive vertical interval from
+// table_region.z to table_region.z + clearance_height are returned; a negative
+// height reverses that interval.
 export std::vector<BBox2d>
 compute_regions_to_avoid(const pxr::UsdStageRefPtr &stage,
                          const TableRect &table_region, double clearance_height,
-                         std::span<const pxr::SdfPath> obstacle_paths) {
+                         range_of<pxr::SdfPath> auto &&obstacle_paths) {
 	MetricSystem metrics{stage};
 
 	double z_band_min = table_region.z;
@@ -369,7 +385,6 @@ compute_regions_to_avoid(const pxr::UsdStageRefPtr &stage,
 	                                 /*useExtentsHint=*/true);
 
 	std::vector<BBox2d> zones;
-	zones.reserve(obstacle_paths.size());
 
 	std::optional<EnvId> env_id;
 	pxr::UsdPrim env_prim;
@@ -380,7 +395,7 @@ compute_regions_to_avoid(const pxr::UsdStageRefPtr &stage,
 			continue;
 		}
 
-		// Determine env prim
+		// The first usable obstacle selects the EnvLocal frame for all output.
 		auto e = env_id_from_path(path);
 		if (!e) {
 			continue;
@@ -400,7 +415,8 @@ compute_regions_to_avoid(const pxr::UsdStageRefPtr &stage,
 			}
 		}
 
-		// Compute the obstacle's bbox in the env frame (STAGE UNITS).
+		// Compute the obstacle bound in the selected EnvLocal frame. USD returns
+		// stage units here; convert both corners to SI metres before filtering.
 		pxr::GfBBox3d bbox_stage =
 		    bbox_cache.ComputeRelativeBound(prim, env_prim);
 		pxr::GfRange3d range_stage = bbox_stage.ComputeAlignedRange();
@@ -414,7 +430,7 @@ compute_regions_to_avoid(const pxr::UsdStageRefPtr &stage,
 		double bbox_z_min = bbox_min.z();
 		double bbox_z_max = bbox_max.z();
 		if (bbox_z_max < z_band_min || bbox_z_min > z_band_max) {
-			// No overlap in z
+			// No overlap with the table's vertical clearance band.
 			continue;
 		}
 
@@ -428,37 +444,16 @@ compute_regions_to_avoid(const pxr::UsdStageRefPtr &stage,
 }
 
 export struct WorkspaceConfig {
-	EnvId env_id{RootEnvId};
-	Eigen::Vector3d bbox_min{0.0, 0.0, 0.0};
-	Eigen::Vector3d bbox_max{0.0, 0.0, 0.0};
-	double clearance_xy{0.008};
-	double grid_resolution{0.008};
-	double allow_rotation{true};
-	std::vector<pxr::SdfPath> obstacle_paths;
+	// Resolved snapshot in SI metres in the workspace's EnvLocal frame.
+	// Environment identity and unresolved USD obstacle paths are not retained;
+	// later stage edits do not update this value.
+	ArrangeConfig arrange_config{};
+	std::vector<BBox2d> obstacle_regions;
 
-	TableRect table_rect() const {
-		return {
-		    .x_min = bbox_min.x(),
-		    .y_min = bbox_min.y(),
-		    .x_max = bbox_max.x(),
-		    .y_max = bbox_max.y(),
-		    .z = bbox_min.z(),
-		};
-	}
-
-	ArrangeConfig arrange_config() const {
-		ArrangeConfig config;
-		config.region = table_rect();
-		config.clearance_xy = clearance_xy;
-		config.grid_resolution = grid_resolution;
-		config.allow_rotation = static_cast<bool>(allow_rotation);
-		return config;
-	}
-
-	double clearance_height() const {
-		return bbox_max.z() - bbox_min.z();
-	}
-
+	// Resolve the workspace-aligned bound, packing attributes, and USD obstacle
+	// targets at the current default time. Returns nullopt for an invalid prim,
+	// a prim outside a canonical environment, a missing environment prim, or an
+	// empty workspace bound.
 	static std::optional<WorkspaceConfig> from_prim(const pxr::UsdPrim &prim) {
 		if (!prim.IsValid()) {
 			return std::nullopt;
@@ -482,6 +477,8 @@ export struct WorkspaceConfig {
 		purposes.push_back(pxr::UsdGeomTokens->guide);
 		pxr::UsdGeomBBoxCache bbox_cache(pxr::UsdTimeCode::Default(), purposes,
 		                                 /*useExtentsHint=*/true);
+		// Compute in stage units relative to the environment, align the result
+		// to EnvLocal axes, then convert it to SI metres.
 		pxr::GfBBox3d bbox_stage =
 		    bbox_cache.ComputeRelativeBound(prim, env_prim);
 		pxr::GfRange3d range_stage = bbox_stage.ComputeAlignedRange();
@@ -489,43 +486,61 @@ export struct WorkspaceConfig {
 			return std::nullopt;
 		}
 
-		WorkspaceConfig result;
-		result.env_id = *env_id;
-		result.bbox_min =
+		const Eigen::Vector3d bbox_min =
 		    metrics.to_m(as<Eigen::Vector3d>(range_stage.GetMin()));
-		result.bbox_max =
+		const Eigen::Vector3d bbox_max =
 		    metrics.to_m(as<Eigen::Vector3d>(range_stage.GetMax()));
 
+		WorkspaceConfig result;
+		result.arrange_config.region = {
+		    .x_min = bbox_min.x(),
+		    .y_min = bbox_min.y(),
+		    .x_max = bbox_max.x(),
+		    .y_max = bbox_max.y(),
+		    .z = bbox_min.z(),
+		};
+
 		prim.GetAttribute(LegoTokens->LegoWorkspaceClearance)
-		    .Get(&result.clearance_xy);
+		    .Get(&result.arrange_config.clearance_xy);
 		prim.GetAttribute(LegoTokens->LegoWorkspaceGridResolution)
-		    .Get(&result.grid_resolution);
+		    .Get(&result.arrange_config.grid_resolution);
 		prim.GetAttribute(LegoTokens->LegoWorkspaceAllowRotation)
-		    .Get(&result.allow_rotation);
+		    .Get(&result.arrange_config.allow_rotation);
 
 		pxr::SdfPathVector obstacle_paths;
 		prim.GetRelationship(LegoTokens->LegoWorkspaceObstacles)
 		    .GetTargets(&obstacle_paths);
-		result.obstacle_paths.reserve(obstacle_paths.size());
-		for (const pxr::SdfPath &path : obstacle_paths) {
-			result.obstacle_paths.emplace_back(
-			    path.MakeAbsolutePath(prim_path));
+		for (pxr::SdfPath &path : obstacle_paths) {
+			path = path.MakeAbsolutePath(prim_path);
 		}
+		// Keep projection in the workspace's EnvLocal frame. Relationship
+		// targets outside that exact environment cannot describe compatible
+		// coordinates and are ignored.
+		std::erase_if(obstacle_paths, [&](const pxr::SdfPath &path) {
+			return env_id_from_path(path) != env_id;
+		});
+		// The workspace's full Z extent defines which USD obstacle bounds can
+		// interfere with parts placed on its lower surface.
+		result.obstacle_regions = compute_regions_to_avoid(
+		    prim.GetStage(), result.arrange_config.region,
+		    bbox_max.z() - bbox_min.z(), obstacle_paths);
 		return result;
 	}
-};
 
-export template <class UsdGraph>
-ArrangeResult
-arrange_parts_in_workspace(UsdGraph &g, const WorkspaceConfig &workspace,
-                           std::span<const PartId> parts_to_arrange,
-                           std::span<const std::int32_t> structure_ids = {}) {
-	std::vector<BBox2d> regions_to_avoid = compute_regions_to_avoid(
-	    g.stage(), workspace.table_rect(), workspace.clearance_height(),
-	    workspace.obstacle_paths);
-	return arrange_parts_on_table(g, workspace.arrange_config(),
-	                              parts_to_arrange, {}, regions_to_avoid,
-	                              structure_ids);
-}
+	// The caller supplies topology-part obstacle policy explicitly. Part poses,
+	// selections, and this snapshot must share the workspace's EnvLocal frame.
+	// Stored USD-derived obstacle regions are applied automatically.
+	template <class V>
+	    requires PoseReadCapability<V> && PoseWriteCapability<V>
+	ArrangeResult arrange_parts(V &view,
+	                            StructuresRangeFor<V> auto &&structures,
+	                            range_of<PartId> auto &&obstacle_parts) const {
+		return arrange_parts_on_table(
+		    view, arrange_config,
+		    std::forward<decltype(structures)>(structures),
+		    std::forward<decltype(obstacle_parts)>(obstacle_parts),
+		    obstacle_regions);
+	}
+};
 
 } // namespace bricksim

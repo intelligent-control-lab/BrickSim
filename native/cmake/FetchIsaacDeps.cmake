@@ -106,6 +106,7 @@ function(isaacsim_fetch_all_deps)
     usd_usdPhysics
     usd_usdUtils
     usd_vt
+    usd_work
     omni.usd
     physxSchema
     omniAudioSchema

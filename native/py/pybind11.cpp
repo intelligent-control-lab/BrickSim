@@ -10,6 +10,38 @@ import bricksim.api;
 
 using namespace bricksim::api;
 
+// Convert the deprecated flat path arguments to canonical nested structures.
+// Missing or empty IDs make each path an independent structure; equal nonempty
+// IDs group paths in first-occurrence order. A nonempty ID list must be parallel
+// to parts_to_arrange. This adapter is specific to the two legacy pybind calls.
+std::vector<std::vector<std::string>> structures_from_legacy_parts(
+    const std::vector<std::string> &parts_to_arrange,
+    const std::optional<std::vector<std::int32_t>> &structure_ids) {
+	std::vector<std::vector<std::string>> structures;
+	if (!structure_ids || structure_ids->empty()) {
+		structures.reserve(parts_to_arrange.size());
+		for (const std::string &part : parts_to_arrange) {
+			structures.push_back({part});
+		}
+		return structures;
+	}
+	if (structure_ids->size() != parts_to_arrange.size()) {
+		throw std::invalid_argument(
+		    "arrange_parts_on_table: structure_ids size must "
+		    "match parts_to_arrange size.");
+	}
+	std::unordered_map<std::int32_t, std::size_t> structure_indices;
+	for (std::size_t index = 0; index < parts_to_arrange.size(); ++index) {
+		auto [it, inserted] = structure_indices.try_emplace(
+		    (*structure_ids)[index], structures.size());
+		if (inserted) {
+			structures.emplace_back();
+		}
+		structures[it->second].emplace_back(parts_to_arrange[index]);
+	}
+	return structures;
+}
+
 // Remember to update core.pyi when changing the API below.
 PYBIND11_MODULE(core, m) {
 	m.doc() = "bricksim: core native module";
@@ -129,44 +161,104 @@ PYBIND11_MODULE(core, m) {
 	      "list of rectangles (x_min, y_min, x_max, y_max) in meters in the "
 	      "environment frame.");
 
-	m.def("arrange_parts_on_table", &arrange_parts_on_table,
-	      pybind11::arg("parts_to_arrange"),
-	      pybind11::arg("parts_to_avoid") = std::nullopt,
-	      pybind11::arg("obstacles") = std::nullopt, pybind11::arg("table_xy"),
-	      pybind11::arg("table_z"),
-	      pybind11::arg("clearance_xy") = std::nullopt,
-	      pybind11::arg("grid_resolution") = std::nullopt,
-	      pybind11::arg("allow_rotation") = std::nullopt,
-	      pybind11::arg("avoid_all_other_parts") = std::nullopt,
-	      pybind11::arg("structure_ids") = std::nullopt,
-	      "Arrange the specified parts on a rectangular table region in the "
-	      "environment frame. Each entry in parts_to_arrange is treated as a "
-	      "seed. If structure_ids is not provided, each connected component "
-	      "formed by the seeds is treated as an independent structure and "
-	      "packed as a single rectangle. If structure_ids is provided, seeds "
-	      "sharing the same structure id are grouped into a structure; all "
-	      "connected components belonging to a structure are moved as a rigid "
-	      "group, preserving relative poses between components in the same "
-	      "structure. Parts to arrange and avoid are given as USD prim paths. "
-	      "Obstacles, if provided, are a list of rectangles given as "
-	      "(x_min, y_min, x_max, y_max) in meters. table_xy is the table "
-	      "bounding box (x_min, y_min, x_max, y_max) in meters and table_z is "
-	      "the table height in meters. Clearance, grid_resolution and "
-	      "allow_rotation are optional tuning parameters. Returns "
-	      "(placed_paths, not_placed_paths), where the paths are the subset of "
-	      "seed paths that were placed or not placed.");
+	m.def(
+	    "arrange_parts_on_table", &arrange_parts_on_table,
+	    pybind11::arg("structures"),
+	    pybind11::arg("obstacle_parts") = std::nullopt,
+	    pybind11::arg("obstacle_regions") = std::nullopt,
+	    pybind11::arg("table_xy"), pybind11::arg("table_z"),
+	    pybind11::arg("clearance_xy") = std::nullopt,
+	    pybind11::arg("grid_resolution") = std::nullopt,
+	    pybind11::arg("allow_rotation") = std::nullopt,
+	    "Arrange rigid structures on a rectangular table region in the "
+	    "environment frame. structures is a list of nonempty path lists; "
+	    "each inner list selects one or more disjoint connected components "
+	    "that move as one rigid structure. Component closure is automatic. "
+	    "obstacle_parts is an exact list of realized topology part paths; "
+	    "if omitted, no topology parts are obstacles. obstacle_regions "
+	    "contains rectangles given as (x_min, y_min, x_max, y_max) in meters. "
+	    "table_xy is the table bounding box (x_min, y_min, x_max, y_max) in "
+	    "meters and table_z is the table height in meters. Clearance, "
+	    "grid_resolution and allow_rotation are optional tuning parameters. "
+	    "Returns (placed_paths, unplaced_paths), partitioning every selected "
+	    "component's parts between those result lists.");
+
+	m.def(
+	    "arrange_parts_on_table",
+	    [](const std::vector<std::string> &parts_to_arrange,
+	       const std::optional<std::vector<std::string>> &parts_to_avoid,
+	       const std::optional<std::vector<std::array<double, 4>>> &obstacles,
+	       const std::array<double, 4> &table_xy, double table_z,
+	       std::optional<double> clearance_xy,
+	       std::optional<double> grid_resolution,
+	       std::optional<bool> allow_rotation,
+	       [[maybe_unused]] std::optional<bool> avoid_all_other_parts,
+	       const std::optional<std::vector<std::int32_t>> &structure_ids)
+	        -> std::tuple<std::vector<std::string>, std::vector<std::string>> {
+		    if (PyErr_WarnEx(
+		            PyExc_DeprecationWarning,
+		            "The flat arrange_parts_on_table interface is deprecated; "
+		            "pass a nested structures list instead.",
+		            1) < 0) {
+			    throw pybind11::error_already_set();
+		    }
+
+		    std::vector<std::vector<std::string>> structures =
+		        structures_from_legacy_parts(parts_to_arrange, structure_ids);
+		    return arrange_parts_on_table(structures, parts_to_avoid, obstacles,
+		                                  table_xy, table_z, clearance_xy,
+		                                  grid_resolution, allow_rotation);
+	    },
+	    pybind11::arg("parts_to_arrange"),
+	    pybind11::arg("parts_to_avoid") = std::nullopt,
+	    pybind11::arg("obstacles") = std::nullopt, pybind11::arg("table_xy"),
+	    pybind11::arg("table_z"), pybind11::arg("clearance_xy") = std::nullopt,
+	    pybind11::arg("grid_resolution") = std::nullopt,
+	    pybind11::arg("allow_rotation") = std::nullopt,
+	    pybind11::arg("avoid_all_other_parts") = std::nullopt,
+	    pybind11::arg("structure_ids") = std::nullopt,
+	    "Deprecated flat-input overload. Each path becomes a single-root "
+	    "structure unless equal nonempty structure_ids group paths together. "
+	    "parts_to_avoid is forwarded as the exact obstacle list. The removed "
+	    "avoid_all_other_parts argument is accepted but ignored. Returns "
+	    "the canonical (placed_paths, unplaced_paths) result containing "
+	    "complete selected components.");
 
 	m.def(
 	    "arrange_parts_in_workspace", &arrange_parts_in_workspace,
+	    pybind11::arg("workspace_path"), pybind11::arg("structures"),
+	    "Arrange rigid structures inside a workspace prim. structures is a "
+	    "list of nonempty path lists; each inner list selects one or more "
+	    "disjoint connected components that move together. Other realized "
+	    "topology parts in the workspace environment and the workspace's "
+	    "resolved USD obstacles are avoided. Returns (placed_paths, "
+	    "unplaced_paths), where parts of each selected component appear in the "
+	    "list matching that component's placement result.");
+
+	m.def(
+	    "arrange_parts_in_workspace",
+	    [](const std::string &workspace_path,
+	       const std::vector<std::string> &parts_to_arrange,
+	       const std::optional<std::vector<std::int32_t>> &structure_ids)
+	        -> std::tuple<std::vector<std::string>, std::vector<std::string>> {
+		    if (PyErr_WarnEx(PyExc_DeprecationWarning,
+		                     "The flat arrange_parts_in_workspace interface "
+		                     "is deprecated; pass nested structures instead.",
+		                     1) < 0) {
+			    throw pybind11::error_already_set();
+		    }
+
+		    std::vector<std::vector<std::string>> structures =
+		        structures_from_legacy_parts(parts_to_arrange, structure_ids);
+		    return arrange_parts_in_workspace(workspace_path, structures);
+	    },
 	    pybind11::arg("workspace_path"), pybind11::arg("parts_to_arrange"),
 	    pybind11::arg("structure_ids") = std::nullopt,
-	    "Arrange the specified parts inside a workspace region defined by a "
-	    "workspace prim. workspace_path is the USD prim path of the "
-	    "workspace; parts_to_arrange are USD prim paths for the parts to "
-	    "move. If structure_ids is provided, seeds sharing the same structure "
-	    "id are grouped and moved as rigid structures, preserving their "
-	    "internal relative poses. Returns (placed_paths, not_placed_paths) "
-	    "for the subset of seed paths that were placed or not placed.");
+	    "Deprecated flat-input overload. Each path becomes a single-root "
+	    "structure unless equal nonempty structure_ids group paths together. "
+	    "The existing workspace function performs arrangement and returns "
+	    "its canonical (placed_paths, unplaced_paths) result containing "
+	    "complete selected components.");
 
 	pybind11::class_<AssemblyThresholds>(m, "AssemblyThresholds",
 	                                     "Assembly detection thresholds.")

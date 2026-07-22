@@ -11,6 +11,8 @@ import bricksim.core.pose_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
+import bricksim.core.topology_selection;
+import bricksim.usd.arrange;
 import bricksim.usd.usd_graph;
 import bricksim.usd.author;
 import bricksim.usd.allocator;
@@ -22,6 +24,7 @@ import bricksim.utils.usd_envs;
 import bricksim.utils.sdf;
 import bricksim.utils.conversions;
 import bricksim.utils.metric_system;
+import bricksim.utils.bbox;
 import bricksim.vendor;
 
 #include <cassert>
@@ -3140,6 +3143,236 @@ static void test_notice_sync_is_local() {
 	assert(!parser_observations.contains(sentinel_path));
 }
 
+static void test_arrange_multi_component_structure_expands_results() {
+	auto stage = make_stage();
+	G g(stage);
+	auto part_a = add_part_with_path(
+	    g, RootEnvId,
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0}));
+	auto part_b = add_part_with_path(
+	    g, RootEnvId,
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{0, 255, 0}));
+	auto part_c = add_part_with_path(
+	    g, RootEnvId,
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{0, 0, 255}));
+	assert(part_a && part_b && part_c);
+
+	V view{g};
+	assert(view.connect({part_a->first, BrickPart::StudId},
+	                    {part_b->first, BrickPart::HoleId}, {},
+	                    AlignPolicy::None));
+	view.set_component_pose<Frame::EnvLocal>(
+	    part_a->first,
+	    {Eigen::Quaterniond::Identity(), Eigen::Vector3d{5.0, 5.0, 0.5}});
+	view.set_component_pose<Frame::EnvLocal>(
+	    part_c->first,
+	    {Eigen::Quaterniond{Eigen::AngleAxisd{0.3, Eigen::Vector3d::UnitZ()}},
+	     Eigen::Vector3d{5.25, 5.1, 0.5}});
+
+	const Transformd T_a_before =
+	    view.part_pose<Frame::EnvLocal>(part_a->first);
+	const Transformd T_c_before =
+	    view.part_pose<Frame::EnvLocal>(part_c->first);
+	const Transformd T_a_c_before = inverse(T_a_before) * T_c_before;
+
+	ArrangeConfig config{
+	    .region = {.x_min = -1.0,
+	               .y_min = -1.0,
+	               .x_max = 1.0,
+	               .y_max = 1.0,
+	               .z = 0.0},
+	    .clearance_xy = 0.001,
+	    .grid_resolution = 0.001,
+	    .allow_rotation = false,
+	};
+	std::vector structures{
+	    MultiComponentSelection{std::vector{part_a->first, part_c->first}},
+	};
+	std::array<PartId, 0> obstacle_parts;
+	std::array<BBox2d, 0> obstacle_regions;
+	ArrangeResult result = arrange_parts_on_table(
+	    view, config, structures, obstacle_parts, obstacle_regions);
+
+	assert(result.unplaced_parts.empty());
+	assert(result.placed_parts.size() == 3);
+	const std::unordered_set<PartId> placed{result.placed_parts.begin(),
+	                                        result.placed_parts.end()};
+	assert((placed == std::unordered_set<PartId>{part_a->first, part_b->first,
+	                                             part_c->first}));
+
+	const Transformd T_a_after = view.part_pose<Frame::EnvLocal>(part_a->first);
+	const Transformd T_c_after = view.part_pose<Frame::EnvLocal>(part_c->first);
+	assert(SE3d{}.almost_equal(inverse(T_a_after) * T_c_after, T_a_c_before));
+	assert(!SE3d{}.almost_equal(T_a_after, T_a_before));
+}
+
+static void test_arrange_rejects_overlapping_structures_before_pose_write() {
+	auto stage = make_stage();
+	G g(stage);
+	auto part_a = add_part_with_path(
+	    g, RootEnvId,
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0}));
+	auto part_b = add_part_with_path(
+	    g, RootEnvId,
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{0, 255, 0}));
+	assert(part_a && part_b);
+
+	V view{g};
+	assert(view.connect({part_a->first, BrickPart::StudId},
+	                    {part_b->first, BrickPart::HoleId}, {},
+	                    AlignPolicy::None));
+	view.set_component_pose<Frame::EnvLocal>(
+	    part_a->first,
+	    {Eigen::Quaterniond::Identity(), Eigen::Vector3d{0.4, 0.5, 0.6}});
+	const Transformd T_a_before =
+	    view.part_pose<Frame::EnvLocal>(part_a->first);
+	const Transformd T_b_before =
+	    view.part_pose<Frame::EnvLocal>(part_b->first);
+
+	ArrangeConfig config{
+	    .region = {.x_min = -1.0,
+	               .y_min = -1.0,
+	               .x_max = 1.0,
+	               .y_max = 1.0,
+	               .z = 0.0},
+	};
+	std::vector structures{
+	    ComponentSelection<PartId>{.root = part_a->first},
+	    ComponentSelection<PartId>{.root = part_b->first},
+	};
+	std::array<PartId, 0> obstacle_parts;
+	std::array<BBox2d, 0> obstacle_regions;
+	bool rejected = false;
+	try {
+		(void)arrange_parts_on_table(view, config, structures, obstacle_parts,
+		                             obstacle_regions);
+	} catch (const std::invalid_argument &) {
+		rejected = true;
+	}
+	assert(rejected);
+	assert(SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(part_a->first),
+	                           T_a_before));
+	assert(SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(part_b->first),
+	                           T_b_before));
+}
+
+static void test_arrange_accepts_lazy_obstacle_ranges() {
+	auto stage = make_stage();
+	G g(stage);
+	auto part = add_part_with_path(
+	    g, RootEnvId,
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0}));
+	assert(part);
+
+	V view{g};
+	view.set_component_pose<Frame::EnvLocal>(
+	    part->first,
+	    {Eigen::Quaterniond::Identity(), Eigen::Vector3d{0.4, 0.5, 0.6}});
+	const Transformd pose_before = view.part_pose<Frame::EnvLocal>(part->first);
+	ArrangeConfig config{
+	    .region = {.x_min = -0.1,
+	               .y_min = -0.1,
+	               .x_max = 0.1,
+	               .y_max = 0.1,
+	               .z = 0.0},
+	    .clearance_xy = 0.0,
+	    .grid_resolution = 0.01,
+	    .allow_rotation = false,
+	};
+	std::vector structures{
+	    ComponentSelection<PartId>{.root = part->first},
+	};
+	auto obstacle_parts = std::views::single(part->first);
+	auto obstacle_regions = std::views::single(BBox2d{
+	    .min = {-0.1, -0.1},
+	    .max = {0.1, 0.1},
+	});
+	ArrangeResult result = arrange_parts_on_table(
+	    view, config, structures, obstacle_parts, obstacle_regions);
+
+	assert(result.placed_parts.empty());
+	assert(result.unplaced_parts == std::vector{part->first});
+	assert(SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(part->first),
+	                           pose_before));
+}
+
+static void test_workspace_config_resolves_obstacles_for_member_arrangement() {
+	auto stage = make_stage();
+	assert(stage->SetMetadata(pxr::TfToken{"metersPerUnit"}, 1.0));
+	constexpr EnvId other_env_id = 7;
+	create_env_root(stage, other_env_id);
+	const pxr::SdfPath workspace_path{"/World/Workspace"};
+	const pxr::SdfPath obstacle_path{"/World/Obstacle"};
+	const pxr::SdfPath other_env_obstacle_path =
+	    path_for_env(other_env_id).AppendChild(pxr::TfToken{"Obstacle"});
+	pxr::UsdPrim workspace =
+	    stage->DefinePrim(workspace_path, pxr::TfToken{"Cube"});
+	pxr::UsdPrim obstacle =
+	    stage->DefinePrim(obstacle_path, pxr::TfToken{"Cube"});
+	pxr::UsdPrim other_env_obstacle =
+	    stage->DefinePrim(other_env_obstacle_path, pxr::TfToken{"Cube"});
+	assert(workspace && obstacle && other_env_obstacle);
+	assert(workspace
+	           .CreateAttribute(pxr::UsdGeomTokens->size,
+	                            pxr::SdfValueTypeNames->Double)
+	           .Set(2.0));
+	assert(obstacle
+	           .CreateAttribute(pxr::UsdGeomTokens->size,
+	                            pxr::SdfValueTypeNames->Double)
+	           .Set(2.0));
+	assert(other_env_obstacle
+	           .CreateAttribute(pxr::UsdGeomTokens->size,
+	                            pxr::SdfValueTypeNames->Double)
+	           .Set(2.0));
+	assert(workspace
+	           .CreateAttribute(LegoTokens->LegoWorkspaceClearance,
+	                            pxr::SdfValueTypeNames->Double)
+	           .Set(0.0));
+	assert(workspace
+	           .CreateAttribute(LegoTokens->LegoWorkspaceGridResolution,
+	                            pxr::SdfValueTypeNames->Double)
+	           .Set(0.01));
+	assert(workspace
+	           .CreateAttribute(LegoTokens->LegoWorkspaceAllowRotation,
+	                            pxr::SdfValueTypeNames->Bool)
+	           .Set(false));
+	assert(workspace.CreateRelationship(LegoTokens->LegoWorkspaceObstacles)
+	           .SetTargets(
+	               pxr::SdfPathVector{other_env_obstacle_path, obstacle_path}));
+
+	std::optional<WorkspaceConfig> config =
+	    WorkspaceConfig::from_prim(workspace);
+	assert(config);
+	assert(std::abs(config->arrange_config.region.x_min + 1.0) < 1e-9);
+	assert(std::abs(config->arrange_config.region.y_min + 1.0) < 1e-9);
+	assert(std::abs(config->arrange_config.region.x_max - 1.0) < 1e-9);
+	assert(std::abs(config->arrange_config.region.y_max - 1.0) < 1e-9);
+	assert(std::abs(config->arrange_config.region.z + 1.0) < 1e-9);
+	assert(config->arrange_config.clearance_xy == 0.0);
+	assert(config->arrange_config.grid_resolution == 0.01);
+	assert(!config->arrange_config.allow_rotation);
+	assert(config->obstacle_regions.size() == 1);
+	assert((config->obstacle_regions.front().min - Eigen::Vector2d{-1.0, -1.0})
+	           .norm() < 1e-9);
+	assert((config->obstacle_regions.front().max - Eigen::Vector2d{1.0, 1.0})
+	           .norm() < 1e-9);
+
+	G g(stage);
+	auto part = add_part_with_path(
+	    g, RootEnvId,
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0}));
+	assert(part);
+	V view{g};
+	std::vector structures{
+	    ComponentSelection<PartId>{.root = part->first},
+	};
+	std::array<PartId, 0> obstacle_parts;
+	ArrangeResult result =
+	    config->arrange_parts(view, structures, obstacle_parts);
+	assert(result.placed_parts.empty());
+	assert(result.unplaced_parts == std::vector{part->first});
+}
+
 // --------------------------- hook tests ---------------------------
 
 struct Hooks;
@@ -3457,6 +3690,10 @@ int main() {
 	test_managed_part_removal_preserves_unmanaged_connection_spec();
 	test_topology_blocked_connections_retry_on_notice();
 	test_notice_sync_is_local();
+	test_arrange_multi_component_structure_expands_results();
+	test_arrange_rejects_overlapping_structures_before_pose_write();
+	test_arrange_accepts_lazy_obstacle_ranges();
+	test_workspace_config_resolves_obstacles_for_member_arrangement();
 	test_graph_calls_are_synchronous_inside_outer_change_block();
 	test_usd_graph_hooks_part_added_and_get_set();
 	test_usd_graph_hooks_connection_lifecycle();

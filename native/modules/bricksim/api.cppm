@@ -8,6 +8,7 @@ import bricksim.core.topology;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
 import bricksim.core.pose_capabilities;
+import bricksim.core.topology_selection;
 import bricksim.core.connections;
 import bricksim.core.env_capabilities;
 import bricksim.physx.assembly;
@@ -21,6 +22,7 @@ import bricksim.utils.conversions;
 import bricksim.utils.transforms;
 import bricksim.utils.c4_rotation;
 import bricksim.utils.bbox;
+import bricksim.utils.usd_envs;
 import bricksim.io.topology;
 import bricksim.vendor;
 
@@ -315,36 +317,22 @@ export bool are_parts_connected(const PathStr &part_a_path,
 	                                  pxr::SdfPath{part_b_path});
 }
 
-TableRect parse_table_rect(const BBox2dArray &table_xy, double table_z) {
-	return {
+export std::tuple<std::vector<PathStr>, std::vector<PathStr>>
+arrange_parts_on_table(
+    const std::vector<std::vector<PathStr>> &structures,
+    const std::optional<std::vector<PathStr>> &obstacle_parts,
+    const std::optional<std::vector<BBox2dArray>> &obstacle_regions,
+    const BBox2dArray &table_xy, double table_z,
+    std::optional<double> clearance_xy, std::optional<double> grid_resolution,
+    std::optional<bool> allow_rotation) {
+	ArrangeConfig config;
+	config.region = {
 	    .x_min = table_xy[0],
 	    .y_min = table_xy[1],
 	    .x_max = table_xy[2],
 	    .y_max = table_xy[3],
 	    .z = table_z,
 	};
-}
-
-std::tuple<std::vector<PathStr>, std::vector<PathStr>>
-arrange_results_to_str(ArrangeResult &&result) {
-	return {
-	    usd_part_paths(result.placed),
-	    usd_part_paths(result.not_placed),
-	};
-}
-
-export std::tuple<std::vector<PathStr>, std::vector<PathStr>>
-arrange_parts_on_table(
-    const std::vector<PathStr> &parts_to_arrange,
-    const std::optional<std::vector<PathStr>> &parts_to_avoid,
-    const std::optional<std::vector<BBox2dArray>> &obstacles,
-    const BBox2dArray &table_xy, double table_z,
-    std::optional<double> clearance_xy, std::optional<double> grid_resolution,
-    std::optional<bool> allow_rotation,
-    std::optional<bool> avoid_all_other_parts,
-    const std::optional<std::vector<std::int32_t>> &structure_ids) {
-	ArrangeConfig config;
-	config.region = parse_table_rect(table_xy, table_z);
 	if (clearance_xy) {
 		config.clearance_xy = *clearance_xy;
 	}
@@ -354,40 +342,49 @@ arrange_parts_on_table(
 	if (allow_rotation) {
 		config.allow_rotation = *allow_rotation;
 	}
-	if (avoid_all_other_parts) {
-		config.avoid_all_other_parts = *avoid_all_other_parts;
+
+	std::vector<MultiComponentSelection<>> structure_selections;
+	structure_selections.reserve(structures.size());
+	for (const std::vector<PathStr> &structure : structures) {
+		structure_selections.emplace_back(usd_part_ids(structure));
 	}
-	std::vector<PartId> arrange_pids = usd_part_ids(parts_to_arrange);
-	std::vector<PartId> avoid_pids;
-	if (parts_to_avoid) {
-		avoid_pids = usd_part_ids(*parts_to_avoid);
+
+	std::vector<PartId> obstacle_part_ids;
+	if (obstacle_parts) {
+		obstacle_part_ids = usd_part_ids(*obstacle_parts);
 	}
-	std::vector<BBox2d> regions_to_avoid;
-	if (obstacles) {
-		regions_to_avoid.reserve(obstacles->size());
-		for (const auto &obs_arr : *obstacles) {
-			regions_to_avoid.push_back({
-			    .min = {obs_arr[0], obs_arr[1]},
-			    .max = {obs_arr[2], obs_arr[3]},
+	std::vector<BBox2d> obstacle_region_bounds;
+	if (obstacle_regions) {
+		obstacle_region_bounds.reserve(obstacle_regions->size());
+		for (const BBox2dArray &region : *obstacle_regions) {
+			obstacle_region_bounds.push_back({
+			    .min = {region[0], region[1]},
+			    .max = {region[2], region[3]},
 			});
 		}
 	}
-	std::span<const std::int32_t> structure_ids_view{};
-	if (structure_ids) {
-		structure_ids_view = *structure_ids;
-	}
 
-	ArrangeResult result = arrange_parts_on_table(
-	    lego_world().usd_graph(), config, arrange_pids, avoid_pids,
-	    regions_to_avoid, structure_ids_view);
-	return arrange_results_to_str(std::move(result));
+	TopologyView view{usd_graph()};
+	ArrangeResult result = bricksim::arrange_parts_on_table(
+	    view, config, structure_selections, obstacle_part_ids,
+	    obstacle_region_bounds);
+	return {
+	    usd_part_paths(result.placed_parts),
+	    usd_part_paths(result.unplaced_parts),
+	};
 }
 
 export std::vector<BBox2dArray>
 compute_obstacle_regions(const std::vector<PathStr> &obstacle_paths,
                          const BBox2dArray &table_xy, double table_z,
                          double clearance_height) {
-	TableRect table_region = parse_table_rect(table_xy, table_z);
+	const TableRect table_region{
+	    .x_min = table_xy[0],
+	    .y_min = table_xy[1],
+	    .x_max = table_xy[2],
+	    .y_max = table_xy[3],
+	    .z = table_z,
+	};
 	const pxr::UsdStageRefPtr &stage = usd_graph().stage();
 	std::vector<pxr::SdfPath> obstacle_paths_pxr;
 	obstacle_paths_pxr.reserve(obstacle_paths.size());
@@ -411,8 +408,8 @@ compute_obstacle_regions(const std::vector<PathStr> &obstacle_paths,
 
 export std::tuple<std::vector<PathStr>, std::vector<PathStr>>
 arrange_parts_in_workspace(
-    const PathStr &workspace_path, const std::vector<PathStr> &parts_to_arrange,
-    const std::optional<std::vector<std::int32_t>> &structure_ids) {
+    const PathStr &workspace_path,
+    const std::vector<std::vector<PathStr>> &structures) {
 	const pxr::UsdStageRefPtr &stage = usd_graph().stage();
 	pxr::UsdPrim workspace_prim =
 	    stage->GetPrimAtPath(pxr::SdfPath{workspace_path});
@@ -423,14 +420,28 @@ arrange_parts_in_workspace(
 		    "arrange_parts_in_workspace: {} is not a valid workspace prim",
 		    workspace_path));
 	}
-	std::vector<PartId> arrange_pids = usd_part_ids(parts_to_arrange);
-	std::span<const std::int32_t> structure_ids_view{};
-	if (structure_ids) {
-		structure_ids_view = *structure_ids;
+
+	std::vector<MultiComponentSelection<>> structure_selections;
+	structure_selections.reserve(structures.size());
+	for (const std::vector<PathStr> &structure : structures) {
+		structure_selections.emplace_back(usd_part_ids(structure));
 	}
-	ArrangeResult result = arrange_parts_in_workspace(
-	    usd_graph(), *workspace_config, arrange_pids, structure_ids_view);
-	return arrange_results_to_str(std::move(result));
+
+	const std::optional<EnvId> env_id =
+	    env_id_from_path(workspace_prim.GetPath());
+	if (!env_id) {
+		throw std::runtime_error(std::format(
+		    "arrange_parts_in_workspace: {} is not inside an environment",
+		    workspace_path));
+	}
+	TopologyView view{usd_graph()};
+	auto obstacle_parts = view.parts_in_env(*env_id);
+	ArrangeResult result = workspace_config->arrange_parts(
+	    view, structure_selections, obstacle_parts);
+	return {
+	    usd_part_paths(result.placed_parts),
+	    usd_part_paths(result.unplaced_parts),
+	};
 }
 
 export using AssemblyThresholds = bricksim::AssemblyThresholds;

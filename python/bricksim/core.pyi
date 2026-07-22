@@ -1,4 +1,5 @@
-from typing import Any, Optional
+from typing import Any, Optional, overload
+from typing_extensions import deprecated
 
 def allocate_brick_part(
     dimensions: tuple[int, int, int],
@@ -78,6 +79,23 @@ def are_parts_connected(
 
 def get_connection_utilization(connection_path: str) -> float: ...
 
+@overload
+def arrange_parts_on_table(
+    structures: list[list[str]],
+    obstacle_parts: Optional[list[str]],
+    obstacle_regions: Optional[list[tuple[float, float, float, float]]],
+    table_xy: tuple[float, float, float, float],
+    table_z: float,
+    clearance_xy: Optional[float],
+    grid_resolution: Optional[float],
+    allow_rotation: Optional[bool],
+) -> tuple[list[str], list[str]]: ...
+
+@overload
+@deprecated(
+    "The flat arrange_parts_on_table interface is deprecated; "
+    "pass a nested structures list instead."
+)
 def arrange_parts_on_table(
     parts_to_arrange: list[str],
     parts_to_avoid: Optional[list[str]],
@@ -98,6 +116,17 @@ def compute_obstacle_regions(
     clearance_height: float,
 ) -> list[tuple[float, float, float, float]]: ...
 
+@overload
+def arrange_parts_in_workspace(
+    workspace_path: str,
+    structures: list[list[str]],
+) -> tuple[list[str], list[str]]: ...
+
+@overload
+@deprecated(
+    "The flat arrange_parts_in_workspace interface is deprecated; "
+    "pass nested structures instead."
+)
 def arrange_parts_in_workspace(
     workspace_path: str,
     parts_to_arrange: list[str],

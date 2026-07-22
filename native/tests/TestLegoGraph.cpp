@@ -159,28 +159,27 @@ static_assert(!DisconnectCapability<const TopologyView<const G>>);
 static_assert(TopologySelectionFor<AllSelection, TopologyView<G>>);
 static_assert(
     TopologySelectionFor<ComponentSelection<PartId>, TopologyView<G>>);
-static_assert(
-    TopologySelectionFor<MultiComponentSelection<PartId>, TopologyView<G>>);
+static_assert(TopologySelectionFor<MultiComponentSelection<>, TopologyView<G>>);
 static_assert(
     TopologySelectionFor<MultiComponentSelection<DgVertexId>, TopologyView<G>>);
 static_assert(TopologySelectionFor<AllSelection, TopologyView<const G>>);
 static_assert(
     TopologySelectionFor<ComponentSelection<PartId>, TopologyView<const G>>);
-static_assert(TopologySelectionFor<MultiComponentSelection<PartId>,
-                                   TopologyView<const G>>);
+static_assert(
+    TopologySelectionFor<MultiComponentSelection<>, TopologyView<const G>>);
 static_assert(TopologySelectionFor<AllSelection, const TopologyView<G>>);
 static_assert(
     TopologySelectionFor<ComponentSelection<PartId>, const TopologyView<G>>);
-static_assert(TopologySelectionFor<MultiComponentSelection<PartId>,
-                                   const TopologyView<G>>);
+static_assert(
+    TopologySelectionFor<MultiComponentSelection<>, const TopologyView<G>>);
 static_assert(TopologySelectionFor<AllSelection, const TopologyView<const G>>);
 static_assert(TopologySelectionFor<ComponentSelection<PartId>,
                                    const TopologyView<const G>>);
-static_assert(TopologySelectionFor<MultiComponentSelection<PartId>,
+static_assert(TopologySelectionFor<MultiComponentSelection<>,
                                    const TopologyView<const G>>);
-static_assert(std::is_aggregate_v<MultiComponentSelection<PartId>>);
+static_assert(std::is_aggregate_v<MultiComponentSelection<>>);
 static_assert(
-    !std::convertible_to<std::vector<PartId>, MultiComponentSelection<PartId>>);
+    !std::convertible_to<std::vector<PartId>, MultiComponentSelection<>>);
 static_assert(EnvIdCapability<EnvTestView>);
 static_assert(TopologySelectionFor<EnvSelection, EnvTestView>);
 
@@ -813,9 +812,8 @@ static void test_multi_component_selection() {
 	assert(csid01);
 
 	TopologyView view(g);
-	auto selection = view | MultiComponentSelection<PartId>{
-	                            .seeds = {PartId{2}, PartId{0}, PartId{1}},
-	                        };
+	auto selection = view | MultiComponentSelection{
+	                            std::vector{PartId{2}, PartId{0}, PartId{1}}};
 	static_assert(
 	    std::same_as<decltype(selection.roots()), std::span<const PartId>>);
 
@@ -853,7 +851,7 @@ static void test_multi_component_selection() {
 	assert(selection.contains_connection(*csid01));
 	assert(!selection.contains_connection(ConnSegId{999}));
 
-	auto empty = view | MultiComponentSelection<PartId>{};
+	auto empty = view | MultiComponentSelection{std::vector<PartId>{}};
 	assert(std::ranges::distance(empty.roots()) == 0);
 	assert(std::ranges::distance(empty.part_ids()) == 0);
 	assert(std::ranges::distance(empty.connection_segment_ids()) == 0);
@@ -861,8 +859,8 @@ static void test_multi_component_selection() {
 	assert(!empty.contains_connection(*csid01));
 
 	auto temporary_part_ids = (TopologyView{g} |
-	                           MultiComponentSelection<PartId>{
-	                               .seeds = {PartId{2}, PartId{0}, PartId{1}},
+	                           MultiComponentSelection{
+	                               std::vector{PartId{2}, PartId{0}, PartId{1}},
 	                           })
 	                              .part_ids();
 	std::vector<PartId> temporary_part_id_values;
