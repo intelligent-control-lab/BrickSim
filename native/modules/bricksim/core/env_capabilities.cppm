@@ -71,9 +71,7 @@ class BoundedTopologySelection<EnvSelection, V> {
 				continue;
 			}
 			co_yield pid;
-			for (PartId pid : self.view_.component_view(pid).vertices()) {
-				visited.insert(pid);
-			}
+			visited.insert_range(self.view_.component_view(pid).vertices());
 		}
 	}
 

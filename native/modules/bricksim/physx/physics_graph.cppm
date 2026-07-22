@@ -964,7 +964,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 			}
 			std::vector<ConnSegId> to_break =
 			    select_conns_to_break(topology_, *cc_data.breakage_system, sol);
-			result.insert(result.end(), to_break.begin(), to_break.end());
+			result.append_range(to_break);
 		}
 		return result;
 	}

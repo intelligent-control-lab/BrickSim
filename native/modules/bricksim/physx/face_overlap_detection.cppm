@@ -19,9 +19,7 @@ export class FacePatch {
 		fid_ = face_spec.id();
 		T_ = T_part * face_spec.transform();
 		bbox_ = face_spec.bbox();
-		for (const Eigen::Vector2d &v : face_spec.polygon_vertices()) {
-			polygon_.push_back(v);
-		}
+		polygon_.append_range(face_spec.polygon_vertices());
 	}
 
 	PartId part_id() const {

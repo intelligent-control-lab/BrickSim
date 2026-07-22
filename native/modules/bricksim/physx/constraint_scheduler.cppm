@@ -255,9 +255,7 @@ export struct ExponentialSkipSchedulingPolicy {
 	std::generator<ConstraintEdgeKey> operator()(const auto &cc) const {
 		// Add edges at distance 1, 2, 4, ..., 2^k
 		std::vector<PartId> part_ids;
-		for (PartId pid : cc.vertices()) {
-			part_ids.push_back(pid);
-		}
+		part_ids.append_range(cc.vertices());
 		std::sort(part_ids.begin(), part_ids.end());
 		std::size_t n = part_ids.size();
 		for (std::size_t i = 0; i < n; ++i) {
@@ -313,9 +311,7 @@ export struct RandomRegularGraphSchedulingPolicy {
 		// Collect and sort vertex ids to get a stable index ordering [0..n-1].
 		std::vector<PartId> verts;
 		verts.reserve(cc.size());
-		for (PartId pid : cc.vertices()) {
-			verts.push_back(pid);
-		}
+		verts.append_range(cc.vertices());
 		std::sort(verts.begin(), verts.end());
 		const std::size_t n = verts.size();
 		if (n < 2 || degree == 0) {

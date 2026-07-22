@@ -588,10 +588,7 @@ export std::vector<ConnectionInfo> get_assembled_connections(bool clear) {
 	}
 	auto conns = bridge->get_assembled_connections();
 	std::vector<ConnectionInfo> result;
-	result.reserve(conns.size());
-	for (const auto &conn : conns) {
-		result.emplace_back(conn);
-	}
+	result.append_range(conns);
 	if (clear) {
 		bridge->clear_assembled_connections();
 	}
@@ -605,10 +602,7 @@ export std::vector<ConnectionInfo> get_disassembled_connections(bool clear) {
 	}
 	auto conns = bridge->get_disassembled_connections();
 	std::vector<ConnectionInfo> result;
-	result.reserve(conns.size());
-	for (const auto &conn : conns) {
-		result.emplace_back(conn);
-	}
+	result.append_range(conns);
 	if (clear) {
 		bridge->clear_disassembled_connections();
 	}

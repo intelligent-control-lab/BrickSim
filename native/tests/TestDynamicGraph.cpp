@@ -10,8 +10,7 @@ static std::vector<std::vector<vertex_id>> collect_components(const G &g) {
 	std::vector<std::vector<vertex_id>> comps;
 	for (auto comp : g.components()) {
 		std::vector<vertex_id> verts;
-		for (auto v : comp.vertices())
-			verts.push_back(v);
+		verts.append_range(comp.vertices());
 		std::sort(verts.begin(), verts.end());
 		if (!verts.empty())
 			assert(comp.size() == verts.size());
@@ -246,8 +245,7 @@ static void test_visit_path_both_impls() {
 			std::size_t total_vertices = 0;
 			for (auto comp : graph.components()) {
 				std::vector<vertex_id> verts;
-				for (auto vtx : comp.vertices())
-					verts.push_back(vtx);
+				verts.append_range(comp.vertices());
 				assert(!verts.empty());
 				std::size_t sz = comp.size();
 				assert(sz == verts.size());
@@ -641,8 +639,7 @@ collect_components_direct(const G &g) {
 	std::vector<std::vector<vertex_id>> comps;
 	for (auto comp : g.components()) {
 		std::vector<vertex_id> verts;
-		for (auto v : comp.vertices())
-			verts.push_back(v);
+		verts.append_range(comp.vertices());
 		std::sort(verts.begin(), verts.end());
 		comps.push_back(std::move(verts));
 	}
@@ -764,16 +761,14 @@ static void test_components_edges_spanning_tree() {
 		std::unordered_map<std::uint64_t, int> edge_seen;
 		for (auto comp : graph.components()) {
 			std::vector<vertex_id> verts;
-			for (auto v : comp.vertices())
-				verts.push_back(v);
+			verts.append_range(comp.vertices());
 			if (verts.empty())
 				continue;
 
 			std::sort(verts.begin(), verts.end());
 
 			std::vector<std::pair<vertex_id, vertex_id>> edges;
-			for (auto e : comp.tree_edges())
-				edges.push_back(e);
+			edges.append_range(comp.tree_edges());
 
 			// For a connected component with k vertices, tree_edges() should
 			// give a spanning tree: k-1 edges.
@@ -894,8 +889,7 @@ static void test_components_edges_all_edges() {
 		std::unordered_map<std::uint64_t, int> seen;
 		for (auto comp : graph.components()) {
 			std::vector<vertex_id> verts;
-			for (auto v : comp.vertices())
-				verts.push_back(v);
+			verts.append_range(comp.vertices());
 			std::sort(verts.begin(), verts.end());
 
 			std::unordered_set<vertex_id> local(verts.begin(), verts.end());
@@ -958,8 +952,7 @@ static void test_components_skip_cc_then_continue() {
 				continue;
 			}
 			std::vector<vertex_id> verts;
-			for (auto v : comp.vertices())
-				verts.push_back(v);
+			verts.append_range(comp.vertices());
 			std::sort(verts.begin(), verts.end());
 			after_skip.push_back(std::move(verts));
 			++idx;

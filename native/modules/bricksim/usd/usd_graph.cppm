@@ -601,7 +601,7 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 
 		std::set<pxr::SdfPath> notice_paths{resync_roots.begin(),
 		                                    resync_roots.end()};
-		notice_paths.insert(changed_paths.begin(), changed_paths.end());
+		notice_paths.insert_range(changed_paths);
 
 		MetricSystem next_metrics{stage_};
 		bool metrics_changed = next_metrics.mpu() != metrics_.mpu();
@@ -810,9 +810,8 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 							    "UsdGraph: notice part insertion failed");
 						}
 						record.pid = *pid;
-						connection_candidates.insert(
-						    record.unrealized_connections.begin(),
-						    record.unrealized_connections.end());
+						connection_candidates.insert_range(
+						    record.unrealized_connections);
 						projected = true;
 						return true;
 					}(PPs{}) || ...);
@@ -953,8 +952,7 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 			connection_candidates.insert(conn_path);
 		}
 
-		connection_candidates.insert(conns_blocked_by_topo_.begin(),
-		                             conns_blocked_by_topo_.end());
+		connection_candidates.insert_range(conns_blocked_by_topo_);
 		conns_blocked_by_topo_.clear();
 		for (const pxr::SdfPath &conn_path : connection_candidates) {
 			auto conn_it = conn_records_.find(conn_path);

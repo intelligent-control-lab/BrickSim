@@ -595,9 +595,7 @@ struct LoggingStrategy {
 	std::generator<UnorderedPair<PartId>>
 	operator()(typename View::ComponentView cc) const {
 		std::vector<PartId> verts;
-		for (PartId pid : cc.vertices()) {
-			verts.push_back(pid);
-		}
+		verts.append_range(cc.vertices());
 		seen_components->push_back(std::move(verts));
 		co_return;
 	}
@@ -806,9 +804,7 @@ static void test_tree_only_policy_on_path() {
 	TreeOnlySchedulingPolicy policy{};
 
 	std::vector<UnorderedPair<PartId>> edges;
-	for (auto e : policy(cc)) {
-		edges.push_back(e);
-	}
+	edges.append_range(policy(cc));
 	std::sort(edges.begin(), edges.end(), [](const auto &x, const auto &y) {
 		return std::tie(x.first, x.second) < std::tie(y.first, y.second);
 	});
@@ -837,9 +833,7 @@ static void test_fullgraph_policy_on_triangle() {
 	FullGraphSchedulingPolicy policy{};
 
 	std::vector<UnorderedPair<PartId>> edges;
-	for (auto e : policy(cc)) {
-		edges.push_back(e);
-	}
+	edges.append_range(policy(cc));
 	std::sort(edges.begin(), edges.end(), [](const auto &x, const auto &y) {
 		return std::tie(x.first, x.second) < std::tie(y.first, y.second);
 	});
@@ -894,9 +888,7 @@ static void test_exponential_skip_policy_n2_k1() {
 	ExponentialSkipSchedulingPolicy policy{1};
 
 	std::vector<UnorderedPair<PartId>> edges;
-	for (auto e : policy(cc)) {
-		edges.push_back(e);
-	}
+	edges.append_range(policy(cc));
 	assert(edges.size() == 1);
 	assert(edges[0].contains(*p0));
 	assert(edges[0].contains(*p1));
@@ -928,9 +920,7 @@ static void test_exponential_skip_policy_n4_k2() {
 	ExponentialSkipSchedulingPolicy policy{2};
 
 	std::vector<UnorderedPair<PartId>> edges;
-	for (auto e : policy(cc)) {
-		edges.push_back(e);
-	}
+	edges.append_range(policy(cc));
 
 	// For n=4, k=2, expected edges:
 	// i=0: (0,1), (0,2)

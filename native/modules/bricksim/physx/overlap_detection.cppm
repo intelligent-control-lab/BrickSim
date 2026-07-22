@@ -417,11 +417,8 @@ class PlanarPatchBinMap {
 
 			// 2. Collect vertices
 			// CAUTION: because R2d is improper, the vertex order for vbuf_u is CCW, but for vbuf_v it's CW
-			vbuf_u.clear();
+			vbuf_u.assign_range(patch_u.polygon_vertices());
 			vbuf_v.clear();
-			for (const Eigen::Vector2d &vertex : patch_u.polygon_vertices()) {
-				vbuf_u.emplace_back(vertex);
-			}
 			for (const Eigen::Vector2d &vertex : patch_v.polygon_vertices()) {
 				vbuf_v.emplace_back(R2d * vertex + t2d);
 			}
@@ -470,12 +467,8 @@ class PlanarPatchBinMap {
 			    if (!bbox_u.overlaps(bbox_v_in_u)) {
 				    return;
 			    }
-			    vbuf_u.clear();
+			    vbuf_u.assign_range(patch_u.polygon_vertices());
 			    vbuf_v.clear();
-			    for (const Eigen::Vector2d &vertex :
-			         patch_u.polygon_vertices()) {
-				    vbuf_u.emplace_back(vertex);
-			    }
 			    for (const Eigen::Vector2d &vertex :
 			         patch_v.polygon_vertices()) {
 				    vbuf_v.emplace_back(R2d * vertex + t2d);

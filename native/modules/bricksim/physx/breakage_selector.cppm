@@ -284,7 +284,7 @@ select_conns_to_break(const auto &g, const BreakageSystem &sys,
 		if (best_side[e.u] == best_side[e.v]) {
 			continue;
 		}
-		result.insert(result.end(), e.conns.begin(), e.conns.end());
+		result.append_range(e.conns);
 	}
 	return result;
 }

@@ -221,9 +221,7 @@ static std::vector<std::vector<PartId>> collect_components(const G &g) {
 	std::vector<std::vector<PartId>> comps;
 	for (auto comp : view.components()) {
 		std::vector<PartId> verts;
-		for (PartId pid : comp.vertices()) {
-			verts.push_back(pid);
-		}
+		verts.append_range(comp.vertices());
 		std::sort(verts.begin(), verts.end());
 		if (!verts.empty()) {
 			assert(comp.size() == verts.size());
@@ -407,9 +405,7 @@ static void test_component_view_accepts_and_returns_part_keys() {
 	assert(view.component_view(dg0).root<DgVertexId>() == dg0);
 
 	std::vector<DgVertexId> vertices;
-	for (DgVertexId dgid : view.component_view(dg0).vertices<DgVertexId>()) {
-		vertices.push_back(dgid);
-	}
+	vertices.append_range(view.component_view(dg0).vertices<DgVertexId>());
 	assert(vertices.size() == 3);
 	assert(std::ranges::find(vertices, dg0) != vertices.end());
 	assert(std::ranges::find(vertices, dg1) != vertices.end());
@@ -518,9 +514,7 @@ static void test_topology_adaptor_generators_survive_temporaries() {
 
 	auto vertices = view.component_view(dg0).vertices<DgVertexId>();
 	std::vector<DgVertexId> vertex_ids;
-	for (DgVertexId dgid : vertices) {
-		vertex_ids.push_back(dgid);
-	}
+	vertex_ids.append_range(vertices);
 	assert(vertex_ids.size() == 3);
 	assert(std::ranges::find(vertex_ids, dg0) != vertex_ids.end());
 	assert(std::ranges::find(vertex_ids, dg1) != vertex_ids.end());
@@ -606,18 +600,14 @@ static void test_topology_selection_generators_survive_temporaries() {
 
 	auto all_roots = (TopologyView{g} | AllSelection{}).roots();
 	std::vector<PartId> root_ids;
-	for (PartId pid : all_roots) {
-		root_ids.push_back(pid);
-	}
+	root_ids.append_range(all_roots);
 	assert(root_ids.size() == 1);
 	assert(view.component_view(root_ids.front()).size() == 3);
 
 	auto component_part_ids =
 	    (TopologyView{g} | ComponentSelection{PartId{0}}).part_ids();
 	std::vector<PartId> part_ids;
-	for (PartId pid : component_part_ids) {
-		part_ids.push_back(pid);
-	}
+	part_ids.append_range(component_part_ids);
 	std::sort(part_ids.begin(), part_ids.end());
 	assert((part_ids == std::vector<PartId>{0, 1, 2}));
 
@@ -633,9 +623,7 @@ static void test_topology_selection_generators_survive_temporaries() {
 	auto component_conn_ids = (TopologyView{g} | ComponentSelection{PartId{0}})
 	                              .connection_segment_ids();
 	std::vector<ConnSegId> conn_ids;
-	for (ConnSegId csid : component_conn_ids) {
-		conn_ids.push_back(csid);
-	}
+	conn_ids.append_range(component_conn_ids);
 	std::sort(conn_ids.begin(), conn_ids.end());
 	assert(conn_ids.size() == 2);
 
@@ -657,9 +645,7 @@ static void test_topology_selection_generators_survive_temporaries() {
 	EnvTestView env_view{g, {1, 0, 2}, conn_ids};
 	auto env_part_ids = (env_view | EnvSelection{0}).part_ids();
 	std::vector<PartId> env_part_id_values;
-	for (PartId pid : env_part_ids) {
-		env_part_id_values.push_back(pid);
-	}
+	env_part_id_values.append_range(env_part_ids);
 	std::sort(env_part_id_values.begin(), env_part_id_values.end());
 	assert(env_part_id_values == part_ids);
 
@@ -673,9 +659,7 @@ static void test_topology_selection_generators_survive_temporaries() {
 
 	auto env_conn_ids = (env_view | EnvSelection{0}).connection_segment_ids();
 	std::vector<ConnSegId> env_conn_id_values;
-	for (ConnSegId csid : env_conn_ids) {
-		env_conn_id_values.push_back(csid);
-	}
+	env_conn_id_values.append_range(env_conn_ids);
 	std::sort(env_conn_id_values.begin(), env_conn_id_values.end());
 	assert(env_conn_id_values == conn_ids);
 
@@ -695,9 +679,7 @@ static void test_topology_selection_generators_survive_temporaries() {
 
 	auto env_roots = (env_view | EnvSelection{0}).roots();
 	std::vector<PartId> env_root_ids;
-	for (PartId pid : env_roots) {
-		env_root_ids.push_back(pid);
-	}
+	env_root_ids.append_range(env_roots);
 	assert(env_root_ids.size() == 1);
 	assert(view.component_view(env_root_ids.front()).size() == 3);
 }
@@ -712,9 +694,7 @@ static void test_topology_selection_entries() {
 	TopologyView view(g);
 	auto all = view | AllSelection{};
 	std::vector<PartId> part_ids;
-	for (PartId pid : all.part_ids()) {
-		part_ids.push_back(pid);
-	}
+	part_ids.append_range(all.part_ids());
 	std::sort(part_ids.begin(), part_ids.end());
 
 	std::vector<PartId> part_entry_ids;
@@ -725,9 +705,7 @@ static void test_topology_selection_entries() {
 	assert(part_entry_ids == part_ids);
 
 	std::vector<ConnSegId> conn_ids;
-	for (ConnSegId csid : all.connection_segment_ids()) {
-		conn_ids.push_back(csid);
-	}
+	conn_ids.append_range(all.connection_segment_ids());
 	std::sort(conn_ids.begin(), conn_ids.end());
 
 	std::vector<ConnSegId> conn_entry_ids;
@@ -842,15 +820,11 @@ static void test_multi_component_selection() {
 	    std::same_as<decltype(selection.roots()), std::span<const PartId>>);
 
 	std::vector<PartId> roots;
-	for (PartId root : selection.roots()) {
-		roots.push_back(root);
-	}
+	roots.append_range(selection.roots());
 	assert((roots == std::vector<PartId>{2, 0}));
 
 	std::vector<PartId> part_ids;
-	for (PartId pid : selection.part_ids()) {
-		part_ids.push_back(pid);
-	}
+	part_ids.append_range(selection.part_ids());
 	std::sort(part_ids.begin(), part_ids.end());
 	assert((part_ids == std::vector<PartId>{0, 1, 2}));
 
@@ -862,9 +836,7 @@ static void test_multi_component_selection() {
 	assert(part_entry_ids == part_ids);
 
 	std::vector<ConnSegId> conn_ids;
-	for (ConnSegId csid : selection.connection_segment_ids()) {
-		conn_ids.push_back(csid);
-	}
+	conn_ids.append_range(selection.connection_segment_ids());
 	assert(conn_ids.size() == 1);
 	assert(conn_ids.front() == *csid01);
 
@@ -894,9 +866,7 @@ static void test_multi_component_selection() {
 	                           })
 	                              .part_ids();
 	std::vector<PartId> temporary_part_id_values;
-	for (PartId pid : temporary_part_ids) {
-		temporary_part_id_values.push_back(pid);
-	}
+	temporary_part_id_values.append_range(temporary_part_ids);
 	std::sort(temporary_part_id_values.begin(), temporary_part_id_values.end());
 	assert(temporary_part_id_values == part_ids);
 
@@ -907,9 +877,7 @@ static void test_multi_component_selection() {
 	                           MultiComponentSelection<DgVertexId>>);
 	auto dg_selection = view | MultiComponentSelection{dg_seeds};
 	std::vector<PartId> dg_selection_roots;
-	for (PartId root : dg_selection.roots()) {
-		dg_selection_roots.push_back(root);
-	}
+	dg_selection_roots.append_range(dg_selection.roots());
 	assert((dg_selection_roots == std::vector<PartId>{2, 0}));
 }
 

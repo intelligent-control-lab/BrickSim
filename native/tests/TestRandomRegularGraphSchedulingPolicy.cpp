@@ -198,12 +198,8 @@ static void test_determinism() {
 	std::unordered_set<UnorderedPair<PartId>> set1;
 	std::unordered_set<UnorderedPair<PartId>> set2;
 
-	for (auto ek : policy1(cc)) {
-		set1.insert(ek);
-	}
-	for (auto ek : policy2(cc)) {
-		set2.insert(ek);
-	}
+	set1.insert_range(policy1(cc));
+	set2.insert_range(policy2(cc));
 
 	assert(set1 == set2);
 }

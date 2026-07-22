@@ -204,8 +204,7 @@ export class NaiveDynamicGraph {
 
 		std::vector<vertex_id> neigh;
 		neigh.reserve(adj_[v].size());
-		for (auto u : adj_[v])
-			neigh.push_back(u);
+		neigh.append_range(adj_[v]);
 		for (auto u : neigh)
 			adj_[u].erase(v);
 
@@ -902,16 +901,13 @@ export class HolmDeLichtenbergThorup {
 			return false;
 
 		std::unordered_set<vertex_id> neigh;
-		for (auto u : treeAdj_[v])
-			neigh.insert(u);
+		neigh.insert_range(treeAdj_[v]);
 		for (std::uint32_t i = 0; i <= L_; ++i)
-			for (auto u : nonTreeAdj_[i][v])
-				neigh.insert(u);
+			neigh.insert_range(nonTreeAdj_[i][v]);
 
 		std::vector<vertex_id> buf;
 		buf.reserve(neigh.size());
-		for (auto u : neigh)
-			buf.push_back(u);
+		buf.append_range(neigh);
 		for (auto u : buf)
 			erase_edge(v, u);
 
@@ -1287,8 +1283,8 @@ export class HolmDeLichtenbergThorup {
 				std::vector<vertex_id> cand;
 				cand.reserve(
 				    nonTreeAdj_[static_cast<std::uint32_t>(i)][x].size());
-				for (auto y : nonTreeAdj_[static_cast<std::uint32_t>(i)][x])
-					cand.push_back(y);
+				cand.append_range(
+				    nonTreeAdj_[static_cast<std::uint32_t>(i)][x]);
 
 				for (vertex_id y : cand) {
 					EdgeKey kk(x, y);

@@ -391,9 +391,7 @@ static void test_initial_sync_prepopulated_stage() {
 	assert(cc.root<pxr::SdfPath>() == pathA);
 
 	std::vector<pxr::SdfPath> paths;
-	for (pxr::SdfPath path : cc.vertices<pxr::SdfPath>()) {
-		paths.push_back(path);
-	}
+	paths.append_range(cc.vertices<pxr::SdfPath>());
 	assert(paths.size() == 2);
 	assert(std::ranges::find(paths, pathA) != paths.end());
 	assert(std::ranges::find(paths, pathB) != paths.end());
@@ -2928,13 +2926,9 @@ static void test_environment_membership_is_exact() {
 
 	TopologyView view{g};
 	std::vector<PartId> root_parts;
-	for (PartId pid : view.parts_in_env(RootEnvId)) {
-		root_parts.push_back(pid);
-	}
+	root_parts.append_range(view.parts_in_env(RootEnvId));
 	std::vector<PartId> nested_parts;
-	for (PartId pid : view.parts_in_env(env_id)) {
-		nested_parts.push_back(pid);
-	}
+	nested_parts.append_range(view.parts_in_env(env_id));
 	assert(root_parts == std::vector{root_part->first});
 	assert(nested_parts == std::vector{nested_part->first});
 }

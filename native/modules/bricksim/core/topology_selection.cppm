@@ -202,9 +202,7 @@ class BoundedTopologySelection<MultiComponentSelection<Id>, V> {
 				continue;
 			}
 			roots_.emplace_back(root);
-			for (PartId pid : view_.component_view(root).vertices()) {
-				visited.insert(pid);
-			}
+			visited.insert_range(view_.component_view(root).vertices());
 		}
 	}
 
