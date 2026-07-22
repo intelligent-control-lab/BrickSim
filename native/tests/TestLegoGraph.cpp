@@ -159,15 +159,28 @@ static_assert(!DisconnectCapability<const TopologyView<const G>>);
 static_assert(TopologySelectionFor<AllSelection, TopologyView<G>>);
 static_assert(
     TopologySelectionFor<ComponentSelection<PartId>, TopologyView<G>>);
+static_assert(
+    TopologySelectionFor<MultiComponentSelection<PartId>, TopologyView<G>>);
+static_assert(
+    TopologySelectionFor<MultiComponentSelection<DgVertexId>, TopologyView<G>>);
 static_assert(TopologySelectionFor<AllSelection, TopologyView<const G>>);
 static_assert(
     TopologySelectionFor<ComponentSelection<PartId>, TopologyView<const G>>);
+static_assert(TopologySelectionFor<MultiComponentSelection<PartId>,
+                                   TopologyView<const G>>);
 static_assert(TopologySelectionFor<AllSelection, const TopologyView<G>>);
 static_assert(
     TopologySelectionFor<ComponentSelection<PartId>, const TopologyView<G>>);
+static_assert(TopologySelectionFor<MultiComponentSelection<PartId>,
+                                   const TopologyView<G>>);
 static_assert(TopologySelectionFor<AllSelection, const TopologyView<const G>>);
 static_assert(TopologySelectionFor<ComponentSelection<PartId>,
                                    const TopologyView<const G>>);
+static_assert(TopologySelectionFor<MultiComponentSelection<PartId>,
+                                   const TopologyView<const G>>);
+static_assert(std::is_aggregate_v<MultiComponentSelection<PartId>>);
+static_assert(
+    !std::convertible_to<std::vector<PartId>, MultiComponentSelection<PartId>>);
 static_assert(EnvIdCapability<EnvTestView>);
 static_assert(TopologySelectionFor<EnvSelection, EnvTestView>);
 
@@ -813,6 +826,93 @@ static void test_topology_selection_entries() {
 	assert(isolated_conn_entries == 0);
 }
 
+static void test_multi_component_selection() {
+	G g;
+	build_three_parts(g);
+
+	ConnectionSegment cs01{};
+	auto csid01 = g.connect(IR(0, 10), IR(1, 21), cs01);
+	assert(csid01);
+
+	TopologyView view(g);
+	auto selection = view | MultiComponentSelection<PartId>{
+	                            .seeds = {PartId{2}, PartId{0}, PartId{1}},
+	                        };
+	static_assert(
+	    std::same_as<decltype(selection.roots()), std::span<const PartId>>);
+
+	std::vector<PartId> roots;
+	for (PartId root : selection.roots()) {
+		roots.push_back(root);
+	}
+	assert((roots == std::vector<PartId>{2, 0}));
+
+	std::vector<PartId> part_ids;
+	for (PartId pid : selection.part_ids()) {
+		part_ids.push_back(pid);
+	}
+	std::sort(part_ids.begin(), part_ids.end());
+	assert((part_ids == std::vector<PartId>{0, 1, 2}));
+
+	std::vector<PartId> part_entry_ids;
+	for (TopologyView<G>::PartEntry entry : selection.part_entries()) {
+		part_entry_ids.push_back(entry.template key<PartId>());
+	}
+	std::sort(part_entry_ids.begin(), part_entry_ids.end());
+	assert(part_entry_ids == part_ids);
+
+	std::vector<ConnSegId> conn_ids;
+	for (ConnSegId csid : selection.connection_segment_ids()) {
+		conn_ids.push_back(csid);
+	}
+	assert(conn_ids.size() == 1);
+	assert(conn_ids.front() == *csid01);
+
+	std::vector<ConnSegId> conn_entry_ids;
+	for (auto &entry : selection.connection_segment_entries()) {
+		conn_entry_ids.push_back(entry.template key<ConnSegId>());
+	}
+	assert(conn_entry_ids == conn_ids);
+
+	assert(selection.contains_part(PartId{0}));
+	assert(selection.contains_part(PartId{1}));
+	assert(selection.contains_part(PartId{2}));
+	assert(!selection.contains_part(PartId{999}));
+	assert(selection.contains_connection(*csid01));
+	assert(!selection.contains_connection(ConnSegId{999}));
+
+	auto empty = view | MultiComponentSelection<PartId>{};
+	assert(std::ranges::distance(empty.roots()) == 0);
+	assert(std::ranges::distance(empty.part_ids()) == 0);
+	assert(std::ranges::distance(empty.connection_segment_ids()) == 0);
+	assert(!empty.contains_part(PartId{0}));
+	assert(!empty.contains_connection(*csid01));
+
+	auto temporary_part_ids = (TopologyView{g} |
+	                           MultiComponentSelection<PartId>{
+	                               .seeds = {PartId{2}, PartId{0}, PartId{1}},
+	                           })
+	                              .part_ids();
+	std::vector<PartId> temporary_part_id_values;
+	for (PartId pid : temporary_part_ids) {
+		temporary_part_id_values.push_back(pid);
+	}
+	std::sort(temporary_part_id_values.begin(), temporary_part_id_values.end());
+	assert(temporary_part_id_values == part_ids);
+
+	DgVertexId dg2 = g.parts().template key_of<DgVertexId>(PartId{2});
+	DgVertexId dg0 = g.parts().template key_of<DgVertexId>(PartId{0});
+	std::vector<DgVertexId> dg_seeds{dg2, dg0};
+	static_assert(std::same_as<decltype(MultiComponentSelection{dg_seeds}),
+	                           MultiComponentSelection<DgVertexId>>);
+	auto dg_selection = view | MultiComponentSelection{dg_seeds};
+	std::vector<PartId> dg_selection_roots;
+	for (PartId root : dg_selection.roots()) {
+		dg_selection_roots.push_back(root);
+	}
+	assert((dg_selection_roots == std::vector<PartId>{2, 0}));
+}
+
 static void test_topology_view_connection_edit_capabilities() {
 	G g;
 	build_three_parts(g);
@@ -1398,6 +1498,7 @@ int main() {
 	test_topology_adaptor_generators_survive_temporaries();
 	test_topology_selection_generators_survive_temporaries();
 	test_topology_selection_entries();
+	test_multi_component_selection();
 	test_topology_view_connection_edit_capabilities();
 	test_prepare_connect_errors_and_abandonment();
 	test_prepared_connection_accessors_and_lifetime();

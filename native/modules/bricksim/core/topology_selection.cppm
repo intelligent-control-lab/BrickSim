@@ -7,7 +7,17 @@ import bricksim.utils.concepts;
 
 namespace bricksim {
 
-// TopologySelection must be component-closed.
+// - TopologySelection must be component-closed.
+// - roots() yields exactly one selected PartId per selected connected component.
+// - The topology must outlive every bound selection and every range obtained
+//   from one. Modifying the topology invalidates all of them; subsequent calls,
+//   iteration, or element access are undefined behavior. No invalidation checks
+//   are performed.
+// - Ranges returned by part_ids(), part_entries(), connection_segment_ids(), and
+//   connection_segment_entries() own the selection state needed for iteration
+//   and may outlive the bound selection, but not the topology.
+// - A range returned by roots() may borrow the bound selection and must not
+//   outlive it.
 
 export template <class S, class V> class BoundedTopologySelection;
 
@@ -126,7 +136,7 @@ export template <class Id, TopologyViewCapability V>
     requires(std::remove_cvref_t<V>::PartKeys::template contains<Id>)
 class BoundedTopologySelection<ComponentSelection<Id>, V> {
   public:
-	BoundedTopologySelection(V view, ComponentSelection<Id> selection)
+	BoundedTopologySelection(V view, const ComponentSelection<Id> &selection)
 	    : view_{std::forward<V>(view)},
 	      root_{view_.parts().template key_of<PartId>(selection.root)} {}
 
@@ -168,6 +178,92 @@ class BoundedTopologySelection<ComponentSelection<Id>, V> {
   private:
 	V view_;
 	PartId root_;
+};
+
+export template <class Id = PartId> struct MultiComponentSelection {
+	std::vector<Id> seeds;
+};
+
+export template <class Id>
+MultiComponentSelection(std::vector<Id>) -> MultiComponentSelection<Id>;
+
+export template <class Id, TopologyViewCapability V>
+    requires(std::remove_cvref_t<V>::PartKeys::template contains<Id>)
+class BoundedTopologySelection<MultiComponentSelection<Id>, V> {
+  public:
+	BoundedTopologySelection(V view,
+	                         const MultiComponentSelection<Id> &selection)
+	    : view_{std::forward<V>(view)} {
+		roots_.reserve(selection.seeds.size());
+		std::unordered_set<PartId> visited;
+		for (const Id &seed : selection.seeds) {
+			PartId root = view_.parts().template key_of<PartId>(seed);
+			if (visited.contains(root)) {
+				continue;
+			}
+			roots_.emplace_back(root);
+			for (PartId pid : view_.component_view(root).vertices()) {
+				visited.insert(pid);
+			}
+		}
+	}
+
+	auto part_ids() const {
+		return std::views::join(std::views::transform(
+		    std::vector<PartId>{roots_}, [view = view_](PartId root) {
+			    return view.component_view(root).vertices();
+		    }));
+	}
+
+	auto part_entries() const {
+		return std::views::join(std::views::transform(
+		    std::vector<PartId>{roots_}, [view = view_](PartId root) {
+			    return view.component_view(root).parts();
+		    }));
+	}
+
+	auto connection_segment_ids() const {
+		return std::views::join(std::views::transform(
+		    std::vector<PartId>{roots_}, [view = view_](PartId root) {
+			    return view.component_view(root).connection_segment_ids();
+		    }));
+	}
+
+	auto connection_segment_entries() const {
+		return std::views::join(std::views::transform(
+		    std::vector<PartId>{roots_}, [view = view_](PartId root) {
+			    return view.component_view(root).connection_segments();
+		    }));
+	}
+
+	std::span<const PartId> roots() const noexcept {
+		return roots_;
+	}
+
+	bool contains_part(PartId pid) const {
+		if (!view_.parts().contains(pid)) {
+			return false;
+		}
+		for (PartId root : roots_) {
+			if (view_.is_connected(root, pid)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool contains_connection(ConnSegId csid) const {
+		const auto *entry = view_.connection_segments().find(csid);
+		if (!entry) {
+			return false;
+		}
+		const auto &[stud_ref, hole_ref] = entry->template key<ConnSegRef>();
+		return contains_part(stud_ref.first) && contains_part(hole_ref.first);
+	}
+
+  private:
+	V view_;
+	std::vector<PartId> roots_;
 };
 
 } // namespace bricksim
