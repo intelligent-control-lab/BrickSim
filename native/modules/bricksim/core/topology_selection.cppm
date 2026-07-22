@@ -139,9 +139,7 @@ class BoundedTopologySelection<ComponentSelection<Id>, V> {
 	}
 
 	auto connection_segment_ids() const {
-		return std::ranges::transform_view{
-		    view_.component_view(root_).connection_segments(),
-		    [](const auto &entry) { return entry.template key<ConnSegId>(); }};
+		return view_.component_view(root_).connection_segment_ids();
 	}
 
 	auto connection_segment_entries() const {
@@ -149,8 +147,7 @@ class BoundedTopologySelection<ComponentSelection<Id>, V> {
 	}
 
 	std::ranges::single_view<PartId> roots() const {
-		return std::ranges::single_view<PartId>{
-		    view_.component_view(root_).root()};
+		return std::ranges::single_view<PartId>{root_};
 	}
 
 	bool contains_part(PartId pid) const {

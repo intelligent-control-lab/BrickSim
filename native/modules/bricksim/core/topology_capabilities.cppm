@@ -195,7 +195,7 @@ export template <class V> class DefaultComponentView {
 		}
 	}
 
-	auto connection_segments(this const DefaultComponentView self) {
+	auto connection_segment_ids(this const DefaultComponentView self) {
 		DgVertexId root_dgid =
 		    self.view_.parts().template key_of<DgVertexId>(self.root_);
 
@@ -209,8 +209,12 @@ export template <class V> class DefaultComponentView {
 				                              return pw.incomings();
 			                              });
 		    }};
+		return std::ranges::join_view{std::move(incoming_ids)};
+	}
+
+	auto connection_segments(this const DefaultComponentView self) {
 		return std::ranges::transform_view{
-		    std::ranges::join_view{std::move(incoming_ids)},
+		    self.connection_segment_ids(),
 		    [view = self.view_](ConnSegId csid) -> decltype(auto) {
 			    return view.connection_segment_entry_at(csid);
 		    }};
