@@ -20,10 +20,11 @@ This project is written in C++26 (with modules) and Python 3.11. The project is 
 
 ### C++ workflow
 You need this only when you modify the C++ code.
-- `pixi run build-native` to build the native extension.
-- `pixi run test-native-release` and `pixi run test-native-debug` to run native tests in both release and debug modes. `pixi run lint-native` to do clang-tidy check. These checks are time-consuming, so run them only when you're ready to commit.
+- `pixi run build-native` to build the native extension. **This is time-consuming. Only run it when you're ready to commit!**
+- `pixi run test-native-release` to run native tests in release mode. **This is time-consuming. Only run it when you're ready to commit!**
 - `pixi run format-native` to format the C++ code using clang-format. This is fast.
 - Regression tests must reproduce the observed behavior through the relevant runtime path; do not add tests that merely restate the edited file contents or assert the planned fix.
+- Do NOT run `pixi run build-native-debug`, `pixi run test-native-debug`, or `pixi run lint-native` unless explicitly instructed by the user. Debug build is optional. C++ linting is extremely slow.
 
 ## Coding Style
 These rules are non-negotiable. Enforce them strictly and always check for violations after writing code.
