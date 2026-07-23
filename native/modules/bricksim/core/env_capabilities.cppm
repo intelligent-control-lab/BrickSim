@@ -35,7 +35,7 @@ export struct EnvSelection {
 
 export template <class V>
     requires TopologyViewCapability<V> && EnvIdCapability<V>
-class BoundedTopologySelection<EnvSelection, V> {
+class BoundedTopologySelection<V, EnvSelection> {
   public:
 	BoundedTopologySelection(V view, EnvSelection selection) noexcept
 	    : view_{std::forward<V>(view)}, env_id_{selection.env_id} {}

@@ -19,17 +19,17 @@ namespace bricksim {
 // - A range returned by roots() may borrow the bound selection and must not
 //   outlive it.
 
-export template <class S, class V> class BoundedTopologySelection;
+export template <class V, class S> class BoundedTopologySelection;
 
 export template <class S, class V>
 concept TopologySelectionFor =
     TopologyViewCapability<V> &&
     requires(V &&v, S &&s,
-             const BoundedTopologySelection<std::remove_cvref_t<S>,
-                                            std::remove_cvref_t<V>>
+             const BoundedTopologySelection<std::remove_cvref_t<V>,
+                                            std::remove_cvref_t<S>>
                  x) {
-	    BoundedTopologySelection<std::remove_cvref_t<S>,
-	                             std::remove_cvref_t<V>>{
+	    BoundedTopologySelection<std::remove_cvref_t<V>,
+	                             std::remove_cvref_t<S>>{
 	        std::forward<V>(v),
 	        std::forward<S>(s),
 	    };
@@ -48,8 +48,8 @@ concept TopologySelectionFor =
 	    } -> std::same_as<bool>;
     } &&
     (!MutableTopologyViewCapability<std::remove_cvref_t<V>> ||
-     requires(BoundedTopologySelection<std::remove_cvref_t<S>,
-                                       std::remove_cvref_t<V>> const x) {
+     requires(BoundedTopologySelection<std::remove_cvref_t<V>,
+                                       std::remove_cvref_t<S>> const x) {
 	     {
 		     x.part_entries()
 	     } -> range_of<typename std::remove_cvref_t<V>::PartEntry>;
@@ -59,17 +59,17 @@ concept TopologySelectionFor =
      });
 
 export template <TopologyViewCapability V, TopologySelectionFor<V> S>
-BoundedTopologySelection<std::remove_cvref_t<S>, std::remove_cvref_t<V>>
+BoundedTopologySelection<std::remove_cvref_t<V>, std::remove_cvref_t<S>>
 operator|(V &&v, S &&s) {
-	return BoundedTopologySelection<std::remove_cvref_t<S>,
-	                                std::remove_cvref_t<V>>{std::forward<V>(v),
+	return BoundedTopologySelection<std::remove_cvref_t<V>,
+	                                std::remove_cvref_t<S>>{std::forward<V>(v),
 	                                                        std::forward<S>(s)};
 }
 
 export struct AllSelection {};
 
 export template <TopologyViewCapability V>
-class BoundedTopologySelection<AllSelection, V> {
+class BoundedTopologySelection<V, AllSelection> {
   public:
 	BoundedTopologySelection(V view, AllSelection) noexcept
 	    : view_{std::forward<V>(view)} {}
@@ -134,7 +134,7 @@ export template <class Id> ComponentSelection(Id) -> ComponentSelection<Id>;
 
 export template <class Id, TopologyViewCapability V>
     requires(std::remove_cvref_t<V>::PartKeys::template contains<Id>)
-class BoundedTopologySelection<ComponentSelection<Id>, V> {
+class BoundedTopologySelection<V, ComponentSelection<Id>> {
   public:
 	BoundedTopologySelection(V view, const ComponentSelection<Id> &selection)
 	    : view_{std::forward<V>(view)},
@@ -189,7 +189,7 @@ MultiComponentSelection(std::vector<Id>) -> MultiComponentSelection<Id>;
 
 export template <class Id, TopologyViewCapability V>
     requires(std::remove_cvref_t<V>::PartKeys::template contains<Id>)
-class BoundedTopologySelection<MultiComponentSelection<Id>, V> {
+class BoundedTopologySelection<V, MultiComponentSelection<Id>> {
   public:
 	BoundedTopologySelection(V view,
 	                         const MultiComponentSelection<Id> &selection)
