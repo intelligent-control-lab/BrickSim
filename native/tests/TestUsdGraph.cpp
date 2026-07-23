@@ -1644,7 +1644,7 @@ static void test_connect_and_disconnect_realized_view_api() {
 	assert(connPrim.IsValid());
 
 	// disconnect should succeed and tear down both USD and topology state.
-	bool disconnected = view.disconnect(csid);
+	auto disconnected = view.disconnect(csid);
 	assert(disconnected);
 
 	assert(!stage->GetPrimAtPath(connPath).IsValid());
@@ -2020,14 +2020,16 @@ static void test_connect_align_policy_none_preserves_env_poses() {
 	    almost_equal(as<pxr::GfVec3d>(tB_before), as<pxr::GfVec3d>(tB_after)));
 }
 
-// disconnect() on an unknown ID or an unmanaged realized connection should
-// return false and not affect state.
-static void test_disconnect_unknown_id_or_unmanaged_returns_false() {
+// disconnect() distinguishes an unknown ID from a realized connection outside
+// the editor's ownership, without affecting state in either case.
+static void test_disconnect_errors_leave_state_unchanged() {
 	auto stage = make_stage();
 	G g(stage);
 
 	// Unknown connection ID.
-	assert(!V{g}.disconnect(ConnSegId{999}));
+	auto missing = V{g}.disconnect(ConnSegId{999});
+	assert(!missing);
+	assert(missing.error() == DisconnectError::NoSuchConnection);
 
 	// Unmanaged connection prim: author it directly, but outside managed
 	// groups, so LegoAllocator's deallocate_managed_conn will return false.
@@ -2049,13 +2051,15 @@ static void test_disconnect_unknown_id_or_unmanaged_returns_false() {
 	G g2(stage);
 
 	// The unmanaged connection is realized in topology and connection records,
-	// but disconnect via the graph API should return false because the prim is
-	// not in a managed group.
+	// but disconnect reports NotOwned because the prim is not in a managed
+	// group.
 	const ConnSegId *unmanaged_csid =
 	    g2.topology().connection_segments().template find_key<ConnSegId>(
 	        unmanaged_conn);
 	assert(unmanaged_csid);
-	assert(!TopologyView{g2}.disconnect(*unmanaged_csid));
+	auto not_owned = TopologyView{g2}.disconnect(*unmanaged_csid);
+	assert(!not_owned);
+	assert(not_owned.error() == DisconnectError::NotOwned);
 }
 
 // TopologyView::set_component_pose<Frame::EnvLocal> on a single managed part
@@ -3616,7 +3620,7 @@ static void test_usd_graph_hooks_connection_lifecycle() {
 	assert(hooks.connect_bundle_has_csid);
 
 	// Disconnect via USD-facing API should drive disconnecting + bundle_removing.
-	bool disconnected = view.disconnect(csid);
+	auto disconnected = view.disconnect(csid);
 	assert(disconnected);
 
 	assert(hooks.disconnecting_calls == 1);
@@ -3666,7 +3670,7 @@ int main() {
 	test_connect_align_move_hole_component();
 	test_connect_align_move_stud_component();
 	test_connect_align_policy_none_preserves_env_poses();
-	test_disconnect_unknown_id_or_unmanaged_returns_false();
+	test_disconnect_errors_leave_state_unchanged();
 	test_usd_graph_view_set_component_pose_env_local_single_part();
 	test_usd_graph_pose_preserves_float_orient_precision();
 	test_set_attr_throws_on_incompatible_existing_type();

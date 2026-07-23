@@ -686,14 +686,13 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		    std::forward<Args>(args)...);
 	}
 
-	// Returns nullopt if connection segment not found
-	// Otherwise returns the disconnected ConnSegId
+	// Returns only NoSuchConnection.
 	template <class ConnId>
 	    requires(ConnSegKeys::template contains<ConnId>)
-	std::optional<ConnSegId> disconnect(const ConnId &conn_id) {
+	std::expected<void, DisconnectError> disconnect(const ConnId &conn_id) {
 		auto *cs_entry_ptr = conn_segs_.find(conn_id);
 		if (!cs_entry_ptr) {
-			return std::nullopt;
+			return std::unexpected{DisconnectError::NoSuchConnection};
 		}
 		ConnSegEntry cs_entry = *cs_entry_ptr;
 		ConnSegId csid = cs_entry.template key<ConnSegId>();
@@ -760,7 +759,7 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 				hooks_->on_bundle_removed(bundle_key);
 			}
 		}
-		return csid;
+		return {};
 	}
 
 	Hooks *get_hooks() noexcept {
@@ -894,10 +893,11 @@ class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
 		return g_->connect(stud_if, hole_if, conn_seg);
 	}
 
-	bool disconnect(ConnSegId csid) const
+	// Returns only NoSuchConnection.
+	std::expected<void, DisconnectError> disconnect(ConnSegId csid) const
 	    requires(!std::is_const_v<G>)
 	{
-		return g_->disconnect(csid).has_value();
+		return g_->disconnect(csid);
 	}
 
   private:

@@ -1108,17 +1108,19 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 
 	// Authors composed removal for one managed realized connection without
 	// retrying others; the ensuing USD notice owns topology-blocked retries.
-	bool disconnect(ConnSegId csid) {
+	// Returns NoSuchConnection when the ID is absent and NotOwned when the
+	// realized connection cannot be deauthored by the current edit target.
+	std::expected<void, DisconnectError> disconnect(ConnSegId csid) {
 		const pxr::SdfPath *conn_path_ptr =
 		    topology_.connection_segments().template find_key<pxr::SdfPath>(
 		        csid);
 		if (!conn_path_ptr) {
-			return false;
+			return std::unexpected{DisconnectError::NoSuchConnection};
 		}
 		pxr::SdfPath conn_path = *conn_path_ptr;
 		pxr::SdfChangeBlock _changes;
 		if (!allocator_.deallocate_managed_conn(conn_path)) {
-			return false;
+			return std::unexpected{DisconnectError::NotOwned};
 		}
 		if (!topology_.disconnect(csid)) {
 			throw std::logic_error(
@@ -1128,7 +1130,7 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 			throw std::logic_error(
 			    "UsdGraph::disconnect: connection record is absent");
 		}
-		return true;
+		return {};
 	}
 };
 
@@ -1243,7 +1245,7 @@ class TopologyView<G>
 		return g_->connect(stud_if, hole_if, conn_seg, align_policy);
 	}
 
-	bool disconnect(ConnSegId csid) const
+	std::expected<void, DisconnectError> disconnect(ConnSegId csid) const
 	    requires(!std::is_const_v<G>)
 	{
 		return g_->disconnect(csid);

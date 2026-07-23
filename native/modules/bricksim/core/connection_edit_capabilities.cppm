@@ -19,6 +19,15 @@ export enum class ConnectError {
 	KeyCollision, // A caller-supplied extra connection key is already in use.
 };
 
+// Recoverable, input-dependent disconnect failures. Backend failures and
+// broken editor/topology invariants throw instead.
+export enum class DisconnectError {
+	// The ID does not resolve in the editor's associated topology.
+	NoSuchConnection,
+	// The connection exists there, but is outside this editor's ownership.
+	NotOwned,
+};
+
 export enum class AlignPolicy {
 	None,              // just connect, no pose changes
 	MoveStudComponent, // move stud's component to match hole
@@ -34,9 +43,13 @@ concept ConnectCapability =
 	    } -> std::same_as<std::expected<ConnSegId, ConnectError>>;
     };
 
+// Success removes the connection segment from the associated topology and
+// invalidates the supplied ID there.
 export template <class V>
 concept DisconnectCapability = requires(V &v, ConnSegId csid) {
-	{ v.disconnect(csid) } -> std::same_as<bool>;
+	{
+		v.disconnect(csid)
+	} -> std::same_as<std::expected<void, DisconnectError>>;
 };
 
 } // namespace bricksim

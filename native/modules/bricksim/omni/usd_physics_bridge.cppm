@@ -441,11 +441,9 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		}
 		ConnSegId usd_csid = t_usd_csid_ptr->value();
 		SuppressUsdConnEcho suppress_echo{*this, usd_csid};
-		bool disconnected = TopologyView{*usd_graph_}.disconnect(usd_csid);
-		if (!disconnected) {
-			// This happens when it's not a managed connection
-			// Fallthrough
-		}
+		// A divergent or non-managed USD connection is already absent from the
+		// state this writeback owns; either way its stale mapping is removed.
+		(void)TopologyView{*usd_graph_}.disconnect(usd_csid);
 		// Remove from mapping
 		bool erased = csid_mapping_.erase(t_physics_csid);
 		if (!erased) {

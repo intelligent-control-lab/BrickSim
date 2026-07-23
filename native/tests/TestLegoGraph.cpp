@@ -897,7 +897,9 @@ static void test_topology_view_connection_edit_capabilities() {
 	assert(view.disconnect(*connected));
 	assert(!view.is_connected(PartId{0}, PartId{1}));
 	assert(g.connection_segments().size() == 0);
-	assert(!view.disconnect(*connected));
+	auto missing = view.disconnect(*connected);
+	assert(!missing);
+	assert(missing.error() == DisconnectError::NoSuchConnection);
 
 	auto reconnected =
 	    view.connect(IR(0, 10), IR(1, 21), cs, AlignPolicy::MoveStudComponent);
@@ -1268,9 +1270,13 @@ static void test_connect_inputs_and_status() {
 	                     ConnectError::AlreadyConnected);
 
 	// Disconnect non-existent connections (by id and by ref)
-	assert(!g.disconnect(ConnSegId{999999}));
+	auto missing_id = g.disconnect(ConnSegId{999999});
+	assert(!missing_id);
+	assert(missing_id.error() == DisconnectError::NoSuchConnection);
 	ConnSegRef nonref{IR(0, 12), IR(1, 23)}; // was never connected in this test
-	assert(!g.disconnect(nonref));
+	auto missing_ref = g.disconnect(nonref);
+	assert(!missing_ref);
+	assert(missing_ref.error() == DisconnectError::NoSuchConnection);
 }
 
 static void test_zero_overlap_cannot_connect() {

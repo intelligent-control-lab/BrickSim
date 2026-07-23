@@ -233,7 +233,7 @@ export bool deallocate_connection(const PathStr &connection_path) {
 	const ConnSegId *csid =
 	    usd_topology().connection_segments().template find_key<ConnSegId>(
 	        pxr::SdfPath{connection_path});
-	return csid && TopologyView{usd_graph()}.disconnect(*csid);
+	return csid && TopologyView{usd_graph()}.disconnect(*csid).has_value();
 }
 
 // Clears managed parts and connections authored in the current edit-target
