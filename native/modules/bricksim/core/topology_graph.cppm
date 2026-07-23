@@ -583,7 +583,7 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		return pid;
 	}
 
-	// Returns only AlreadyConnected, NoSuchInterface, IncompatibleInterfaces,
+	// Returns only AlreadyConnected, NoSuchEndpoint, IncompatibleInterfaces,
 	// SelfConnectionDisallowed, NoOverlap, or InconsistentTransform.
 	template <class... WrapperArgs>
 	    requires std::constructible_from<ConnSegWrapper, WrapperArgs...>
@@ -600,7 +600,7 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		std::optional<InterfaceSpec> hole_spec =
 		    view.find_interface_spec(hole_if);
 		if (!stud_spec || !hole_spec) {
-			return std::unexpected{ConnectError::NoSuchInterface};
+			return std::unexpected{ConnectError::NoSuchEndpoint};
 		}
 		if (!(stud_spec->type == InterfaceType::Stud &&
 		      hole_spec->type == InterfaceType::Hole)) {

@@ -915,9 +915,9 @@ static void test_prepare_connect_errors_and_abandonment() {
 	ConnectionSegment cs{};
 
 	assert_connect_error(g.prepare_connect(IR(9999, 10), IR(1, 21), cs),
-	                     ConnectError::NoSuchInterface);
+	                     ConnectError::NoSuchEndpoint);
 	assert_connect_error(g.prepare_connect(IR(0, 10), IR(1, 999), cs),
-	                     ConnectError::NoSuchInterface);
+	                     ConnectError::NoSuchEndpoint);
 	assert_connect_error(g.prepare_connect(IR(0, 20), IR(1, 11), cs),
 	                     ConnectError::IncompatibleInterfaces);
 	assert_connect_error(g.prepare_connect(IR(0, 10), IR(0, 20), cs),
@@ -1171,8 +1171,8 @@ static void test_connect_branches_and_bundle() {
 	// Missing iface on either side → false
 	auto r_miss1 = g.connect(IR(0, 999), IR(1, 21), cs0);
 	auto r_miss2 = g.connect(IR(0, 10), IR(1, 999), cs0);
-	assert_connect_error(r_miss1, ConnectError::NoSuchInterface);
-	assert_connect_error(r_miss2, ConnectError::NoSuchInterface);
+	assert_connect_error(r_miss1, ConnectError::NoSuchEndpoint);
+	assert_connect_error(r_miss2, ConnectError::NoSuchEndpoint);
 
 	// First valid connect (stud 0:10 -> hole 1:21). Bundle does not exist yet.
 	auto r1 = g.connect(IR(0, 10), IR(1, 21), cs0);
@@ -1242,15 +1242,15 @@ static void test_connect_inputs_and_status() {
 
 	// Inexistent part id on stud side
 	assert_connect_error(g.connect(IR(9999, 10), IR(1, 21), cs),
-	                     ConnectError::NoSuchInterface);
+	                     ConnectError::NoSuchEndpoint);
 	// Inexistent part id on hole side
 	assert_connect_error(g.connect(IR(0, 10), IR(9999, 21), cs),
-	                     ConnectError::NoSuchInterface);
+	                     ConnectError::NoSuchEndpoint);
 	// Existing parts but non-existent interface ids
 	assert_connect_error(g.connect(IR(0, 999), IR(1, 21), cs),
-	                     ConnectError::NoSuchInterface);
+	                     ConnectError::NoSuchEndpoint);
 	assert_connect_error(g.connect(IR(0, 10), IR(1, 999), cs),
-	                     ConnectError::NoSuchInterface);
+	                     ConnectError::NoSuchEndpoint);
 
 	// Status unchanged
 	assert(g.connection_segments().size() == 0);

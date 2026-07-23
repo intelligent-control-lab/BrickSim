@@ -1667,7 +1667,7 @@ static void test_connect_and_disconnect_realized_view_api() {
 // TopologyView::connect() given InterfaceRefs that do not map to any
 // existing parts in the topology should fail and author no USD connection
 // prim.
-static void test_connect_invalid_interfaces_returns_error() {
+static void test_connect_invalid_endpoints_returns_error() {
 	auto stage = make_stage();
 	G g(stage);
 
@@ -1678,7 +1678,7 @@ static void test_connect_invalid_interfaces_returns_error() {
 	V view{g};
 	auto connected = view.connect(bad_stud, bad_hole, cs);
 	assert(!connected.has_value());
-	assert(connected.error() == ConnectError::NoSuchInterface);
+	assert(connected.error() == ConnectError::NoSuchEndpoint);
 }
 
 static void test_connect_cross_env_returns_error_without_pose_changes() {
@@ -2696,7 +2696,7 @@ static void test_usd_graph_view_connect_preserves_topology_errors() {
 	    view.connect({pidA, InterfaceId{999}}, {pidB, BrickPart::HoleId}, cs,
 	                 AlignPolicy::None);
 	assert(!no_interface.has_value());
-	assert(no_interface.error() == ConnectError::NoSuchInterface);
+	assert(no_interface.error() == ConnectError::NoSuchEndpoint);
 
 	auto wrong_types =
 	    view.connect({pidA, BrickPart::HoleId}, {pidB, BrickPart::StudId}, cs,
@@ -3660,7 +3660,7 @@ int main() {
 	test_unrealized_helpers_for_managed_connection_only();
 	test_remove_part_with_unrealized_connection();
 	test_connect_and_disconnect_realized_view_api();
-	test_connect_invalid_interfaces_returns_error();
+	test_connect_invalid_endpoints_returns_error();
 	test_connect_cross_env_returns_error_without_pose_changes();
 	test_rejected_aligned_connect_preserves_poses();
 	test_connect_align_move_hole_component();

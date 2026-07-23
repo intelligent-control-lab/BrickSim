@@ -1062,7 +1062,7 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 		const pxr::SdfPath *hole_path =
 		    topology_.parts().template find_key<pxr::SdfPath>(hole_pid);
 		if (!stud_path || !hole_path) {
-			return std::unexpected{ConnectError::NoSuchInterface};
+			return std::unexpected{ConnectError::NoSuchEndpoint};
 		}
 		if (env_id_from_path(*stud_path).value() !=
 		    env_id_from_path(*hole_path).value()) {
