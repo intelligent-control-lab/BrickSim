@@ -10,6 +10,7 @@ import bricksim.core.pose_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
+import bricksim.core.topology_selection;
 import bricksim.io.topology;
 import bricksim.usd.usd_graph;
 import bricksim.usd.author;
@@ -226,6 +227,26 @@ static void test_json_topology_roundtrip_and_optional_fields() {
 using PartsGraph = PartList<BrickPart>;
 using GraphG = LegoGraph<PartsGraph>;
 
+template <class V, class S>
+concept PoseHintExportable = requires(
+    TopologySerializer<BrickSerializer> serializer, V view, S selection) {
+	{
+		serializer.export_graph(view, selection, IncludePoseHints)
+	} -> std::same_as<JsonTopology>;
+};
+
+template <class V, class S>
+concept PoseHintImportable =
+    requires(TopologySerializer<BrickSerializer> serializer,
+             const JsonTopology &topology, V view, S scope) {
+	    {
+		    serializer.import_graph(topology, view, scope, ApplyPoseHints)
+	    } -> std::same_as<ImportedMapping>;
+    };
+
+static_assert(!PoseHintExportable<TopologyView<GraphG>, AllSelection>);
+static_assert(!PoseHintImportable<TopologyView<GraphG>, AllSelection>);
+
 static BrickPart make_brick(BrickUnit L, BrickUnit W, PlateUnit H,
                             BrickColor color) {
 	return BrickPart(L, W, H, color);
@@ -246,12 +267,12 @@ static void build_simple_brick_graph(GraphG &g) {
 	assert(g.connect(stud, hole, cs));
 }
 
-static void test_topology_serializer_export_graph_default_filters() {
+static void test_topology_serializer_export_graph_all_selection() {
 	GraphG g;
 	build_simple_brick_graph(g);
 
 	TopologySerializer<BrickSerializer> ser;
-	JsonTopology topo = ser.export_graph(g);
+	JsonTopology topo = ser.export_graph(TopologyView{g}, AllSelection{});
 
 	assert(topo.parts.size() == 2);
 	assert(topo.connections.size() == 1);
@@ -288,21 +309,23 @@ static void test_topology_serializer_export_graph_default_filters() {
 	assert(jc.yaw == 0);
 }
 
-static void test_topology_serializer_export_graph_with_filters() {
+static void test_topology_serializer_export_graph_component_selection() {
 	GraphG g;
 	build_simple_brick_graph(g);
+	auto isolated =
+	    g.add_part<BrickPart>(1, 2, BrickHeightPerPlate, BrickColor{0, 0, 255});
+	assert(isolated.has_value());
 
 	TopologySerializer<BrickSerializer> ser;
+	JsonTopology topo =
+	    ser.export_graph(TopologyView{g}, ComponentSelection{PartId{0}});
 
-	// Keep only part 0, and drop all connections.
-	JsonTopology topo = ser.export_graph(
-	    g, [](PartId pid) { return pid == PartId{0}; },
-	    [](ConnSegId) { return false; });
-
-	assert(topo.parts.size() == 1);
-	assert(topo.connections.empty());
+	assert(topo.parts.size() == 2);
+	assert(topo.connections.size() == 1);
 	assert(topo.pose_hints.empty());
-	assert(topo.parts[0].id == 0);
+	assert(std::ranges::none_of(topo.parts, [&](const JsonPart &part) {
+		return part.id == static_cast<std::int64_t>(*isolated);
+	}));
 }
 
 // -------------------- TopologySerializer import_graph() --------------------
@@ -348,7 +371,7 @@ test_topology_serializer_import_graph_unknown_part_type_skips_parts_and_connecti
 	};
 	topo.connections.push_back(conn);
 
-	ser.import_graph(topo, g);
+	ser.import_graph(topo, TopologyView{g}, AllSelection{});
 
 	assert(g.parts().size() == 1);
 	assert(g.connection_segments().size() == 0);
@@ -378,14 +401,15 @@ static void test_topology_serializer_export_import_graph_roundtrip() {
 	assert(g_src.connect(stud_if, hole_if, cs).has_value());
 
 	TopologySerializer<BrickSerializer> ser;
-	JsonTopology topo = ser.export_graph(g_src);
+	JsonTopology topo = ser.export_graph(TopologyView{g_src}, AllSelection{});
 
 	assert(topo.parts.size() == 2);
 	assert(topo.connections.size() == 1);
 
 	GraphG g_dst;
-	ser.import_graph(topo, g_dst);
-	JsonTopology topo_rt = ser.export_graph(g_dst);
+	ser.import_graph(topo, TopologyView{g_dst}, AllSelection{});
+	JsonTopology topo_rt =
+	    ser.export_graph(TopologyView{g_dst}, AllSelection{});
 
 	assert(topo_rt.parts.size() == topo.parts.size());
 	assert(topo_rt.connections.size() == topo.connections.size());
@@ -523,7 +547,7 @@ static void test_structure_transforms_multiple_components_with_pose_hints() {
 	topo.pose_hints.push_back(hint_root);
 	topo.pose_hints.push_back(hint_other);
 
-	auto imported = ser.import_graph(topo, g);
+	auto imported = ser.import_graph(topo, TopologyView{g}, AllSelection{});
 
 	PartId pid10 = imported.parts.at(10);
 	PartId pid11 = imported.parts.at(11);
@@ -619,7 +643,7 @@ test_structure_transforms_without_root_hint_skips_other_components() {
 	    .rot = {1.0, 0.0, 0.0, 0.0},
 	});
 
-	auto imported = ser.import_graph(topo, g);
+	auto imported = ser.import_graph(topo, TopologyView{g}, AllSelection{});
 	PartId pid10 = imported.parts.at(10);
 	PartId pid11 = imported.parts.at(11);
 	PartId pid20 = imported.parts.at(20);
@@ -643,6 +667,9 @@ using PartsUsd = PartList<BrickPart>;
 using PartAuthors = type_list<PrototypeBrickAuthor>;
 using PartParsers = type_list<BrickParser>;
 using UsdGraphG = UsdGraph<PartsUsd, PartAuthors, PartParsers>;
+
+static_assert(PoseHintExportable<TopologyView<UsdGraphG>, EnvSelection>);
+static_assert(PoseHintImportable<TopologyView<UsdGraphG>, EnvSelection>);
 
 static pxr::UsdStageRefPtr make_stage() {
 	pxr::UsdStageRefPtr stage = pxr::UsdStage::CreateInMemory();
@@ -688,7 +715,7 @@ add_part_with_path(UsdGraphG &graph, EnvId env_id, BrickPart part) {
 	return std::pair{*pid, *path};
 }
 
-static void test_topology_serializer_export_usd_graph_env_and_pose_hints() {
+static void test_topology_serializer_export_graph_env_and_pose_hints() {
 	auto stage = make_stage();
 	BrickColor red{255, 0, 0};
 	BrickColor green{0, 255, 0};
@@ -719,7 +746,13 @@ static void test_topology_serializer_export_usd_graph_env_and_pose_hints() {
 	assert(connected.has_value());
 
 	TopologySerializer<BrickSerializer> ser;
-	JsonTopology topo = ser.export_usd_graph(g, env_id);
+	JsonTopology topology_only = ser.export_graph(view, EnvSelection{env_id});
+	assert(topology_only.parts.size() == 2);
+	assert(topology_only.connections.size() == 1);
+	assert(topology_only.pose_hints.empty());
+
+	JsonTopology topo =
+	    ser.export_graph(view, EnvSelection{env_id}, IncludePoseHints);
 
 	// Only env_id's parts and connections should be present.
 	assert(topo.parts.size() == 2);
@@ -739,7 +772,7 @@ static void test_topology_serializer_export_usd_graph_env_and_pose_hints() {
 	assert(hint.rot == expected_rot);
 }
 
-static void test_topology_serializer_export_usd_graph_env_filtering() {
+static void test_topology_serializer_export_graph_env_filtering() {
 	auto stage = make_stage();
 	BrickColor red{255, 0, 0};
 	BrickColor green{0, 255, 0};
@@ -777,23 +810,26 @@ static void test_topology_serializer_export_usd_graph_env_filtering() {
 
 	TopologySerializer<BrickSerializer> ser;
 
-	JsonTopology topo_keep = ser.export_usd_graph(g, env_keep);
+	JsonTopology topo_keep =
+	    ser.export_graph(view, EnvSelection{env_keep}, IncludePoseHints);
 	assert(topo_keep.parts.size() == 2);
 	assert(topo_keep.connections.size() == 1);
 	assert(topo_keep.pose_hints.size() == 1);
 
-	JsonTopology topo_other = ser.export_usd_graph(g, env_other);
+	JsonTopology topo_other =
+	    ser.export_graph(view, EnvSelection{env_other}, IncludePoseHints);
 	assert(topo_other.parts.size() == 1);
 	assert(topo_other.connections.empty());
 	assert(topo_other.pose_hints.size() == 1);
 
-	JsonTopology topo_none = ser.export_usd_graph(g, 999);
+	JsonTopology topo_none =
+	    ser.export_graph(view, EnvSelection{999}, IncludePoseHints);
 	assert(topo_none.parts.empty());
 	assert(topo_none.connections.empty());
 	assert(topo_none.pose_hints.empty());
 }
 
-// -------------------- TopologySerializer import_usd_graph() --------------------
+// -------------------- TopologySerializer USD import --------------------
 
 // Unknown part types should be skipped, and any connections involving them
 // must not be imported.
@@ -820,7 +856,7 @@ test_topology_serializer_import_unknown_part_type_skips_parts_and_connections() 
 	};
 	topo.parts.push_back(p_known);
 
-	// Unknown part type; should be ignored by import_usd_graph()
+	// Unknown part type; should be ignored by import_graph()
 	JsonPart p_unknown{
 	    .id = 2,
 	    .type = "unknown_type",
@@ -842,7 +878,14 @@ test_topology_serializer_import_unknown_part_type_skips_parts_and_connections() 
 	};
 	topo.connections.push_back(conn);
 
-	ser.import_usd_graph(topo, g, env_id);
+	topo.pose_hints.push_back(JsonPoseHint{
+	    .part = 1,
+	    .pos = {1.0, 2.0, 3.0},
+	    .rot = {1.0, 0.0, 0.0, 0.0},
+	});
+
+	ImportedMapping imported =
+	    ser.import_graph(topo, TopologyView{g}, EnvSelection{env_id});
 
 	// Only the known brick part should be present.
 	assert(g.topology().parts().size() == 1);
@@ -853,14 +896,18 @@ test_topology_serializer_import_unknown_part_type_skips_parts_and_connections() 
 	// connections.
 	assert(g.unresolved_endpoint_paths().empty());
 	assert(g.unrealized_connection_paths().empty());
+	// The topology-only overload must ignore pose hints on a pose-capable view.
+	Transformd pose =
+	    TopologyView{g}.part_pose<Frame::EnvLocal>(imported.parts.at(1));
+	assert(SE3d{}.almost_equal(pose, SE3d{}.identity()));
 }
 
-// Round-trip invariant: export_usd_graph -> import -> export_usd_graph again
+// Round-trip invariant: export_graph -> import -> export_graph again
 // should preserve parts, connections, and pose hints (up to reindexing of
-// PartIds). When a non-identity env transform is supplied to import_usd_graph(), the
+// PartIds). When a non-identity env transform is supplied to import_graph(), the
 // pose hints in the re-exported topology should be transformed accordingly.
 static void
-test_topology_serializer_export_import_usd_graph_roundtrip_with_env_transform() {
+test_topology_serializer_export_import_graph_roundtrip_with_env_transform() {
 	auto stage_src = make_stage();
 	BrickColor red{255, 0, 0};
 	BrickColor green{0, 255, 0};
@@ -891,7 +938,8 @@ test_topology_serializer_export_import_usd_graph_roundtrip_with_env_transform() 
 	    view_src.connect(stud_if, hole_if, cs, AlignPolicy::None).has_value());
 
 	TopologySerializer<BrickSerializer> ser;
-	JsonTopology topo = ser.export_usd_graph(g_src, env_src);
+	JsonTopology topo =
+	    ser.export_graph(view_src, EnvSelection{env_src}, IncludePoseHints);
 
 	assert(topo.parts.size() == 2);
 	assert(topo.connections.size() == 1);
@@ -909,9 +957,11 @@ test_topology_serializer_export_import_usd_graph_roundtrip_with_env_transform() 
 	Eigen::Vector3d t_env_ref(0.5, -1.0, 2.0);
 	Transformd T_env_ref{q_env_ref, t_env_ref};
 
-	ser.import_usd_graph(topo, g_dst, env_dst, T_env_ref);
+	ser.import_graph(topo, TopologyView{g_dst}, EnvSelection{env_dst},
+	                 ApplyPoseHints, T_env_ref);
 
-	JsonTopology topo_rt = ser.export_usd_graph(g_dst, env_dst);
+	JsonTopology topo_rt = ser.export_graph(
+	    TopologyView{g_dst}, EnvSelection{env_dst}, IncludePoseHints);
 
 	// Same number of logical entities after round-trip.
 	assert(topo_rt.parts.size() == topo.parts.size());
@@ -1027,15 +1077,15 @@ int main() {
 	test_json_connection_roundtrip();
 	test_json_pose_hint_roundtrip();
 	test_json_topology_roundtrip_and_optional_fields();
-	test_topology_serializer_export_graph_default_filters();
-	test_topology_serializer_export_graph_with_filters();
+	test_topology_serializer_export_graph_all_selection();
+	test_topology_serializer_export_graph_component_selection();
 	test_topology_serializer_import_graph_unknown_part_type_skips_parts_and_connections();
 	test_topology_serializer_export_import_graph_roundtrip();
 	test_structure_transforms_multiple_components_with_pose_hints();
 	test_structure_transforms_without_root_hint_skips_other_components();
-	test_topology_serializer_export_usd_graph_env_and_pose_hints();
-	test_topology_serializer_export_usd_graph_env_filtering();
+	test_topology_serializer_export_graph_env_and_pose_hints();
+	test_topology_serializer_export_graph_env_filtering();
 	test_topology_serializer_import_unknown_part_type_skips_parts_and_connections();
-	test_topology_serializer_export_import_usd_graph_roundtrip_with_env_transform();
+	test_topology_serializer_export_import_graph_roundtrip_with_env_transform();
 	return 0;
 }

@@ -5,6 +5,7 @@ import bricksim.core.topology;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
+import bricksim.core.topology_selection;
 import bricksim.core.connections;
 import bricksim.io.topology;
 import bricksim.physx.breakage;
@@ -36,7 +37,8 @@ std::tuple<Graph, ImportedMapping> load_lego_graph(const std::string &path) {
 	}
 	JsonTopology topology = j.get<JsonTopology>();
 	Graph g;
-	ImportedMapping mapping = Serializer{}.import_graph(topology, g);
+	ImportedMapping mapping =
+	    Serializer{}.import_graph(topology, TopologyView{g}, AllSelection{});
 	return {std::move(g), std::move(mapping)};
 }
 

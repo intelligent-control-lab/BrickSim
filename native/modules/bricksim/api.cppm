@@ -244,7 +244,8 @@ export bool deallocate_all_managed(EnvId env_id) {
 }
 
 export nlohmann::ordered_json export_lego(EnvId env_id) {
-	return LegoRuntime::Serializer{}.export_usd_graph(usd_graph(), env_id);
+	return LegoRuntime::Serializer{}.export_graph(
+	    TopologyView{usd_graph()}, EnvSelection{env_id}, IncludePoseHints);
 }
 
 export std::tuple<std::unordered_map<std::int64_t, PathStr>,
@@ -252,9 +253,16 @@ export std::tuple<std::unordered_map<std::int64_t, PathStr>,
 import_lego(const nlohmann::ordered_json &json, EnvId env_id,
             const std::optional<QuatArray> &ref_rot,
             const std::optional<PosArray> &ref_pos) {
+	JsonTopology topology = json;
 	Transformd T_env_ref = transform_from_arrays(ref_rot, ref_pos);
-	auto imported = LegoRuntime::Serializer{}.import_usd_graph(
-	    json, usd_graph(), env_id, T_env_ref);
+	ImportedMapping imported;
+	{
+		// Publish provisioning, connections, and final poses in one change round.
+		pxr::SdfChangeBlock changes;
+		imported = LegoRuntime::Serializer{}.import_graph(
+		    topology, TopologyView{usd_graph()}, EnvSelection{env_id},
+		    ApplyPoseHints, T_env_ref);
+	}
 	// Convert id to path
 	std::unordered_map<std::int64_t, PathStr> part_paths;
 	for (const auto &[json_id, pid] : imported.parts) {
@@ -273,7 +281,8 @@ compute_structure_transforms(const nlohmann::ordered_json &json,
 	using Graph = LegoGraph<World::PartTypeList>;
 	Graph g;
 	JsonTopology topology = json;
-	auto imported = LegoRuntime::Serializer{}.import_graph(topology, g);
+	auto imported = LegoRuntime::Serializer{}.import_graph(
+	    topology, TopologyView{g}, AllSelection{});
 	auto &jid2pid = imported.parts;
 	// Build inverse mapping for later lookup
 	std::unordered_map<PartId, std::int64_t> pid2jid;

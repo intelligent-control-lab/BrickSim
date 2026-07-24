@@ -7,11 +7,11 @@ import bricksim.core.units;
 import bricksim.core.topology;
 import bricksim.core.connections;
 import bricksim.core.connection_edit_capabilities;
-import bricksim.core.env_capabilities;
+import bricksim.core.part_edit_capabilities;
 import bricksim.core.pose_capabilities;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
-import bricksim.usd.usd_graph;
+import bricksim.core.topology_selection;
 import bricksim.utils.type_list;
 import bricksim.utils.conversions;
 import bricksim.utils.transforms;
@@ -190,6 +190,22 @@ export struct ImportedMapping {
 	std::unordered_map<std::int64_t, ConnSegId> conns;
 };
 
+// Requests one EnvLocal pose hint for each selected connected component.
+// Only PoseReadCapability views accept this option.
+export struct IncludePoseHintsT {
+	explicit IncludePoseHintsT() = default;
+};
+
+export constexpr IncludePoseHintsT IncludePoseHints{};
+
+// Requests applying imported pose hints after topology creation.
+// Only PoseWriteCapability views accept this option.
+export struct ApplyPoseHintsT {
+	explicit ApplyPoseHintsT() = default;
+};
+
+export constexpr ApplyPoseHintsT ApplyPoseHints{};
+
 export template <PartSerializer... Serializers> class TopologySerializer {
   public:
 	using SerializerList = type_list<Serializers...>;
@@ -202,45 +218,33 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 	contains<P> using SerializerFor =
 	    SerializerList::template at<PartTypeList::template index_of<P>>;
 
-	// For LegoGraph
-	template <class Graph>
-
-	JsonTopology export_graph(const Graph &g, auto &&part_filter,
-	                          auto &&conn_filter) const
-	    requires(
-	        PartTypeList::template is_superset_of<
-	            typename Graph::PartTypeList> &&
-	        std::same_as<std::invoke_result_t<decltype(part_filter), PartId>,
-	                     bool> &&
-	        std::same_as<std::invoke_result_t<decltype(conn_filter), ConnSegId>,
-	                     bool>)
-	{
+	// TopologySelection is component-closed, so every serialized connection has
+	// both endpoints and no selected component is partially represented.
+	template <TopologyViewCapability V>
+	    requires(PartTypeList::template is_superset_of<
+	             typename std::remove_cvref_t<V>::PartTypeList>)
+	JsonTopology export_graph(V view,
+	                          TopologySelectionFor<V> auto selection) const {
+		auto selected = std::move(view) | std::move(selection);
 		JsonTopology result;
 
-		// Serialize parts
-		g.parts().for_each([&](auto &&keys, auto &&pw) {
-			PartId pid =
-			    std::get<Graph::PartKeys::template index_of<PartId>>(keys);
-			if (!part_filter(pid)) {
-				return;
-			}
-			using PW = std::remove_cvref_t<decltype(pw)>;
-			using P = typename PW::wrapped_type;
-			using PS = SerializerFor<P>;
-			const P &part = pw.wrapped();
-			result.parts.push_back({
-			    .id = static_cast<std::int64_t>(pid),
-			    .type = std::string{PS::TypeString},
-			    .payload = PS{}.to_json(part),
+		for (auto entry : selected.part_entries()) {
+			PartId pid = entry.template key<PartId>();
+			entry.visit([&](const auto &pw) {
+				using PW = std::remove_cvref_t<decltype(pw)>;
+				using P = typename PW::wrapped_type;
+				using PS = SerializerFor<P>;
+				const P &part = pw.wrapped();
+				result.parts.push_back({
+				    .id = static_cast<std::int64_t>(pid),
+				    .type = std::string{PS::TypeString},
+				    .payload = PS{}.to_json(part),
+				});
 			});
-		});
+		}
 
-		// Serialize connections
-		for (const auto &entry : g.connection_segments().view()) {
+		for (const auto &entry : selected.connection_segment_entries()) {
 			ConnSegId csid = entry.template key<ConnSegId>();
-			if (!conn_filter(csid)) {
-				continue;
-			}
 			const ConnSegRef &cs_ref = entry.template key<ConnSegRef>();
 			const auto &[stud_ref, hole_ref] = cs_ref;
 			const auto &[stud_pid, stud_ifid] = stud_ref;
@@ -260,34 +264,18 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 		return result;
 	}
 
-	// For LegoGraph
-	template <class Graph>
-	JsonTopology export_graph(const Graph &g) const
-	    requires(
-	        PartTypeList::template is_superset_of<typename Graph::PartTypeList>)
-	{
-		return export_graph(
-		    g, [&](PartId) { return true; }, [&](ConnSegId) { return true; });
-	}
-
-	// For UsdGraph
-	template <class Graph>
-	    requires(PartTypeList::template is_superset_of<
-	             typename Graph::TopologyGraph::PartTypeList>)
-	JsonTopology export_usd_graph(const Graph &g,
-	                              EnvId env_id = RootEnvId) const {
-		TopologyView view{g};
-		JsonTopology result = export_graph(
-		    g.topology(),
-		    [&](PartId pid) { return view.part_env_id(pid) == env_id; },
-		    [&](ConnSegId csid) { return view.conn_env_id(csid) == env_id; });
-
-		auto topology_view = TopologyView{g.topology()};
-		for (auto cc : topology_view.components()) {
-			PartId pid = cc.root();
-			if (view.part_env_id(pid) != env_id) {
-				continue;
-			}
+	// Pose hints use EnvLocal because JsonPoseHint carries no frame metadata and
+	// import interprets every hint in the reference/environment-local frame.
+	// All selected roots must therefore share one EnvLocal reference frame.
+	template <TopologyViewCapability V>
+	    requires(PoseReadCapability<V> &&
+	             PartTypeList::template is_superset_of<
+	                 typename std::remove_cvref_t<V>::PartTypeList>)
+	JsonTopology export_graph(V view, TopologySelectionFor<V> auto selection,
+	                          IncludePoseHintsT) const {
+		JsonTopology result = export_graph(view, selection);
+		auto selected = view | std::move(selection);
+		for (PartId pid : selected.roots()) {
 			Transformd pose = view.template part_pose<Frame::EnvLocal>(pid);
 			const auto &[q, t] = pose;
 			result.pose_hints.push_back(JsonPoseHint{
@@ -299,28 +287,37 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 		return result;
 	}
 
-	template <class Graph>
-	ImportedMapping import_graph(const JsonTopology &topology, Graph &g) const
-	    requires(Graph::PartExtraKeys::size == 0 &&
-	             Graph::ConnSegExtraKeys::size == 0)
-	{
+	// Imports only parts and connections; JsonTopology::pose_hints are ignored.
+	// The scope binds part provisioning to the same owner used for connections.
+	template <TopologyViewCapability V, class S>
+	    requires(ConnectCapability<V> &&
+	             (PartProvisionScopeFor<S, V, typename Serializers::PartType> &&
+	              ...))
+	ImportedMapping import_graph(const JsonTopology &topology, V view,
+	                             S scope) const {
 		ImportedMapping imported;
+		auto editor = PartEditor{view, std::move(scope)};
+
 		// 1) Import parts
 		for (const JsonPart &jp : topology.parts) {
-			bool matched =
-			    visit_by_type_string(jp.type, [&](auto &&serializer) {
-				    using PS = std::remove_cvref_t<decltype(serializer)>;
-				    using P = PS::PartType;
-				    P part = serializer.from_json(jp.payload);
-				    auto added = g.template add_part<P>(std::move(part));
-				    if (!added) {
-					    log_warn("TopologySerializer: failed to import part id "
-					             "{} of type {}",
-					             jp.id, jp.type);
-					    return;
-				    }
-				    imported.parts.emplace(jp.id, *added);
-			    });
+			bool matched = ([&]<PartSerializer PS>(PS serializer) {
+				if (PS::TypeString != jp.type) {
+					return false;
+				}
+
+				using P = PS::PartType;
+				P part = serializer.from_json(jp.payload);
+				auto provisioned = editor.provision_part(std::move(part));
+				if (!provisioned) {
+					log_warn("TopologySerializer: failed to import part id "
+					         "{} of type {}",
+					         jp.id, jp.type);
+					return true;
+				}
+				imported.parts.emplace(jp.id, *provisioned);
+				return true;
+			}(Serializers{}) ||
+			                ...);
 			if (!matched) {
 				log_warn(
 				    "TopologySerializer: unknown part type string {} for part "
@@ -349,7 +346,8 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 			    .offset = as<Eigen::Vector2i>(jc.offset),
 			    .yaw = to_c4(static_cast<int>(jc.yaw)),
 			};
-			auto connected = g.connect(stud_if, hole_if, std::move(conn_seg));
+			auto connected =
+			    view.connect(stud_if, hole_if, conn_seg, AlignPolicy::None);
 			if (!connected) {
 				log_warn("TopologySerializer: failed to import connection "
 				         "between {}:{} and {}:{}",
@@ -362,106 +360,33 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 		return imported;
 	}
 
-	template <class UsdGraph>
+	// JsonPoseHint stores T_ref_part in SI metres with a WXYZ quaternion.
+	// T_env_ref maps that common reference frame into the destination scope's
+	// EnvLocal frame. All provisioned parts must share that frame. Hints for
+	// parts that were not imported are ignored.
+	template <TopologyViewCapability V, class S>
+	    requires(PoseWriteCapability<V> && ConnectCapability<V> &&
+	             (PartProvisionScopeFor<S, V, typename Serializers::PartType> &&
+	              ...))
 	ImportedMapping
-	import_usd_graph(const JsonTopology &topology, UsdGraph &g,
-	                 EnvId env_id = RootEnvId,
-	                 const Transformd &T_env_ref = SE3d{}.identity()) const {
-		ImportedMapping imported;
-		TopologyView view{g};
-		{
-			pxr::SdfChangeBlock _usd_changes;
-			// 1) Import parts
-			for (const JsonPart &jp : topology.parts) {
-				bool matched =
-				    visit_by_type_string(jp.type, [&](auto &&serializer) {
-					    using PS = std::remove_cvref_t<decltype(serializer)>;
-					    using P = PS::PartType;
-					    P part = serializer.from_json(jp.payload);
-					    auto added =
-					        g.template add_part<P>(env_id, std::move(part));
-					    if (!added) {
-						    log_warn(
-						        "TopologySerializer: failed to import part id "
-						        "{} of type {}",
-						        jp.id, jp.type);
-						    return;
-					    }
-					    imported.parts.emplace(jp.id, *added);
-				    });
-				if (!matched) {
-					log_warn("TopologySerializer: unknown part type string {} "
-					         "for part "
-					         "id {}",
-					         jp.type, jp.id);
-				}
-			}
+	import_graph(const JsonTopology &topology, V view, S scope, ApplyPoseHintsT,
+	             const Transformd &T_env_ref = SE3d{}.identity()) const {
+		ImportedMapping imported =
+		    import_graph(topology, view, std::move(scope));
 
-			// 2) Import connections
-			for (const JsonConnection &jc : topology.connections) {
-				auto it_stud = imported.parts.find(jc.stud_id);
-				auto it_hole = imported.parts.find(jc.hole_id);
-				if (it_stud == imported.parts.end() ||
-				    it_hole == imported.parts.end()) {
-					// One of the endpoints failed to import; skip
-					continue;
-				}
-				PartId stud_pid = it_stud->second;
-				PartId hole_pid = it_hole->second;
-
-				InterfaceRef stud_if{stud_pid,
-				                     static_cast<InterfaceId>(jc.stud_iface)};
-				InterfaceRef hole_if{hole_pid,
-				                     static_cast<InterfaceId>(jc.hole_iface)};
-				ConnectionSegment conn_seg{
-				    .offset = as<Eigen::Vector2i>(jc.offset),
-				    .yaw = to_c4(static_cast<int>(jc.yaw)),
-				};
-				auto connected = view.connect(
-				    stud_if, hole_if, std::move(conn_seg), AlignPolicy::None);
-				if (!connected) {
-					log_warn("TopologySerializer: failed to import connection "
-					         "between {}:{} and {}:{}",
-					         jc.stud_id, jc.stud_iface, jc.hole_id,
-					         jc.hole_iface);
-					continue;
-				}
-				imported.conns.emplace(jc.id, *connected);
+		// Apply pose hints after the complete connection topology exists.
+		for (const JsonPoseHint &jph : topology.pose_hints) {
+			auto it = imported.parts.find(jph.part);
+			if (it == imported.parts.end()) {
+				continue;
 			}
-
-			// 3) Apply pose hints while the same outer Sdf block is active.
-			for (const JsonPoseHint &jph : topology.pose_hints) {
-				auto it = imported.parts.find(jph.part);
-				if (it == imported.parts.end()) {
-					// part failed to import; skip
-					continue;
-				}
-				PartId pid = it->second;
-				Transformd T_ref_part{as<Eigen::Quaterniond>(jph.rot),
-				                      as<Eigen::Vector3d>(jph.pos)};
-				Transformd T_env_part = T_env_ref * T_ref_part;
-				view.template set_component_pose<Frame::EnvLocal>(pid,
-				                                                  T_env_part);
-			}
+			Transformd T_ref_part{as<Eigen::Quaterniond>(jph.rot),
+			                      as<Eigen::Vector3d>(jph.pos)};
+			Transformd T_env_part = T_env_ref * T_ref_part;
+			view.template set_component_pose<Frame::EnvLocal>(it->second,
+			                                                  T_env_part);
 		}
 		return imported;
-	}
-
-  private:
-	template <typename Fn>
-	static constexpr bool
-	visit_by_type_string(const std::string_view type_string, Fn &&fn)
-	    requires(std::invocable<Fn, Serializers> && ...)
-	{
-		return ([&]<PartSerializer S>(S &&serializer) {
-			if (serializer.TypeString == type_string) {
-				std::invoke(std::forward<Fn>(fn), std::forward<S>(serializer));
-				return true;
-			} else {
-				return false;
-			}
-		}(Serializers{}) ||
-		        ...);
 	}
 };
 
