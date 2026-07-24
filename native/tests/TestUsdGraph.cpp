@@ -6,6 +6,7 @@ import bricksim.core.topology;
 import bricksim.core.connections;
 import bricksim.core.connection_bundles;
 import bricksim.core.connection_edit_capabilities;
+import bricksim.core.part_edit_capabilities;
 import bricksim.core.env_capabilities;
 import bricksim.core.pose_capabilities;
 import bricksim.core.topology_storage;
@@ -101,6 +102,14 @@ static_assert(!DisconnectCapability<CV>);
 static_assert(PoseWriteCapability<const V>);
 static_assert(ConnectCapability<const V>);
 static_assert(DisconnectCapability<const V>);
+static_assert(PartProvisionScopeFor<EnvSelection, V, BrickPart>);
+static_assert(PartReleaseScopeFor<EnvSelection, V>);
+static_assert(PartProvisionScopeFor<EnvSelection, const V, BrickPart>);
+static_assert(PartReleaseScopeFor<EnvSelection, const V>);
+static_assert(!PartProvisionScopeFor<EnvSelection, CV, BrickPart>);
+static_assert(!PartReleaseScopeFor<EnvSelection, CV>);
+static_assert(!PartProvisionScopeFor<AllSelection, V, BrickPart>);
+static_assert(!PartReleaseScopeFor<AllSelection, V>);
 
 static pxr::UsdStageRefPtr make_stage() {
 	pxr::UsdStageRefPtr stage = pxr::UsdStage::CreateInMemory();
@@ -1413,6 +1422,101 @@ static void test_remove_part_unmanaged_returns_false() {
 	assert(!removed);
 	assert(g.topology().parts().size() == 1);
 	assert(stage->GetPrimAtPath(unmanaged_path).IsValid());
+}
+
+static void test_part_editor_environment_and_ownership_contract() {
+	auto stage = make_stage();
+	constexpr EnvId env_id = 70;
+	constexpr EnvId other_env_id = 71;
+	create_env_root(stage, env_id);
+	create_env_root(stage, other_env_id);
+
+	const BrickPart unmanaged_part =
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{0, 0, 255});
+	const pxr::SdfPath unmanaged_path =
+	    path_for_env(env_id).AppendChild(pxr::TfToken{"UnmanagedPart"});
+	PrototypeBrickAuthor{}(AuthoringContext{stage}, unmanaged_path,
+	                       unmanaged_part);
+
+	G g(stage);
+	V view{g};
+	PartEditor editor{view, EnvSelection{env_id}};
+	PartEditor other_env_editor{view, EnvSelection{other_env_id}};
+
+	const PartId *unmanaged_pid_ptr =
+	    g.topology().parts().template find_key<PartId>(unmanaged_path);
+	assert(unmanaged_pid_ptr);
+	const PartId unmanaged_pid = *unmanaged_pid_ptr;
+
+	const BrickPart stud_part =
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0});
+	const BrickPart hole_part =
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{0, 255, 0});
+	auto stud_pid = editor.provision_part(stud_part);
+	auto hole_pid = editor.provision_part(hole_part);
+	assert(stud_pid && hole_pid);
+	assert(*stud_pid != *hole_pid);
+	assert(view.part_env_id(*stud_pid) == env_id);
+	assert(view.part_env_id(*hole_pid) == env_id);
+
+	const pxr::SdfPath stud_path =
+	    g.topology().parts().template key_of<pxr::SdfPath>(*stud_pid);
+	const pxr::SdfPath hole_path =
+	    g.topology().parts().template key_of<pxr::SdfPath>(*hole_pid);
+	const auto *stored_stud =
+	    g.topology().parts().template find_value<UsdPartWrapper<BrickPart>>(
+	        *stud_pid);
+	const auto *stored_hole =
+	    g.topology().parts().template find_value<UsdPartWrapper<BrickPart>>(
+	        *hole_pid);
+	assert(stored_stud && stored_hole);
+	assert(stored_stud->wrapped() == stud_part);
+	assert(stored_hole->wrapped() == hole_part);
+
+	auto out_of_scope = other_env_editor.release_part(*stud_pid);
+	assert(!out_of_scope);
+	assert(out_of_scope.error() == ReleasePartError::OutOfScope);
+	assert(g.topology().parts().contains(*stud_pid));
+	assert(stage->GetPrimAtPath(stud_path).IsValid());
+
+	auto not_owned = editor.release_part(unmanaged_pid);
+	assert(!not_owned);
+	assert(not_owned.error() == ReleasePartError::NotOwned);
+	assert(g.topology().parts().contains(unmanaged_pid));
+	assert(stage->GetPrimAtPath(unmanaged_path).IsValid());
+
+	ConnectionSegment segment{};
+	auto connected = view.connect({*stud_pid, BrickPart::StudId},
+	                              {*hole_pid, BrickPart::HoleId}, segment,
+	                              AlignPolicy::None);
+	assert(connected);
+	const pxr::SdfPath connection_path =
+	    g.topology().connection_segments().template key_of<pxr::SdfPath>(
+	        *connected);
+	assert(stage->GetPrimAtPath(connection_path).IsValid());
+
+	auto released = editor.release_part(*stud_pid);
+	assert(released);
+	assert(!g.topology().parts().contains(*stud_pid));
+	assert(g.topology().parts().contains(*hole_pid));
+	assert(!g.topology().connection_segments().contains(*connected));
+	assert(!stage->GetPrimAtPath(stud_path).IsValid());
+	assert(stage->GetPrimAtPath(hole_path).IsValid());
+	assert(!stage->GetPrimAtPath(connection_path).IsValid());
+
+	auto stale_release = editor.release_part(*stud_pid);
+	assert(!stale_release);
+	assert(stale_release.error() == ReleasePartError::NoSuchPart);
+
+	auto replacement_pid = editor.provision_part(stud_part);
+	assert(replacement_pid);
+	assert(*replacement_pid != *stud_pid);
+	assert(view.part_env_id(*replacement_pid) == env_id);
+	const auto *stored_replacement =
+	    g.topology().parts().template find_value<UsdPartWrapper<BrickPart>>(
+	        *replacement_pid);
+	assert(stored_replacement);
+	assert(stored_replacement->wrapped() == stud_part);
 }
 
 static void test_authored_mass_properties_roundtrip_inertia_tensor() {
@@ -3660,6 +3764,7 @@ int main() {
 	test_add_part_graph_to_usd();
 	test_remove_part_no_connections_graph_api();
 	test_remove_part_unmanaged_returns_false();
+	test_part_editor_environment_and_ownership_contract();
 	test_authored_mass_properties_roundtrip_inertia_tensor();
 	test_unrealized_helpers_for_managed_connection_only();
 	test_remove_part_with_unrealized_connection();
