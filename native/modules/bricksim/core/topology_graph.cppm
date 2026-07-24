@@ -6,7 +6,9 @@ import bricksim.core.connections;
 import bricksim.core.topology;
 import bricksim.core.connection_bundles;
 import bricksim.core.connection_edit_capabilities;
+import bricksim.core.part_edit_capabilities;
 import bricksim.core.topology_capabilities;
+import bricksim.core.topology_selection;
 import bricksim.core.topology_storage;
 import bricksim.utils.type_list;
 import bricksim.utils.poly_store;
@@ -429,7 +431,8 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 	std::optional<PartId> add_part(Args &&...args) {
 		PartId id = next_part_id_;
 		DgVertexId dgid{dynamic_graph_.add_vertex()};
-		if (!parts_.template emplace<PartWrapper<P>>(id, dgid, args...)) {
+		if (!parts_.template emplace<PartWrapper<P>>(
+		        id, dgid, std::forward<Args>(args)...)) {
 			// rollback
 			dynamic_graph_.erase_vertex(dgid.value());
 			return std::nullopt;
@@ -909,6 +912,49 @@ class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
 
 	friend class TopologyViewDefaults<TopologyView>;
 	friend class DefaultComponentView<TopologyView>;
+	friend class PartEditor<TopologyView<G>, AllSelection>;
+};
+
+// Whole-topology release requires only a PartId. Provision is available when
+// the graph needs no caller-supplied part key and accepts the part value.
+// Editing an embedded graph does not replace its outer owner's bookkeeping.
+export template <class G>
+    requires(!std::is_reference_v<G> && std::remove_cv_t<G>::IsLegoGraph &&
+             !std::is_const_v<G>)
+class PartEditor<TopologyView<G>, AllSelection> {
+  public:
+	PartEditor(const TopologyView<G> &view, AllSelection) noexcept
+	    : g_{view.g_} {}
+
+	template <class P>
+	    requires(
+	        G::PartExtraKeys::size == 0 &&
+	        G::PartTypeList::template contains<std::remove_cvref_t<P>> &&
+	        std::constructible_from<
+	            typename G::WrappedPartList::template at<
+	                G::PartTypeList::template index_of<std::remove_cvref_t<P>>>,
+	            P>)
+	std::expected<PartId, ProvisionPartError> provision_part(P &&part) const {
+		std::optional<PartId> pid =
+		    g_->template add_part<std::remove_cvref_t<P>>(
+		        std::forward<P>(part));
+		if (!pid) [[unlikely]] {
+			throw std::logic_error(
+			    "PartEditor::provision_part: graph insertion failed");
+		}
+		return *pid;
+	}
+
+	// Returns only NoSuchPart.
+	std::expected<void, ReleasePartError> release_part(PartId pid) const {
+		if (!g_->remove_part(pid)) {
+			return std::unexpected{ReleasePartError::NoSuchPart};
+		}
+		return {};
+	}
+
+  private:
+	G *g_;
 };
 
 } // namespace bricksim

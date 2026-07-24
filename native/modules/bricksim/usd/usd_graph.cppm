@@ -6,6 +6,7 @@ import bricksim.core.topology;
 import bricksim.core.connection_bundles;
 import bricksim.core.connection_edit_capabilities;
 import bricksim.core.env_capabilities;
+import bricksim.core.part_edit_capabilities;
 import bricksim.core.pose_capabilities;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
@@ -1253,6 +1254,56 @@ class TopologyView<G>
 
   private:
 	G *g_;
+
+	friend class PartEditor<TopologyView<G>, EnvSelection>;
+};
+
+// The environment selection binds authoring scope once; provision and release
+// remain environment-free operations.
+export template <class G>
+    requires(!std::is_reference_v<G> && std::remove_cv_t<G>::IsUsdGraph &&
+             !std::is_const_v<G>)
+class PartEditor<TopologyView<G>, EnvSelection> {
+  public:
+	// Throws if the selection does not identify an existing environment.
+	PartEditor(const TopologyView<G> &view, EnvSelection selection)
+	    : g_{view.g_}, env_id_{selection.env_id} {
+		(void)view.env_origin(env_id_);
+	}
+
+	template <class P>
+	    requires(
+	        G::AuthoredPartTypes::template contains<std::remove_cvref_t<P>> &&
+	        std::constructible_from<std::remove_cvref_t<P>, P>)
+	std::expected<PartId, ProvisionPartError> provision_part(P &&part) const {
+		std::optional<PartId> pid =
+		    g_->add_part(env_id_, std::forward<P>(part));
+		if (!pid) [[unlikely]] {
+			throw std::logic_error("PartEditor::provision_part: "
+			                       "bound environment no longer exists");
+		}
+		return *pid;
+	}
+
+	// Returns NoSuchPart, OutOfScope, or NotOwned.
+	std::expected<void, ReleasePartError> release_part(PartId pid) const {
+		const pxr::SdfPath *path =
+		    g_->topology().parts().template find_key<pxr::SdfPath>(pid);
+		if (!path) {
+			return std::unexpected{ReleasePartError::NoSuchPart};
+		}
+		if (env_id_from_path(*path).value() != env_id_) {
+			return std::unexpected{ReleasePartError::OutOfScope};
+		}
+		if (!g_->remove_part(pid)) {
+			return std::unexpected{ReleasePartError::NotOwned};
+		}
+		return {};
+	}
+
+  private:
+	G *g_;
+	EnvId env_id_;
 };
 
 } // namespace bricksim
