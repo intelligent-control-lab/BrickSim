@@ -1,5 +1,5 @@
 import std;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.core.connection_bundles;
 import bricksim.core.connection_edit_capabilities;
 import bricksim.core.part_edit_capabilities;

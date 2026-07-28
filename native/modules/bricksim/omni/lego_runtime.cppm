@@ -9,7 +9,7 @@ import bricksim.usd.author;
 import bricksim.usd.parse;
 import bricksim.utils.type_list;
 import bricksim.omni.lego_world;
-import bricksim.io.topology;
+import bricksim.serialization;
 import bricksim.utils.logging;
 import bricksim.vendor;
 

@@ -10,7 +10,7 @@ import bricksim.usd.interface_colliders;
 import bricksim.usd.geometry;
 import bricksim.usd.material;
 import bricksim.utils.conversions;
-import bricksim.utils.sdf;
+import bricksim.usd.sdf_specs;
 import bricksim.utils.metric_system;
 import bricksim.utils.strings;
 import bricksim.utils.logging;

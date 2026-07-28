@@ -1,4 +1,4 @@
-export module bricksim.physx.patcher;
+export module bricksim.physx.scene_binding;
 
 import std;
 import bricksim.utils.logging;

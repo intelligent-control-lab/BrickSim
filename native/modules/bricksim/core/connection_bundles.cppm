@@ -1,6 +1,6 @@
 export module bricksim.core.connection_bundles;
 
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.utils.transforms;
 import bricksim.utils.unique_set;
 import bricksim.utils.unordered_pair;

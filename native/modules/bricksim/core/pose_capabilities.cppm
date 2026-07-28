@@ -1,7 +1,7 @@
 export module bricksim.core.pose_capabilities;
 
 import std;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.utils.transforms;
 
 namespace bricksim {

@@ -2,7 +2,7 @@ export module bricksim.physx.physics_graph;
 
 import std;
 import bricksim.core.parts;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.core.connection_bundles;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
@@ -15,7 +15,7 @@ import bricksim.physx.constraint_scheduler;
 import bricksim.physx.filtering_reset;
 import bricksim.physx.shape_mapping;
 import bricksim.physx.weld_constraint;
-import bricksim.physx.patcher;
+import bricksim.physx.scene_binding;
 import bricksim.physx.breakage;
 import bricksim.physx.breakage_selector;
 import bricksim.utils.type_list;

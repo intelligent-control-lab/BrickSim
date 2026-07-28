@@ -1,4 +1,4 @@
-export module bricksim.utils.pack2d_maxrect;
+export module bricksim.arrangement.pack2d;
 
 import std;
 

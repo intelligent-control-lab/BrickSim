@@ -2,7 +2,7 @@ export module bricksim.core.part_edit_capabilities;
 
 import std;
 import bricksim.core.parts;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.core.topology_capabilities;
 
 namespace bricksim {

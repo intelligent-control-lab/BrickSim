@@ -1,4 +1,4 @@
-export module bricksim.utils.usd_envs;
+export module bricksim.usd.env_paths;
 
 import std;
 import bricksim.core.env_capabilities;

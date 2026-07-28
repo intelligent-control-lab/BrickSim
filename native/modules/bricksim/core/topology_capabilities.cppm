@@ -4,7 +4,7 @@ import std;
 import bricksim.core.connection_bundles;
 import bricksim.core.topology_storage;
 import bricksim.core.parts;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.utils.dynamic_graph;
 import bricksim.utils.memory;
 import bricksim.utils.transforms;

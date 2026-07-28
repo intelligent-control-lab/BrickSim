@@ -1,4 +1,4 @@
-export module bricksim.utils.sdf_path_map;
+export module bricksim.usd.sdf_path_map;
 
 import std;
 import bricksim.vendor;

@@ -5,7 +5,7 @@ module;
 #include <sys/mman.h>
 #include <unistd.h>
 
-export module bricksim.physx.physx_maprange_patch_v107;
+export module bricksim.compat.physx_maprange_patch_v107;
 
 import std;
 import bricksim.utils.logging;

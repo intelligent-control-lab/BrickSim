@@ -2,7 +2,7 @@ export module bricksim.physx.shape_mapping;
 
 import std;
 import bricksim.core.parts;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_capabilities;
 import bricksim.utils.pair;

@@ -3,7 +3,7 @@ export module bricksim.physx.breakage;
 import std;
 import bricksim.core.parts;
 import bricksim.core.connections;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.core.topology_capabilities;
 import bricksim.physx.face_overlap_detection;
 import bricksim.physx.polygon_clipping;

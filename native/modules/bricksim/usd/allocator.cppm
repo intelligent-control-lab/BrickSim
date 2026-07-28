@@ -6,7 +6,7 @@ import bricksim.core.parts;
 import bricksim.core.connections;
 import bricksim.usd.author;
 import bricksim.usd.interface_colliders;
-import bricksim.utils.usd_envs;
+import bricksim.usd.env_paths;
 import bricksim.vendor;
 
 namespace bricksim {

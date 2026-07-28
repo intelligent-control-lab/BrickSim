@@ -1,7 +1,7 @@
 export module bricksim.usd.geometry;
 
 import std;
-import bricksim.utils.sdf;
+import bricksim.usd.sdf_specs;
 import bricksim.vendor;
 
 namespace bricksim {

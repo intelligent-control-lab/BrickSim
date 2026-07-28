@@ -3,7 +3,7 @@ export module bricksim.core.topology_storage;
 import std;
 import bricksim.core.parts;
 import bricksim.core.connections;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.core.connection_bundles;
 import bricksim.utils.typed_id;
 import bricksim.utils.unique_set;

@@ -1,5 +1,5 @@
 import std;
-import bricksim.utils.pack2d_maxrect;
+import bricksim.arrangement.pack2d;
 
 #include <cassert>
 

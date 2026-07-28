@@ -3,7 +3,7 @@ export module bricksim.physx.interface_overlap_detection;
 import std;
 import bricksim.core.parts;
 import bricksim.core.units;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.core.topology_capabilities;
 import bricksim.core.connections;
 import bricksim.physx.overlap_detection;

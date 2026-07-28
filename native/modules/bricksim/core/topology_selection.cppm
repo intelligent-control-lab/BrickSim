@@ -1,7 +1,7 @@
 export module bricksim.core.topology_selection;
 
 import std;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.core.topology_capabilities;
 import bricksim.utils.concepts;
 

@@ -1,5 +1,5 @@
 import std;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.utils.unordered_pair;
 import bricksim.physx.constraint_scheduler;
 

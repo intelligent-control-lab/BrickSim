@@ -2,7 +2,7 @@ export module bricksim.core.connection_edit_capabilities;
 
 import std;
 import bricksim.core.connections;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 
 namespace bricksim {
 

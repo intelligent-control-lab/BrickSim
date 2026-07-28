@@ -2,7 +2,7 @@ export module bricksim.usd.usd_graph;
 
 import std;
 import bricksim.core.parts;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.core.connection_bundles;
 import bricksim.core.connection_edit_capabilities;
 import bricksim.core.env_capabilities;
@@ -18,12 +18,12 @@ import bricksim.usd.parse;
 import bricksim.usd.interface_colliders;
 import bricksim.utils.conversions;
 import bricksim.utils.metric_system;
-import bricksim.utils.sdf;
-import bricksim.utils.sdf_path_map;
+import bricksim.usd.sdf_specs;
+import bricksim.usd.sdf_path_map;
 import bricksim.utils.transforms;
 import bricksim.utils.type_list;
 import bricksim.utils.unique_set;
-import bricksim.utils.usd_envs;
+import bricksim.usd.env_paths;
 import bricksim.vendor;
 
 namespace bricksim {

@@ -1,10 +1,10 @@
-export module bricksim.io.topology;
+export module bricksim.serialization;
 
 import std;
 import bricksim.core.parts;
 import bricksim.core.brick_part;
 import bricksim.core.units;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.core.connections;
 import bricksim.core.connection_edit_capabilities;
 import bricksim.core.part_edit_capabilities;

@@ -1,13 +1,13 @@
 import std;
 import bricksim.core.parts;
 import bricksim.core.brick_part;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
 import bricksim.core.topology_selection;
 import bricksim.core.connections;
-import bricksim.io.topology;
+import bricksim.serialization;
 import bricksim.physx.breakage;
 import bricksim.utils.transforms;
 import bricksim.vendor;

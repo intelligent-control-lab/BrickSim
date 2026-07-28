@@ -1,4 +1,4 @@
-export module bricksim.core.topology;
+export module bricksim.core.topology_types;
 
 import std;
 import bricksim.core.parts;

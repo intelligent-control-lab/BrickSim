@@ -1,4 +1,4 @@
-export module bricksim.utils.sdf;
+export module bricksim.usd.sdf_specs;
 
 import std;
 import bricksim.utils.conversions;

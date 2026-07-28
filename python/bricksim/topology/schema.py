@@ -1,6 +1,6 @@
 """Typed views of importer topology JSON.
 
-These mirror the JSON structs in native/modules/bricksim/io/topology.cppm.
+These mirror the JSON structs in native/modules/bricksim/serialization.cppm.
 The native side stores offset, position, and rotation as fixed-size arrays;
 the Python importer emits ordinary JSON arrays as lists.
 """

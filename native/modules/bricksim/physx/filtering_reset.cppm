@@ -1,7 +1,7 @@
 export module bricksim.physx.filtering_reset;
 
 import std;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.core.topology_capabilities;
 import bricksim.vendor;
 

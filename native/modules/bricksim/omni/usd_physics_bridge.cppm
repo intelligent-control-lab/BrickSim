@@ -2,7 +2,7 @@ export module bricksim.omni.usd_physics_bridge;
 
 import std;
 import bricksim.core.parts;
-import bricksim.core.topology;
+import bricksim.core.topology_types;
 import bricksim.core.connection_edit_capabilities;
 import bricksim.core.env_capabilities;
 import bricksim.core.topology_storage;
