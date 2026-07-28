@@ -1,4 +1,5 @@
 import std;
+import bricksim.api;
 import bricksim.core.parts;
 import bricksim.core.brick_part;
 import bricksim.core.units;
@@ -477,9 +478,10 @@ static void test_topology_serializer_export_import_graph_roundtrip() {
 	}
 }
 
-// -------------------- structure_transforms() --------------------
+// -------------------- compute_structure_transforms() --------------------
 
-static void test_structure_transforms_multiple_components_with_pose_hints() {
+static void
+test_compute_structure_transforms_multiple_components_with_pose_hints() {
 	TopologySerializer<BrickSerializer> ser;
 	GraphG g;
 
@@ -548,46 +550,48 @@ static void test_structure_transforms_multiple_components_with_pose_hints() {
 	topo.pose_hints.push_back(hint_other);
 
 	auto imported = ser.import_graph(topo, TopologyView{g}, AllSelection{});
-
 	PartId pid10 = imported.parts.at(10);
 	PartId pid11 = imported.parts.at(11);
 	PartId pid20 = imported.parts.at(20);
 	PartId pid21 = imported.parts.at(21);
 
-	std::unordered_map<PartId, Transformd> got;
-	for (auto [pid, T] :
-	     structure_transforms(g, 10, topo.pose_hints, imported.parts)) {
-		got.emplace(pid, T);
-	}
+	// Request the non-hinted part in the root component so this exercises
+	// reference-frame rebasing rather than using the hint anchor as the root.
+	auto got = api::compute_structure_transforms(topo, 11);
 	assert(got.size() == 4);
 
-	Transformd I = SE3d{}.identity();
-	assert(SE3d{}.almost_equal(got.at(pid10), I));
+	// Convert the public WXYZ/SI tuple back to Transformd for frame assertions.
+	auto transform_at = [&got](std::int64_t json_id) {
+		const auto &[rot, pos] = got.at(json_id);
+		return Transformd{as<Eigen::Quaterniond>(rot),
+		                  as<Eigen::Vector3d>(pos)};
+	};
 
 	auto topology_view = TopologyView{g};
 	auto T_10_11_opt = topology_view.lookup_topology_transform(pid10, pid11);
 	assert(T_10_11_opt.has_value());
-	assert(SE3d{}.almost_equal(got.at(pid11), *T_10_11_opt));
+	const Transformd T_11_10 = inverse(*T_10_11_opt);
+	assert(SE3d{}.almost_equal(transform_at(11), SE3d{}.identity()));
+	assert(SE3d{}.almost_equal(transform_at(10), T_11_10));
 
 	Transformd T_ref_10{Eigen::Quaterniond::Identity(),
 	                    Eigen::Vector3d{1.0, 2.0, 3.0}};
 	Transformd T_ref_20{Eigen::Quaterniond::Identity(),
 	                    Eigen::Vector3d{4.0, 6.0, 3.0}};
-	Transformd T_root_ref = inverse(T_ref_10);
-	Transformd T_10_20_expected = T_root_ref * T_ref_20;
-	assert(SE3d{}.almost_equal(got.at(pid20), T_10_20_expected));
+	Transformd T_ref_11 = T_ref_10 * (*T_10_11_opt);
+	Transformd T_11_20_expected = inverse(T_ref_11) * T_ref_20;
+	assert(SE3d{}.almost_equal(transform_at(20), T_11_20_expected));
 
 	auto T_20_21_opt = topology_view.lookup_topology_transform(pid20, pid21);
 	assert(T_20_21_opt.has_value());
-	Transformd T_10_21_expected = T_10_20_expected * (*T_20_21_opt);
-	assert(SE3d{}.almost_equal(got.at(pid21), T_10_21_expected));
+	Transformd T_11_21_expected = T_11_20_expected * (*T_20_21_opt);
+	assert(SE3d{}.almost_equal(transform_at(21), T_11_21_expected));
+
+	assert(api::compute_structure_transforms(topo, 999).empty());
 }
 
 static void
-test_structure_transforms_without_root_hint_skips_other_components() {
-	TopologySerializer<BrickSerializer> ser;
-	GraphG g;
-
+test_compute_structure_transforms_without_root_hint_skips_other_components() {
 	BrickColor red{255, 0, 0};
 	BrickColor green{0, 255, 0};
 
@@ -643,22 +647,16 @@ test_structure_transforms_without_root_hint_skips_other_components() {
 	    .rot = {1.0, 0.0, 0.0, 0.0},
 	});
 
-	auto imported = ser.import_graph(topo, TopologyView{g}, AllSelection{});
-	PartId pid10 = imported.parts.at(10);
-	PartId pid11 = imported.parts.at(11);
-	PartId pid20 = imported.parts.at(20);
-	PartId pid21 = imported.parts.at(21);
-
-	std::unordered_set<PartId> got;
-	for (auto [pid, _] :
-	     structure_transforms(g, 10, topo.pose_hints, imported.parts)) {
-		got.insert(pid);
-	}
+	auto got = api::compute_structure_transforms(topo, 10);
 	assert(got.size() == 2);
-	assert(got.contains(pid10));
-	assert(got.contains(pid11));
-	assert(!got.contains(pid20));
-	assert(!got.contains(pid21));
+	assert(got.contains(10));
+	assert(got.contains(11));
+	assert(!got.contains(20));
+	assert(!got.contains(21));
+
+	const auto &[root_rot, root_pos] = got.at(10);
+	assert(almost_equal_array4(root_rot, {1.0, 0.0, 0.0, 0.0}));
+	assert(almost_equal_array3(root_pos, {0.0, 0.0, 0.0}));
 }
 
 // -------------------- TopologySerializer with UsdGraph --------------------
@@ -1081,8 +1079,8 @@ int main() {
 	test_topology_serializer_export_graph_component_selection();
 	test_topology_serializer_import_graph_unknown_part_type_skips_parts_and_connections();
 	test_topology_serializer_export_import_graph_roundtrip();
-	test_structure_transforms_multiple_components_with_pose_hints();
-	test_structure_transforms_without_root_hint_skips_other_components();
+	test_compute_structure_transforms_multiple_components_with_pose_hints();
+	test_compute_structure_transforms_without_root_hint_skips_other_components();
 	test_topology_serializer_export_graph_env_and_pose_hints();
 	test_topology_serializer_export_graph_env_filtering();
 	test_topology_serializer_import_unknown_part_type_skips_parts_and_connections();

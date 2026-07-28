@@ -278,23 +278,66 @@ import_lego(const nlohmann::ordered_json &json, EnvId env_id,
 export std::unordered_map<std::int64_t, TransformTuple>
 compute_structure_transforms(const nlohmann::ordered_json &json,
                              std::int64_t root) {
-	using Graph = LegoGraph<World::PartTypeList>;
-	Graph g;
+	using Serializer = LegoRuntime::Serializer;
+	using Graph = LegoGraph<Serializer::PartTypeList>;
+	Graph graph;
 	JsonTopology topology = json;
-	auto imported = LegoRuntime::Serializer{}.import_graph(
-	    topology, TopologyView{g}, AllSelection{});
-	auto &jid2pid = imported.parts;
-	// Build inverse mapping for later lookup
-	std::unordered_map<PartId, std::int64_t> pid2jid;
-	for (const auto &[jid, pid] : jid2pid) {
-		pid2jid.emplace(pid, jid);
+	ImportedMapping imported = Serializer{}.import_graph(
+	    topology, TopologyView{graph}, AllSelection{});
+
+	auto root_it = imported.parts.find(root);
+	if (root_it == imported.parts.end()) {
+		return {};
 	}
-	// Compute transforms
+	const PartId root_pid = root_it->second;
+	TopologyView view{graph};
+
+	// Expand the first usable hint in each component into T_ref_part poses.
+	std::unordered_map<PartId, Transformd> part_poses;
+	part_poses.reserve(imported.parts.size());
+	for (const JsonPoseHint &hint : topology.pose_hints) {
+		auto hint_it = imported.parts.find(hint.part);
+		if (hint_it == imported.parts.end()) {
+			continue;
+		}
+		const PartId anchor = hint_it->second;
+		if (part_poses.contains(anchor)) {
+			continue;
+		}
+		const Transformd T_ref_anchor{as<Eigen::Quaterniond>(hint.rot),
+		                              as<Eigen::Vector3d>(hint.pos)};
+		for (auto [pid, T_anchor_part] :
+		     view.component_view(anchor).topology_transforms()) {
+			part_poses.emplace(pid, T_ref_anchor * T_anchor_part);
+		}
+	}
+
+	// Relate every hinted component to the requested root. Without a hint in
+	// the root component, no other component has a known root-relative pose.
+	auto root_pose_it = part_poses.find(root_pid);
+	if (root_pose_it == part_poses.end()) {
+		part_poses.clear();
+	} else {
+		const Transformd T_root_ref = inverse(root_pose_it->second);
+		for (auto &entry : part_poses) {
+			entry.second = T_root_ref * entry.second;
+		}
+	}
+
+	// The root component is always available from topology alone. Overwrite it
+	// with its direct root traversal so the root is exactly identity.
+	for (auto [pid, T_root_part] :
+	     view.component_view(root_pid).topology_transforms()) {
+		part_poses.insert_or_assign(pid, T_root_part);
+	}
+
 	std::unordered_map<std::int64_t, TransformTuple> result;
-	for (auto [pid_u, T_root_u] :
-	     structure_transforms(g, root, topology.pose_hints, imported.parts)) {
-		std::int64_t jid_u = pid2jid.at(pid_u);
-		result.emplace(jid_u, transform_to_arrays(T_root_u));
+	result.reserve(part_poses.size());
+	for (const auto &[json_id, pid] : imported.parts) {
+		auto pose_it = part_poses.find(pid);
+		if (pose_it != part_poses.end()) {
+			result.emplace(json_id, transform_to_arrays(pose_it->second));
+		}
 	}
 	return result;
 }

@@ -17,7 +17,6 @@ import bricksim.utils.conversions;
 import bricksim.utils.transforms;
 import bricksim.utils.c4_rotation;
 import bricksim.utils.logging;
-import bricksim.utils.memory;
 import bricksim.vendor;
 
 namespace bricksim {
@@ -389,67 +388,5 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 		return imported;
 	}
 };
-
-// Watch out: root_id is JSON part id, not PartId
-// Return values are PartId, not JSON part id
-export template <class Graph>
-aligned_generator<std::pair<PartId, Transformd>> structure_transforms(
-    const Graph &g, std::int64_t root_id,
-    std::span<const JsonPoseHint> pose_hints,
-    const std::unordered_map<std::int64_t, PartId> &pid_mapping) {
-	auto it_root = pid_mapping.find(root_id);
-	if (it_root == pid_mapping.end()) {
-		co_return;
-	}
-	PartId root = it_root->second;
-	auto topology_view = TopologyView{g};
-	// 1. Visit the root CC, T_root_ref is not needed here
-	std::unordered_set<PartId> visited;
-	for (auto [u, T_root_u] :
-	     topology_view.component_view(root).topology_transforms()) {
-		visited.emplace(u);
-		co_yield {u, T_root_u};
-	}
-	// 2. Find the 1st pose hint that connects to the root
-	std::optional<Transformd> T_root_ref;
-	for (const JsonPoseHint &jph : pose_hints) {
-		auto it_u = pid_mapping.find(jph.part);
-		if (it_u == pid_mapping.end()) {
-			continue;
-		}
-		PartId u = it_u->second;
-		if (auto T_root_u = topology_view.lookup_topology_transform(root, u)) {
-			Transformd T_ref_u{as<Eigen::Quaterniond>(jph.rot),
-			                   as<Eigen::Vector3d>(jph.pos)};
-			T_root_ref = (*T_root_u) * inverse(T_ref_u);
-			break;
-		}
-	}
-	// If T_root_ref does not exist, we can determine the relative transforms of other CCs
-	if (!T_root_ref) {
-		co_return;
-	}
-	// 3. Visit other CCs
-	for (const JsonPoseHint &jph : pose_hints) {
-		auto it_u = pid_mapping.find(jph.part);
-		if (it_u == pid_mapping.end()) {
-			continue;
-		}
-		PartId u = it_u->second;
-		if (visited.contains(u)) {
-			// CC already visited, skip
-			continue;
-		}
-		Transformd T_ref_u{as<Eigen::Quaterniond>(jph.rot),
-		                   as<Eigen::Vector3d>(jph.pos)};
-		Transformd T_root_u = *T_root_ref * T_ref_u;
-		for (auto [v, T_u_v] :
-		     topology_view.component_view(u).topology_transforms()) {
-			visited.emplace(v);
-			Transformd T_root_v = T_root_u * T_u_v;
-			co_yield {v, T_root_v};
-		}
-	}
-}
 
 } // namespace bricksim
