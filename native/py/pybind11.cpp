@@ -66,8 +66,8 @@ Returns:
     USD prim path of the allocated part.
 
 Raises:
-    RuntimeError: If the environment is unknown or the part cannot be
-        allocated.)doc");
+    IndexError: If the environment is unknown.
+    RuntimeError: If the part cannot be allocated.)doc");
 
 	m.def("allocate_unmanaged_brick_part", &allocate_unmanaged_brick_part,
 	      pybind11::arg("dimensions"), pybind11::arg("color"),

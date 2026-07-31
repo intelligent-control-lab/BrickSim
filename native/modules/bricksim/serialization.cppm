@@ -295,7 +295,7 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 	ImportedMapping import_graph(const JsonTopology &topology, V view,
 	                             S scope) const {
 		ImportedMapping imported;
-		auto editor = PartEditor{view, std::move(scope)};
+		auto provisioner = PartProvisioner{view, std::move(scope)};
 
 		// 1) Import parts
 		for (const JsonPart &jp : topology.parts) {
@@ -306,7 +306,7 @@ export template <PartSerializer... Serializers> class TopologySerializer {
 
 				using P = PS::PartType;
 				P part = serializer.from_json(jp.payload);
-				auto provisioned = editor.provision_part(std::move(part));
+				auto provisioned = provisioner.provision_part(std::move(part));
 				if (!provisioned) {
 					log_warn("TopologySerializer: failed to import part id "
 					         "{} of type {}",

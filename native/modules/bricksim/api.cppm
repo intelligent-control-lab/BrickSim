@@ -7,6 +7,7 @@ import bricksim.core.units;
 import bricksim.core.topology_types;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
+import bricksim.core.part_edit_capabilities;
 import bricksim.core.pose_capabilities;
 import bricksim.core.topology_selection;
 import bricksim.core.connections;
@@ -122,8 +123,9 @@ export PathStr allocate_brick_part(const std::array<BrickUnit, 3> &dimensions,
                                    const std::optional<QuatArray> &rot,
                                    const std::optional<PosArray> &pos) {
 	BrickPart part{dimensions[0], dimensions[1], dimensions[2], color};
-	auto added =
-	    usd_graph().template add_part<BrickPart>(env_id, std::move(part));
+	TopologyView view{usd_graph()};
+	PartProvisioner provisioner{view, EnvSelection{env_id}};
+	auto added = provisioner.provision_part(std::move(part));
 	if (!added) {
 		throw std::runtime_error(std::format(
 		    "Failed to allocate brick part of dimensions {}x{}x{} in env {}",
@@ -134,7 +136,6 @@ export PathStr allocate_brick_part(const std::array<BrickUnit, 3> &dimensions,
 	    usd_topology().parts().template key_of<pxr::SdfPath>(pid);
 	if (rot || pos) {
 		Transformd T_env_part = transform_from_arrays(rot, pos);
-		TopologyView view{usd_graph()};
 		view.set_component_pose<Frame::EnvLocal>(pid, T_env_part);
 	}
 	return path.GetAsString();
@@ -154,7 +155,12 @@ allocate_unmanaged_brick_part(const std::array<BrickUnit, 3> &dimensions,
 export bool deallocate_part(const PathStr &part_path) {
 	const PartId *pid = usd_topology().parts().template find_key<PartId>(
 	    pxr::SdfPath{part_path});
-	return pid && usd_graph().remove_part(*pid);
+	if (!pid) {
+		return false;
+	}
+
+	TopologyView view{usd_graph()};
+	return view.release_part(*pid).has_value();
 }
 
 export TransformTuple compute_graph_transform(const PathStr &a_path,
@@ -234,7 +240,12 @@ export bool deallocate_connection(const PathStr &connection_path) {
 	const ConnSegId *csid =
 	    usd_topology().connection_segments().template find_key<ConnSegId>(
 	        pxr::SdfPath{connection_path});
-	return csid && TopologyView{usd_graph()}.disconnect(*csid).has_value();
+	if (!csid) {
+		return false;
+	}
+
+	TopologyView view{usd_graph()};
+	return view.disconnect(*csid).has_value();
 }
 
 // Clears managed parts and connections authored in the current edit-target

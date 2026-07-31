@@ -47,13 +47,13 @@ static InterfaceSpec mk_hole(InterfaceId id, BrickUnit L, BrickUnit W,
 }
 
 using G = LegoGraph<PartList<CustomPart>>; // single-type graph (CustomPart)
-using PartEditorGraph = LegoGraph<PartList<BrickPart>>;
-using KeyedPartEditorGraph =
+using PartProvisionerGraph = LegoGraph<PartList<BrickPart>>;
+using KeyedPartProvisionerGraph =
     LegoGraph<PartList<BrickPart>, SimplePartWrapper, type_list<std::string>,
               type_list<std::hash<std::string>>, type_list<std::equal_to<>>>;
-using PartEditorView = TopologyView<PartEditorGraph>;
-using ConstPartEditorView = TopologyView<const PartEditorGraph>;
-using KeyedPartEditorView = TopologyView<KeyedPartEditorGraph>;
+using PartProvisionerView = TopologyView<PartProvisionerGraph>;
+using ConstPartProvisionerView = TopologyView<const PartProvisionerGraph>;
+using KeyedPartProvisionerView = TopologyView<KeyedPartProvisionerGraph>;
 
 struct MoveOnlyConnSegWrapper {
 	using wrapped_type = ConnectionSegment;
@@ -165,20 +165,21 @@ static_assert(!ConnectCapability<TopologyView<const G>>);
 static_assert(!DisconnectCapability<TopologyView<const G>>);
 static_assert(!ConnectCapability<const TopologyView<const G>>);
 static_assert(!DisconnectCapability<const TopologyView<const G>>);
-static_assert(PartProvisionScopeFor<AllSelection, PartEditorView, BrickPart>);
-static_assert(PartReleaseScopeFor<AllSelection, PartEditorView>);
 static_assert(
-    PartProvisionScopeFor<AllSelection, const PartEditorView, BrickPart>);
-static_assert(PartReleaseScopeFor<AllSelection, const PartEditorView>);
+    PartProvisionScopeFor<AllSelection, PartProvisionerView, BrickPart>);
+static_assert(ReleasePartCapability<PartProvisionerView>);
 static_assert(
-    !PartProvisionScopeFor<AllSelection, ConstPartEditorView, BrickPart>);
-static_assert(!PartReleaseScopeFor<AllSelection, ConstPartEditorView>);
+    PartProvisionScopeFor<AllSelection, const PartProvisionerView, BrickPart>);
+static_assert(ReleasePartCapability<const PartProvisionerView>);
 static_assert(
-    !PartProvisionScopeFor<AllSelection, const ConstPartEditorView, BrickPart>);
-static_assert(!PartReleaseScopeFor<AllSelection, const ConstPartEditorView>);
+    !PartProvisionScopeFor<AllSelection, ConstPartProvisionerView, BrickPart>);
+static_assert(!ReleasePartCapability<ConstPartProvisionerView>);
+static_assert(!PartProvisionScopeFor<
+              AllSelection, const ConstPartProvisionerView, BrickPart>);
+static_assert(!ReleasePartCapability<const ConstPartProvisionerView>);
 static_assert(
-    !PartProvisionScopeFor<AllSelection, KeyedPartEditorView, BrickPart>);
-static_assert(PartReleaseScopeFor<AllSelection, KeyedPartEditorView>);
+    !PartProvisionScopeFor<AllSelection, KeyedPartProvisionerView, BrickPart>);
+static_assert(ReleasePartCapability<KeyedPartProvisionerView>);
 static_assert(TopologySelectionFor<AllSelection, TopologyView<G>>);
 static_assert(
     TopologySelectionFor<ComponentSelection<PartId>, TopologyView<G>>);
@@ -934,16 +935,16 @@ static void test_topology_view_connection_edit_capabilities() {
 	assert(!view.is_connected(PartId{0}, PartId{1}));
 }
 
-static void test_part_editor_provision_release_contract() {
-	PartEditorGraph g;
-	PartEditorView view{g};
-	PartEditor editor{view, AllSelection{}};
+static void test_part_provision_release_contract() {
+	PartProvisionerGraph g;
+	PartProvisionerView view{g};
+	PartProvisioner provisioner{view, AllSelection{}};
 
 	const BrickPart stud_part{2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0}};
 	const BrickPart hole_part{2, 4, BrickHeightPerPlate, BrickColor{0, 255, 0}};
 
-	auto stud_pid = editor.provision_part(stud_part);
-	auto hole_pid = editor.provision_part(hole_part);
+	auto stud_pid = provisioner.provision_part(stud_part);
+	auto hole_pid = provisioner.provision_part(hole_part);
 	assert(stud_pid && hole_pid);
 	assert(*stud_pid != *hole_pid);
 
@@ -962,18 +963,18 @@ static void test_part_editor_provision_release_contract() {
 	                              AlignPolicy::None);
 	assert(connected);
 
-	auto released = editor.release_part(*stud_pid);
+	auto released = view.release_part(*stud_pid);
 	assert(released);
 	assert(!g.parts().contains(*stud_pid));
 	assert(g.parts().contains(*hole_pid));
 	assert(!g.connection_segments().contains(*connected));
 	assert(g.connection_bundles().empty());
 
-	auto stale_release = editor.release_part(*stud_pid);
+	auto stale_release = view.release_part(*stud_pid);
 	assert(!stale_release);
 	assert(stale_release.error() == ReleasePartError::NoSuchPart);
 
-	auto replacement_pid = editor.provision_part(stud_part);
+	auto replacement_pid = provisioner.provision_part(stud_part);
 	assert(replacement_pid);
 	assert(*replacement_pid != *stud_pid);
 	const PartWrapper *stored_replacement =
@@ -1543,7 +1544,7 @@ int main() {
 	test_topology_selection_entries();
 	test_multi_component_selection();
 	test_topology_view_connection_edit_capabilities();
-	test_part_editor_provision_release_contract();
+	test_part_provision_release_contract();
 	test_prepare_connect_errors_and_abandonment();
 	test_prepared_connection_accessors_and_lifetime();
 	test_prepared_connection_detects_stale_graph();

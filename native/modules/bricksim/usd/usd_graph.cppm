@@ -270,13 +270,15 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 		topology_.set_hooks(hooks);
 	}
 
+  private:
 	// Authors and immediately projects one managed part at identity
 	// environment-local pose.
 	template <PartLike P>
 	    requires AuthoredPartTypes::template
-	contains<P> std::optional<PartId> add_part(EnvId env_id, P part) {
+	contains<P> PartId provision_part(EnvId env_id, P part) {
 		if (!env_records_.contains(env_id)) {
-			return std::nullopt;
+			throw std::logic_error(
+			    "UsdGraph::provision_part: environment no longer exists");
 		}
 
 		pxr::SdfChangeBlock _changes;
@@ -286,7 +288,7 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 		UsdPartRecord &record = part_records_[path];
 		if (record.pid) {
 			throw std::logic_error(
-			    "UsdGraph::add_part: generated path already exists");
+			    "UsdGraph::provision_part: generated path already exists");
 		}
 
 		std::optional<PartId> pid = topology_.template add_part<P>(
@@ -294,7 +296,7 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 		    std::move(part));
 		if (!pid) {
 			throw std::logic_error(
-			    "UsdGraph::add_part: topology insertion failed");
+			    "UsdGraph::provision_part: topology insertion failed");
 		}
 
 		record.pid = *pid;
@@ -332,27 +334,27 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 			stud_part.unrealized_connections.remove(conn_path);
 			hole_part.unrealized_connections.remove(conn_path);
 		}
-		return pid;
+		return *pid;
 	}
 
-	// Removes one realized managed part. Managed incident connections are
+	// Releases one realized managed part. Managed incident connections are
 	// deallocated; unmanaged incident connections remain unrealized.
-	bool remove_part(PartId pid) {
+	std::expected<void, ReleasePartError> release_part(PartId pid) {
 		const pxr::SdfPath *path_ptr =
 		    topology_.parts().template find_key<pxr::SdfPath>(pid);
 		if (!path_ptr) {
-			return false;
+			return std::unexpected{ReleasePartError::NoSuchPart};
 		}
 		pxr::SdfPath path = *path_ptr;
 		pxr::SdfChangeBlock _changes;
 		if (!allocator_.deallocate_managed_part(path)) {
-			return false;
+			return std::unexpected{ReleasePartError::NotOwned};
 		}
 
 		UsdPartRecord &part_record = part_records_.at(path);
 		if (part_record.pid != pid) {
 			throw std::logic_error(
-			    "UsdGraph::remove_part: part record does not match topology");
+			    "UsdGraph::release_part: part record does not match topology");
 		}
 		std::set<pxr::SdfPath> incident_connections{
 		    part_record.unrealized_connections.begin(),
@@ -372,7 +374,7 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 
 		if (!topology_.remove_part(pid)) {
 			throw std::logic_error(
-			    "UsdGraph::remove_part: topology part is absent");
+			    "UsdGraph::release_part: topology part is absent");
 		}
 		part_record.pid.reset();
 
@@ -380,7 +382,7 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 			auto conn_it = conn_records_.find(conn_path);
 			if (conn_it == conn_records_.end()) {
 				throw std::logic_error(
-				    "UsdGraph::remove_part: connection record is absent");
+				    "UsdGraph::release_part: connection record is absent");
 			}
 			bool was_realized = conn_it->second.csid.has_value();
 			const UsdConnPayload &payload = conn_it->second.payload;
@@ -418,10 +420,9 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 		    removed_part->second.unrealized_connections.empty()) {
 			part_records_.erase(removed_part);
 		}
-		return true;
+		return {};
 	}
 
-  private:
 	class UsdNoticeSink : public pxr::TfWeakBase {
 	  public:
 		explicit UsdNoticeSink(UsdGraph *owner) : owner_{owner} {}
@@ -471,6 +472,7 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 
 	friend class TopologyView<UsdGraph>;
 	friend class TopologyView<const UsdGraph>;
+	friend class PartProvisioner<TopologyView<UsdGraph>, EnvSelection>;
 
 	// Builds the empty topology projection from the composed stage before
 	// notice registration: environments, parts, then connections.
@@ -1252,21 +1254,27 @@ class TopologyView<G>
 		return g_->disconnect(csid);
 	}
 
+	// Returns NoSuchPart or NotOwned.
+	std::expected<void, ReleasePartError> release_part(PartId pid) const
+	    requires(!std::is_const_v<G>)
+	{
+		return g_->release_part(pid);
+	}
+
   private:
 	G *g_;
 
-	friend class PartEditor<TopologyView<G>, EnvSelection>;
+	friend class PartProvisioner<TopologyView<G>, EnvSelection>;
 };
 
-// The environment selection binds authoring scope once; provision and release
-// remain environment-free operations.
+// The environment selection binds part-provisioning scope once.
 export template <class G>
     requires(!std::is_reference_v<G> && std::remove_cv_t<G>::IsUsdGraph &&
              !std::is_const_v<G>)
-class PartEditor<TopologyView<G>, EnvSelection> {
+class PartProvisioner<TopologyView<G>, EnvSelection> {
   public:
 	// Throws if the selection does not identify an existing environment.
-	PartEditor(const TopologyView<G> &view, EnvSelection selection)
+	PartProvisioner(const TopologyView<G> &view, EnvSelection selection)
 	    : g_{view.g_}, env_id_{selection.env_id} {
 		(void)view.env_origin(env_id_);
 	}
@@ -1276,29 +1284,8 @@ class PartEditor<TopologyView<G>, EnvSelection> {
 	        G::AuthoredPartTypes::template contains<std::remove_cvref_t<P>> &&
 	        std::constructible_from<std::remove_cvref_t<P>, P>)
 	std::expected<PartId, ProvisionPartError> provision_part(P &&part) const {
-		std::optional<PartId> pid =
-		    g_->add_part(env_id_, std::forward<P>(part));
-		if (!pid) [[unlikely]] {
-			throw std::logic_error("PartEditor::provision_part: "
-			                       "bound environment no longer exists");
-		}
-		return *pid;
-	}
-
-	// Returns NoSuchPart, OutOfScope, or NotOwned.
-	std::expected<void, ReleasePartError> release_part(PartId pid) const {
-		const pxr::SdfPath *path =
-		    g_->topology().parts().template find_key<pxr::SdfPath>(pid);
-		if (!path) {
-			return std::unexpected{ReleasePartError::NoSuchPart};
-		}
-		if (env_id_from_path(*path).value() != env_id_) {
-			return std::unexpected{ReleasePartError::OutOfScope};
-		}
-		if (!g_->remove_part(pid)) {
-			return std::unexpected{ReleasePartError::NotOwned};
-		}
-		return {};
+		PartId pid = g_->provision_part(env_id_, std::forward<P>(part));
+		return pid;
 	}
 
   private:

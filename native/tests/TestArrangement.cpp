@@ -6,6 +6,7 @@ import bricksim.core.brick_part;
 import bricksim.core.units;
 import bricksim.core.topology_types;
 import bricksim.core.connection_edit_capabilities;
+import bricksim.core.part_edit_capabilities;
 import bricksim.core.env_capabilities;
 import bricksim.core.pose_capabilities;
 import bricksim.core.topology_capabilities;
@@ -42,9 +43,11 @@ pxr::UsdStageRefPtr make_stage() {
 	return stage;
 }
 
-// Add a brick and return its topology ID for arrangement assertions.
-PartId add_part(G &graph, EnvId env_id, BrickPart part) {
-	std::optional<PartId> pid = graph.add_part(env_id, std::move(part));
+// Provision a brick and return its topology ID for arrangement assertions.
+PartId provision_part(G &graph, EnvId env_id, BrickPart part) {
+	V view{graph};
+	PartProvisioner provisioner{view, EnvSelection{env_id}};
+	auto pid = provisioner.provision_part(std::move(part));
 	assert(pid);
 	return *pid;
 }
@@ -57,15 +60,15 @@ BrickPart make_brick(BrickUnit L, BrickUnit W, PlateUnit H, BrickColor color) {
 void test_arrange_multi_component_structure_expands_results() {
 	auto stage = make_stage();
 	G g(stage);
-	auto part_a =
-	    add_part(g, RootEnvId,
-	             make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0}));
-	auto part_b =
-	    add_part(g, RootEnvId,
-	             make_brick(2, 4, BrickHeightPerPlate, BrickColor{0, 255, 0}));
-	auto part_c =
-	    add_part(g, RootEnvId,
-	             make_brick(2, 4, BrickHeightPerPlate, BrickColor{0, 0, 255}));
+	auto part_a = provision_part(
+	    g, RootEnvId,
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0}));
+	auto part_b = provision_part(
+	    g, RootEnvId,
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{0, 255, 0}));
+	auto part_c = provision_part(
+	    g, RootEnvId,
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{0, 0, 255}));
 	V view{g};
 	assert(view.connect({part_a, BrickPart::StudId},
 	                    {part_b, BrickPart::HoleId}, {}, AlignPolicy::None));
@@ -114,12 +117,12 @@ void test_arrange_multi_component_structure_expands_results() {
 void test_arrange_rejects_overlapping_structures_before_pose_write() {
 	auto stage = make_stage();
 	G g(stage);
-	auto part_a =
-	    add_part(g, RootEnvId,
-	             make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0}));
-	auto part_b =
-	    add_part(g, RootEnvId,
-	             make_brick(2, 4, BrickHeightPerPlate, BrickColor{0, 255, 0}));
+	auto part_a = provision_part(
+	    g, RootEnvId,
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0}));
+	auto part_b = provision_part(
+	    g, RootEnvId,
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{0, 255, 0}));
 	V view{g};
 	assert(view.connect({part_a, BrickPart::StudId},
 	                    {part_b, BrickPart::HoleId}, {}, AlignPolicy::None));
@@ -159,9 +162,9 @@ void test_arrange_rejects_overlapping_structures_before_pose_write() {
 void test_arrange_accepts_lazy_obstacle_ranges() {
 	auto stage = make_stage();
 	G g(stage);
-	auto part =
-	    add_part(g, RootEnvId,
-	             make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0}));
+	auto part = provision_part(
+	    g, RootEnvId,
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0}));
 	V view{g};
 	view.set_component_pose<Frame::EnvLocal>(
 	    part, {Eigen::Quaterniond::Identity(), Eigen::Vector3d{0.4, 0.5, 0.6}});
@@ -263,9 +266,9 @@ void test_workspace_config_resolves_obstacles_for_member_arrangement() {
 	           .norm() < 1e-9);
 
 	G g(stage);
-	auto part =
-	    add_part(g, RootEnvId,
-	             make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0}));
+	auto part = provision_part(
+	    g, RootEnvId,
+	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0}));
 	V view{g};
 	std::vector structures{
 	    ComponentSelection<PartId>{.root = part},

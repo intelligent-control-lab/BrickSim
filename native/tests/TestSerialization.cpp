@@ -6,6 +6,7 @@ import bricksim.core.units;
 import bricksim.core.topology_types;
 import bricksim.core.connections;
 import bricksim.core.connection_edit_capabilities;
+import bricksim.core.part_edit_capabilities;
 import bricksim.core.env_capabilities;
 import bricksim.core.pose_capabilities;
 import bricksim.core.topology_storage;
@@ -698,17 +699,19 @@ static void create_env_root(const pxr::UsdStageRefPtr &stage, EnvId env_id) {
 }
 
 // Returns both identifiers needed by serializer assertions while exercising
-// the ID-only public add_part result.
+// environment-bound part provisioning.
 static std::optional<std::pair<PartId, pxr::SdfPath>>
-add_part_with_path(UsdGraphG &graph, EnvId env_id, BrickPart part) {
-	std::optional<PartId> pid = graph.add_part(env_id, std::move(part));
+provision_part_with_path(UsdGraphG &graph, EnvId env_id, BrickPart part) {
+	TopologyView view{graph};
+	PartProvisioner provisioner{view, EnvSelection{env_id}};
+	auto pid = provisioner.provision_part(std::move(part));
 	if (!pid) {
 		return std::nullopt;
 	}
 	const pxr::SdfPath *path =
 	    graph.topology().parts().template find_key<pxr::SdfPath>(*pid);
 	if (!path) {
-		throw std::logic_error("Added part has no topology path");
+		throw std::logic_error("Provisioned part has no topology path");
 	}
 	return std::pair{*pid, *path};
 }
@@ -726,8 +729,8 @@ static void test_topology_serializer_export_graph_env_and_pose_hints() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB, pathB] = *pathB_opt;
@@ -785,8 +788,8 @@ static void test_topology_serializer_export_graph_env_filtering() {
 	// Two parts in env_keep
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
-	auto pathA_opt = add_part_with_path(g, env_keep, brickA);
-	auto pathB_opt = add_part_with_path(g, env_keep, brickB);
+	auto pathA_opt = provision_part_with_path(g, env_keep, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_keep, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA2, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB2, pathB] = *pathB_opt;
@@ -803,7 +806,7 @@ static void test_topology_serializer_export_graph_env_filtering() {
 
 	// One part in a different env; should be excluded when exporting env_keep.
 	BrickPart brickC = make_brick(2, 4, BrickHeightPerPlate, red);
-	auto pathC_opt = add_part_with_path(g, env_other, brickC);
+	auto pathC_opt = provision_part_with_path(g, env_other, brickC);
 	assert(pathC_opt.has_value());
 
 	TopologySerializer<BrickSerializer> ser;
@@ -920,8 +923,8 @@ test_topology_serializer_export_import_graph_roundtrip_with_env_transform() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(1, 2, BrickHeightPerPlate, green);
 
-	auto pathA_opt = add_part_with_path(g_src, env_src, brickA);
-	auto pathB_opt = add_part_with_path(g_src, env_src, brickB);
+	auto pathA_opt = provision_part_with_path(g_src, env_src, brickA);
+	auto pathB_opt = provision_part_with_path(g_src, env_src, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	auto [pidA_src, pathA] = *pathA_opt;
 	auto [pidB_src, pathB] = *pathB_opt;

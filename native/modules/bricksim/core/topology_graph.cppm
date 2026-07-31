@@ -903,6 +903,16 @@ class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
 		return g_->disconnect(csid);
 	}
 
+	// Returns only NoSuchPart.
+	std::expected<void, ReleasePartError> release_part(PartId pid) const
+	    requires(!std::is_const_v<G>)
+	{
+		if (!g_->remove_part(pid)) {
+			return std::unexpected{ReleasePartError::NoSuchPart};
+		}
+		return {};
+	}
+
   private:
 	G *g_;
 
@@ -912,18 +922,18 @@ class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
 
 	friend class TopologyViewDefaults<TopologyView>;
 	friend class DefaultComponentView<TopologyView>;
-	friend class PartEditor<TopologyView<G>, AllSelection>;
+	friend class PartProvisioner<TopologyView<G>, AllSelection>;
 };
 
-// Whole-topology release requires only a PartId. Provision is available when
-// the graph needs no caller-supplied part key and accepts the part value.
-// Editing an embedded graph does not replace its outer owner's bookkeeping.
+// Provision is available when the graph needs no caller-supplied part key and
+// accepts the part value. Provisioning an embedded graph does not replace its
+// outer owner's bookkeeping.
 export template <class G>
     requires(!std::is_reference_v<G> && std::remove_cv_t<G>::IsLegoGraph &&
              !std::is_const_v<G>)
-class PartEditor<TopologyView<G>, AllSelection> {
+class PartProvisioner<TopologyView<G>, AllSelection> {
   public:
-	PartEditor(const TopologyView<G> &view, AllSelection) noexcept
+	PartProvisioner(const TopologyView<G> &view, AllSelection) noexcept
 	    : g_{view.g_} {}
 
 	template <class P>
@@ -940,17 +950,9 @@ class PartEditor<TopologyView<G>, AllSelection> {
 		        std::forward<P>(part));
 		if (!pid) [[unlikely]] {
 			throw std::logic_error(
-			    "PartEditor::provision_part: graph insertion failed");
+			    "PartProvisioner::provision_part: graph insertion failed");
 		}
 		return *pid;
-	}
-
-	// Returns only NoSuchPart.
-	std::expected<void, ReleasePartError> release_part(PartId pid) const {
-		if (!g_->remove_part(pid)) {
-			return std::unexpected{ReleasePartError::NoSuchPart};
-		}
-		return {};
 	}
 
   private:

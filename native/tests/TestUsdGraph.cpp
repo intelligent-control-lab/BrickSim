@@ -101,13 +101,12 @@ static_assert(PoseWriteCapability<const V>);
 static_assert(ConnectCapability<const V>);
 static_assert(DisconnectCapability<const V>);
 static_assert(PartProvisionScopeFor<EnvSelection, V, BrickPart>);
-static_assert(PartReleaseScopeFor<EnvSelection, V>);
+static_assert(ReleasePartCapability<V>);
 static_assert(PartProvisionScopeFor<EnvSelection, const V, BrickPart>);
-static_assert(PartReleaseScopeFor<EnvSelection, const V>);
+static_assert(ReleasePartCapability<const V>);
 static_assert(!PartProvisionScopeFor<EnvSelection, CV, BrickPart>);
-static_assert(!PartReleaseScopeFor<EnvSelection, CV>);
+static_assert(!ReleasePartCapability<CV>);
 static_assert(!PartProvisionScopeFor<AllSelection, V, BrickPart>);
-static_assert(!PartReleaseScopeFor<AllSelection, V>);
 
 static pxr::UsdStageRefPtr make_stage() {
 	pxr::UsdStageRefPtr stage = pxr::UsdStage::CreateInMemory();
@@ -119,18 +118,20 @@ static pxr::UsdStageRefPtr make_stage() {
 	return stage;
 }
 
-// Returns the added part ID together with its topology path for assertions.
+// Returns the provisioned part ID together with its topology path for assertions.
 template <class Graph>
 static std::optional<std::pair<PartId, pxr::SdfPath>>
-add_part_with_path(Graph &graph, EnvId env_id, BrickPart part) {
-	std::optional<PartId> pid = graph.add_part(env_id, std::move(part));
+provision_part_with_path(Graph &graph, EnvId env_id, BrickPart part) {
+	TopologyView view{graph};
+	PartProvisioner provisioner{view, EnvSelection{env_id}};
+	auto pid = provisioner.provision_part(std::move(part));
 	if (!pid) {
 		return std::nullopt;
 	}
 	const pxr::SdfPath *path =
 	    graph.topology().parts().template find_key<pxr::SdfPath>(*pid);
 	if (!path) {
-		throw std::logic_error("Added part has no topology path");
+		throw std::logic_error("Provisioned part has no topology path");
 	}
 	return std::pair{*pid, *path};
 }
@@ -436,7 +437,7 @@ static void test_initial_sync_part_without_collider_prims() {
 static void test_prototype_author_replaces_existing_roots() {
 	auto stage = make_stage();
 	G g(stage);
-	auto added = add_part_with_path(
+	auto added = provision_part_with_path(
 	    g, RootEnvId, make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
 	assert(added);
 	auto [pid, part_path] = *added;
@@ -679,8 +680,8 @@ static void test_cross_env_connection_before_parts_stays_unrealized() {
 	BrickPart brickA = make_brick(2, 4, BrickHeightPerPlate, red);
 	BrickPart brickB = make_brick(2, 4, BrickHeightPerPlate, green);
 
-	auto addedA = add_part_with_path(g, stud_env, brickA);
-	auto addedB = add_part_with_path(g, hole_env, brickB);
+	auto addedA = provision_part_with_path(g, stud_env, brickA);
+	auto addedB = provision_part_with_path(g, hole_env, brickB);
 	assert(addedA.has_value() && addedB.has_value());
 	assert(std::get<1>(*addedA) == pathA);
 	assert(std::get<1>(*addedB) == pathB);
@@ -1007,7 +1008,7 @@ static void test_layered_pose_override_and_lower_part_removal() {
 
 	{
 		pxr::SdfChangeBlock outer_changes;
-		assert(g.remove_part(pid));
+		assert(view.release_part(pid));
 		pxr::SdfPrimSpecHandle inactive_over = layer->GetPrimAtPath(path);
 		assert(inactive_over);
 		assert(inactive_over->GetSpecifier() != pxr::SdfSpecifierDef);
@@ -1051,7 +1052,8 @@ static void test_layered_overlapping_part_removal_reuses_current_spec() {
 	G g{stage};
 	const PartId *pid = g.topology().parts().template find_key<PartId>(path);
 	assert(pid);
-	assert(g.remove_part(*pid));
+	V view{g};
+	assert(view.release_part(*pid));
 	assert(layer->GetPrimAtPath(path) == current_spec);
 	assert(current_spec->HasActive() && !current_spec->GetActive());
 	assert(weak_layer->GetPrimAtPath(path));
@@ -1089,7 +1091,8 @@ static void test_layered_class_blocks_deeper_definition_on_removal() {
 	G g{stage};
 	const PartId *pid = g.topology().parts().template find_key<PartId>(path);
 	assert(pid);
-	assert(g.remove_part(*pid));
+	V view{g};
+	assert(view.release_part(*pid));
 	assert(!layer->GetPrimAtPath(path));
 	assert(middle_layer->GetPrimAtPath(path) == class_spec);
 	assert(weak_layer->GetPrimAtPath(path) == weak_spec);
@@ -1126,9 +1129,10 @@ static void test_layered_inactive_lower_part_removal_deletes_current_spec() {
 	G g{stage};
 	const PartId *pid = g.topology().parts().template find_key<PartId>(path);
 	assert(pid);
+	V view{g};
 	{
 		pxr::SdfChangeBlock outer_changes;
-		assert(g.remove_part(*pid));
+		assert(view.release_part(*pid));
 		assert(!layer->GetPrimAtPath(path));
 		assert(!g.topology().parts().template find_key<PartId>(path));
 	}
@@ -1220,7 +1224,7 @@ static void test_stronger_local_spec_rejects_graph_mutation() {
 
 	bool removal_threw = false;
 	try {
-		(void)g.remove_part(pid);
+		(void)view.release_part(pid);
 	} catch (const std::runtime_error &) {
 		removal_threw = true;
 	}
@@ -1247,8 +1251,8 @@ static void test_resync_cross_env_connection_stays_unrealized() {
 
 	G g(stage);
 
-	auto addedA = add_part_with_path(g, stud_env, brickA);
-	auto addedB = add_part_with_path(g, hole_env, brickB);
+	auto addedA = provision_part_with_path(g, stud_env, brickA);
+	auto addedB = provision_part_with_path(g, hole_env, brickB);
 	assert(addedA.has_value() && addedB.has_value());
 	pxr::SdfPath pathA = std::get<1>(*addedA);
 	pxr::SdfPath pathB = std::get<1>(*addedB);
@@ -1311,9 +1315,9 @@ static void test_resync_unrealized_connection_deleted_cleans_state() {
 
 // --------------------------- graph -> USD tests ---------------------------
 
-// add_part should author a managed prim in USD and a corresponding part
-// in the topology, for both RootEnvId (/World) and a regular environment.
-static void test_add_part_graph_to_usd() {
+// Provisioning should author a managed prim in USD and a corresponding part in
+// the topology, for both RootEnvId (/World) and a regular environment.
+static void test_provision_part_to_usd() {
 	auto stage = make_stage();
 
 	BrickColor red{255, 0, 0};
@@ -1325,7 +1329,7 @@ static void test_add_part_graph_to_usd() {
 
 	// RootEnvId -> /World/managed/Parts/...
 	EnvId env_world = RootEnvId;
-	auto pathA_opt = add_part_with_path(g, env_world, brickA);
+	auto pathA_opt = provision_part_with_path(g, env_world, brickA);
 	assert(pathA_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA0, pathA] = *pathA_opt;
 
@@ -1338,7 +1342,7 @@ static void test_add_part_graph_to_usd() {
 	// Regular env -> /World/envs/env_X/managed/Parts/...
 	EnvId env_id = 10;
 	create_env_root(stage, env_id);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
 	assert(pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidB0, pathB] = *pathB_opt;
 
@@ -1356,11 +1360,11 @@ static void test_add_part_graph_to_usd() {
 	assert(g.unrealized_connection_paths().empty());
 }
 
-// remove_part on a managed part with no connections should:
+// Releasing a managed part with no connections should:
 // - remove the prim from USD
 // - remove the part from the topology
-// - return true the first time and false on repeated calls.
-static void test_remove_part_no_connections_graph_api() {
+// - succeed the first time and report NoSuchPart on repeated calls.
+static void test_release_part_no_connections() {
 	auto stage = make_stage();
 
 	BrickColor red{255, 0, 0};
@@ -1373,31 +1377,33 @@ static void test_remove_part_no_connections_graph_api() {
 	EnvId env_id = 3;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA1, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB1, pathB] = *pathB_opt;
 
 	assert(g.topology().parts().size() == 2);
+	V view{g};
 
-	// Remove B, which has no connections.
-	bool removedB = g.remove_part(ignored_pidB1);
+	// Release B, which has no connections.
+	auto removedB = view.release_part(ignored_pidB1);
 	assert(removedB);
 	assert(g.topology().parts().size() == 1);
 	assert(!stage->GetPrimAtPath(pathB).IsValid());
 	assert(!stage->GetRootLayer()->GetPrimAtPath(pathB));
 
-	// Second attempt: nothing to remove -> false, no further changes.
-	bool removedB_again = g.remove_part(ignored_pidB1);
+	// Second attempt reports the stale ID and makes no further changes.
+	auto removedB_again = view.release_part(ignored_pidB1);
 	assert(!removedB_again);
+	assert(removedB_again.error() == ReleasePartError::NoSuchPart);
 	assert(g.topology().parts().size() == 1);
 	assert(stage->GetPrimAtPath(pathA).IsValid());
 }
 
-// remove_part on a recognized but unmanaged part should return false and leave
+// Releasing a recognized but unmanaged part should report NotOwned and leave
 // both USD and graph state unchanged.
-static void test_remove_part_unmanaged_returns_false() {
+static void test_release_part_unmanaged_returns_not_owned() {
 	auto stage = make_stage();
 
 	BrickColor red{255, 0, 0};
@@ -1411,18 +1417,20 @@ static void test_remove_part_unmanaged_returns_false() {
 	G g(stage);
 
 	assert(g.topology().parts().size() == 1);
+	V view{g};
 
-	// remove_part should fail for unmanaged bricks and leave state intact.
+	// Release should reject unmanaged bricks and leave state intact.
 	const PartId *pid =
 	    g.topology().parts().template find_key<PartId>(unmanaged_path);
 	assert(pid);
-	bool removed = g.remove_part(*pid);
+	auto removed = view.release_part(*pid);
 	assert(!removed);
+	assert(removed.error() == ReleasePartError::NotOwned);
 	assert(g.topology().parts().size() == 1);
 	assert(stage->GetPrimAtPath(unmanaged_path).IsValid());
 }
 
-static void test_part_editor_environment_and_ownership_contract() {
+static void test_part_provision_and_release_contract() {
 	auto stage = make_stage();
 	constexpr EnvId env_id = 70;
 	constexpr EnvId other_env_id = 71;
@@ -1438,8 +1446,8 @@ static void test_part_editor_environment_and_ownership_contract() {
 
 	G g(stage);
 	V view{g};
-	PartEditor editor{view, EnvSelection{env_id}};
-	PartEditor other_env_editor{view, EnvSelection{other_env_id}};
+	PartProvisioner provisioner{view, EnvSelection{env_id}};
+	PartProvisioner other_env_provisioner{view, EnvSelection{other_env_id}};
 
 	const PartId *unmanaged_pid_ptr =
 	    g.topology().parts().template find_key<PartId>(unmanaged_path);
@@ -1450,8 +1458,8 @@ static void test_part_editor_environment_and_ownership_contract() {
 	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{255, 0, 0});
 	const BrickPart hole_part =
 	    make_brick(2, 4, BrickHeightPerPlate, BrickColor{0, 255, 0});
-	auto stud_pid = editor.provision_part(stud_part);
-	auto hole_pid = editor.provision_part(hole_part);
+	auto stud_pid = provisioner.provision_part(stud_part);
+	auto hole_pid = provisioner.provision_part(hole_part);
 	assert(stud_pid && hole_pid);
 	assert(*stud_pid != *hole_pid);
 	assert(view.part_env_id(*stud_pid) == env_id);
@@ -1471,13 +1479,17 @@ static void test_part_editor_environment_and_ownership_contract() {
 	assert(stored_stud->wrapped() == stud_part);
 	assert(stored_hole->wrapped() == hole_part);
 
-	auto out_of_scope = other_env_editor.release_part(*stud_pid);
-	assert(!out_of_scope);
-	assert(out_of_scope.error() == ReleasePartError::OutOfScope);
-	assert(g.topology().parts().contains(*stud_pid));
-	assert(stage->GetPrimAtPath(stud_path).IsValid());
+	auto other_env_pid = other_env_provisioner.provision_part(stud_part);
+	assert(other_env_pid);
+	assert(view.part_env_id(*other_env_pid) == other_env_id);
+	const pxr::SdfPath other_env_path =
+	    g.topology().parts().template key_of<pxr::SdfPath>(*other_env_pid);
+	assert(stage->GetPrimAtPath(other_env_path).IsValid());
+	assert(view.release_part(*other_env_pid));
+	assert(!g.topology().parts().contains(*other_env_pid));
+	assert(!stage->GetPrimAtPath(other_env_path).IsValid());
 
-	auto not_owned = editor.release_part(unmanaged_pid);
+	auto not_owned = view.release_part(unmanaged_pid);
 	assert(!not_owned);
 	assert(not_owned.error() == ReleasePartError::NotOwned);
 	assert(g.topology().parts().contains(unmanaged_pid));
@@ -1493,7 +1505,7 @@ static void test_part_editor_environment_and_ownership_contract() {
 	        *connected);
 	assert(stage->GetPrimAtPath(connection_path).IsValid());
 
-	auto released = editor.release_part(*stud_pid);
+	auto released = view.release_part(*stud_pid);
 	assert(released);
 	assert(!g.topology().parts().contains(*stud_pid));
 	assert(g.topology().parts().contains(*hole_pid));
@@ -1502,11 +1514,11 @@ static void test_part_editor_environment_and_ownership_contract() {
 	assert(stage->GetPrimAtPath(hole_path).IsValid());
 	assert(!stage->GetPrimAtPath(connection_path).IsValid());
 
-	auto stale_release = editor.release_part(*stud_pid);
+	auto stale_release = view.release_part(*stud_pid);
 	assert(!stale_release);
 	assert(stale_release.error() == ReleasePartError::NoSuchPart);
 
-	auto replacement_pid = editor.provision_part(stud_part);
+	auto replacement_pid = provisioner.provision_part(stud_part);
 	assert(replacement_pid);
 	assert(*replacement_pid != *stud_pid);
 	assert(view.part_env_id(*replacement_pid) == env_id);
@@ -1591,13 +1603,13 @@ static void test_unrealized_helpers_for_managed_connection_only() {
 	assert(contains_path(unresolved_endpoints, hole_path));
 }
 
-// remove_part on a realized part that participates in an unrealized
-// managed connection should:
+// Releasing a realized part that participates in an unrealized managed
+// connection should:
 // - remove the part prim from USD
 // - remove the unrealized connection prim from USD
 // - clean up unrealized bookkeeping so that there are no lingering
 //   unresolved endpoint paths or unrealized connections.
-static void test_remove_part_with_unrealized_connection() {
+static void test_release_part_with_unrealized_connection() {
 	auto stage = make_stage();
 	LegoAllocator alloc(stage);
 
@@ -1667,11 +1679,12 @@ static void test_remove_part_with_unrealized_connection() {
 	assert(!contains_path(unresolved_endpoints_before, part_path));
 	assert(contains_path(unresolved_endpoints_before, hole_path));
 
-	// Now remove the realized part via the graph API.
+	// Now release the realized part through the whole-topology view.
 	const PartId *pid =
 	    g.topology().parts().template find_key<PartId>(part_path);
 	assert(pid);
-	bool removed = g.remove_part(*pid);
+	V view{g};
+	auto removed = view.release_part(*pid);
 	assert(removed);
 
 	// The part prim and connection prim should be gone from USD.
@@ -1706,8 +1719,8 @@ static void test_connect_and_disconnect_realized_view_api() {
 	EnvId env_id = 7;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA2, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB2, pathB] = *pathB_opt;
@@ -1797,8 +1810,8 @@ static void test_connect_cross_env_returns_error_without_pose_changes() {
 	create_env_root(stage, stud_env);
 	create_env_root(stage, hole_env);
 
-	auto addedA = add_part_with_path(g, stud_env, brickA);
-	auto addedB = add_part_with_path(g, hole_env, brickB);
+	auto addedA = provision_part_with_path(g, stud_env, brickA);
+	auto addedB = provision_part_with_path(g, hole_env, brickB);
 	assert(addedA.has_value() && addedB.has_value());
 	pxr::SdfPath pathA = std::get<1>(*addedA);
 	pxr::SdfPath pathB = std::get<1>(*addedB);
@@ -1860,8 +1873,8 @@ static void test_rejected_aligned_connect_preserves_poses() {
 
 	EnvId env_id = 53;
 	create_env_root(stage, env_id);
-	auto addedA = add_part_with_path(g, env_id, brickA);
-	auto addedB = add_part_with_path(g, env_id, brickB);
+	auto addedA = provision_part_with_path(g, env_id, brickA);
+	auto addedB = provision_part_with_path(g, env_id, brickB);
 	assert(addedA.has_value() && addedB.has_value());
 	PartId pidA = std::get<0>(*addedA);
 	PartId pidB = std::get<0>(*addedB);
@@ -1923,8 +1936,8 @@ static void test_connect_align_move_hole_component() {
 	EnvId env_id = 11;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA3, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB3, pathB] = *pathB_opt;
@@ -2000,8 +2013,8 @@ static void test_connect_align_move_stud_component() {
 	EnvId env_id = 12;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA4, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB4, pathB] = *pathB_opt;
@@ -2070,8 +2083,8 @@ static void test_connect_align_policy_none_preserves_env_poses() {
 	EnvId env_id = 13;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA5, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB5, pathB] = *pathB_opt;
@@ -2123,7 +2136,8 @@ static void test_connect_align_policy_none_preserves_env_poses() {
 }
 
 // disconnect() distinguishes an unknown ID from a realized connection outside
-// the editor's ownership, without affecting state in either case.
+// the topology owner's lifecycle ownership, without affecting state in either
+// case.
 static void test_disconnect_errors_leave_state_unchanged() {
 	auto stage = make_stage();
 	G g(stage);
@@ -2175,7 +2189,7 @@ static void test_usd_graph_view_set_component_pose_env_local_single_part() {
 	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, red);
 
 	EnvId env_id = RootEnvId;
-	auto path_opt = add_part_with_path(g, env_id, brick);
+	auto path_opt = provision_part_with_path(g, env_id, brick);
 	assert(path_opt.has_value());
 	[[maybe_unused]] auto [ignored_pid_single, path] = *path_opt;
 
@@ -2222,7 +2236,7 @@ static void test_usd_graph_view_set_component_pose_env_local_single_part() {
 static void test_usd_graph_pose_preserves_float_orient_precision() {
 	auto stage = make_stage();
 	G g(stage);
-	auto added = add_part_with_path(
+	auto added = provision_part_with_path(
 	    g, RootEnvId, make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
 	assert(added);
 	auto [pid, path] = *added;
@@ -2295,8 +2309,8 @@ test_usd_graph_view_set_component_pose_env_local_two_parts_connected() {
 	EnvId env_id = 7;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA6, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB6, pathB] = *pathB_opt;
@@ -2393,7 +2407,7 @@ static void test_usd_graph_view_part_pose_env_local_single_part() {
 	BrickPart brick = make_brick(2, 4, BrickHeightPerPlate, red);
 
 	EnvId env_id = RootEnvId;
-	auto path_opt = add_part_with_path(g, env_id, brick);
+	auto path_opt = provision_part_with_path(g, env_id, brick);
 	assert(path_opt.has_value());
 	[[maybe_unused]] auto [ignored_pid_pose, path] = *path_opt;
 
@@ -2423,8 +2437,8 @@ static void test_usd_graph_view_part_pose_env_local_two_parts_connected() {
 	EnvId env_id = 9;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA7, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB7, pathB] = *pathB_opt;
@@ -2508,7 +2522,7 @@ static void test_usd_graph_view_env_origin_and_pose_frames() {
 	env_xf.AddTranslateOp().Set(
 	    as<pxr::GfVec3d>(MetricSystem(stage).from_m(t_world_env)));
 
-	auto path_opt = add_part_with_path(g, env_id, brick);
+	auto path_opt = provision_part_with_path(g, env_id, brick);
 	assert(path_opt.has_value());
 	[[maybe_unused]] auto [ignored_pid_view_pose, path] = *path_opt;
 
@@ -2566,8 +2580,8 @@ static void test_usd_graph_view_set_part_pose_moves_only_one_part() {
 	EnvId env_id = 62;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA_view_part, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB_view_part, pathB] = *pathB_opt;
@@ -2623,8 +2637,8 @@ static void test_usd_graph_view_set_component_pose_world() {
 	env_xf.AddTranslateOp().Set(
 	    as<pxr::GfVec3d>(MetricSystem(stage).from_m(t_world_env)));
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA_view_component, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB_view_component, pathB] = *pathB_opt;
@@ -2674,9 +2688,9 @@ static void test_usd_graph_view_connect_disconnect_and_errors() {
 	create_env_root(stage, env_id);
 	create_env_root(stage, other_env_id);
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
-	auto pathC_opt = add_part_with_path(g, other_env_id, brickC);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
+	auto pathC_opt = provision_part_with_path(g, other_env_id, brickC);
 	assert(pathA_opt.has_value() && pathB_opt.has_value() &&
 	       pathC_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA_view_conn, pathA] = *pathA_opt;
@@ -2741,9 +2755,9 @@ static void test_usd_graph_view_connect_allows_consistent_cycle_edge() {
 	EnvId env_id = 66;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
-	auto pathC_opt = add_part_with_path(g, env_id, brickC);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
+	auto pathC_opt = provision_part_with_path(g, env_id, brickC);
 	assert(pathA_opt.has_value() && pathB_opt.has_value() &&
 	       pathC_opt.has_value());
 	PartId pidA = std::get<0>(*pathA_opt);
@@ -2786,9 +2800,9 @@ static void test_usd_graph_view_connect_preserves_topology_errors() {
 	EnvId env_id = 67;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
-	auto pathC_opt = add_part_with_path(g, env_id, brickC);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
+	auto pathC_opt = provision_part_with_path(g, env_id, brickC);
 	assert(pathA_opt.has_value() && pathB_opt.has_value() &&
 	       pathC_opt.has_value());
 	PartId pidA = std::get<0>(*pathA_opt);
@@ -3027,9 +3041,9 @@ static void test_environment_membership_is_exact() {
 	G g(stage);
 	EnvId env_id = 80;
 	create_env_root(stage, env_id);
-	auto root_part = add_part_with_path(
+	auto root_part = provision_part_with_path(
 	    g, RootEnvId, make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
-	auto nested_part = add_part_with_path(
+	auto nested_part = provision_part_with_path(
 	    g, env_id, make_brick(2, 4, BrickHeightPerPlate, {0, 255, 0}));
 	assert(root_part && nested_part);
 
@@ -3062,7 +3076,7 @@ test_env_roots_changed_info_updates_world_pose_without_part_id_churn() {
 	                           {xformOpTranslate});
 
 	G g(stage);
-	auto added = add_part_with_path(
+	auto added = provision_part_with_path(
 	    g, env_id, make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
 	assert(added);
 	auto [pid, part_path] = *added;
@@ -3133,12 +3147,12 @@ static void test_meters_per_unit_refreshes_cached_pose_without_id_churn() {
 	                2.0 * new_mpu) < 1e-9);
 }
 
-static void test_managed_part_removal_preserves_unmanaged_connection_spec() {
+static void test_managed_part_release_preserves_unmanaged_connection_spec() {
 	auto stage = make_stage();
 	G g(stage);
-	auto part_a = add_part_with_path(
+	auto part_a = provision_part_with_path(
 	    g, RootEnvId, make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
-	auto part_b = add_part_with_path(
+	auto part_b = provision_part_with_path(
 	    g, RootEnvId, make_brick(2, 4, BrickHeightPerPlate, {0, 255, 0}));
 	assert(part_a && part_b);
 	pxr::SdfPath conn_path{"/World/UnmanagedPreservedConnection"};
@@ -3146,7 +3160,8 @@ static void test_managed_part_removal_preserves_unmanaged_connection_spec() {
 	                  BrickPart::StudId, part_b->second, BrickPart::HoleId, {});
 	assert(g.topology().connection_segments().size() == 1);
 
-	assert(g.remove_part(part_a->first));
+	V view{g};
+	assert(view.release_part(part_a->first));
 	assert(stage->GetPrimAtPath(conn_path));
 	assert(g.topology().connection_segments().empty());
 	assert(contains_path(g.unrealized_connection_paths(), conn_path));
@@ -3157,9 +3172,9 @@ static void test_topology_blocked_connections_retry_on_notice() {
 	{
 		auto stage = make_stage();
 		G g(stage);
-		auto part_a = add_part_with_path(
+		auto part_a = provision_part_with_path(
 		    g, RootEnvId, make_brick(2, 4, BrickHeightPerPlate, {255, 0, 0}));
-		auto part_b = add_part_with_path(
+		auto part_b = provision_part_with_path(
 		    g, RootEnvId, make_brick(2, 4, BrickHeightPerPlate, {0, 255, 0}));
 		assert(part_a && part_b);
 		TopologyView view{g};
@@ -3191,9 +3206,9 @@ static void test_topology_blocked_connections_retry_on_notice() {
 		auto stage = make_stage();
 		G g(stage);
 		BrickPart brick = make_brick(2, 4, 0, {255, 0, 0});
-		auto part_a = add_part_with_path(g, RootEnvId, brick);
-		auto part_b = add_part_with_path(g, RootEnvId, brick);
-		auto part_c = add_part_with_path(g, RootEnvId, brick);
+		auto part_a = provision_part_with_path(g, RootEnvId, brick);
+		auto part_b = provision_part_with_path(g, RootEnvId, brick);
+		auto part_c = provision_part_with_path(g, RootEnvId, brick);
 		assert(part_a && part_b && part_c);
 		TopologyView view{g};
 		auto ab = view.connect({part_a->first, BrickPart::StudId},
@@ -3243,9 +3258,11 @@ static void test_notice_sync_is_local() {
 	assert(parser_observations.contains(changed_path));
 	assert(!parser_observations.contains(sentinel_path));
 
-	assert(g.add_part(RootEnvId, brick));
+	TopologyView view{g};
+	PartProvisioner provisioner{view, EnvSelection{RootEnvId}};
+	assert(provisioner.provision_part(brick));
 	parser_observations.clear();
-	assert(g.add_part(RootEnvId, brick));
+	assert(provisioner.provision_part(brick));
 	assert(!parser_observations.contains(sentinel_path));
 }
 
@@ -3368,8 +3385,9 @@ static void test_graph_calls_are_synchronous_inside_outer_change_block() {
 
 	{
 		pxr::SdfChangeBlock outer_changes;
-		auto added_a = g.add_part(RootEnvId, brick_a);
-		auto added_b = g.add_part(RootEnvId, brick_b);
+		PartProvisioner provisioner{view, EnvSelection{RootEnvId}};
+		auto added_a = provisioner.provision_part(brick_a);
+		auto added_b = provisioner.provision_part(brick_b);
 		assert(added_a && added_b);
 		pid_a = *added_a;
 		pid_b = *added_b;
@@ -3434,8 +3452,8 @@ static void test_usd_graph_hooks_part_added_and_get_set() {
 	EnvId env_id = 42;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	auto [pidA_added, pathA] = *pathA_opt;
 	auto [pidB_added, pathB] = *pathB_opt;
@@ -3466,8 +3484,8 @@ static void test_usd_graph_hooks_connection_lifecycle() {
 	EnvId env_id = 7;
 	create_env_root(stage, env_id);
 
-	auto pathA_opt = add_part_with_path(g, env_id, brickA);
-	auto pathB_opt = add_part_with_path(g, env_id, brickB);
+	auto pathA_opt = provision_part_with_path(g, env_id, brickA);
+	auto pathB_opt = provision_part_with_path(g, env_id, brickB);
 	assert(pathA_opt.has_value() && pathB_opt.has_value());
 	[[maybe_unused]] auto [ignored_pidA8, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB8, pathB] = *pathB_opt;
@@ -3529,13 +3547,13 @@ int main() {
 	test_stronger_local_spec_rejects_graph_mutation();
 	test_resync_cross_env_connection_stays_unrealized();
 	test_resync_unrealized_connection_deleted_cleans_state();
-	test_add_part_graph_to_usd();
-	test_remove_part_no_connections_graph_api();
-	test_remove_part_unmanaged_returns_false();
-	test_part_editor_environment_and_ownership_contract();
+	test_provision_part_to_usd();
+	test_release_part_no_connections();
+	test_release_part_unmanaged_returns_not_owned();
+	test_part_provision_and_release_contract();
 	test_authored_mass_properties_roundtrip_inertia_tensor();
 	test_unrealized_helpers_for_managed_connection_only();
-	test_remove_part_with_unrealized_connection();
+	test_release_part_with_unrealized_connection();
 	test_connect_and_disconnect_realized_view_api();
 	test_connect_invalid_endpoints_returns_error();
 	test_connect_cross_env_returns_error_without_pose_changes();
@@ -3564,7 +3582,7 @@ int main() {
 	test_environment_membership_is_exact();
 	test_env_roots_changed_info_updates_world_pose_without_part_id_churn();
 	test_meters_per_unit_refreshes_cached_pose_without_id_churn();
-	test_managed_part_removal_preserves_unmanaged_connection_spec();
+	test_managed_part_release_preserves_unmanaged_connection_spec();
 	test_topology_blocked_connections_retry_on_notice();
 	test_notice_sync_is_local();
 	test_graph_calls_are_synchronous_inside_outer_change_block();
