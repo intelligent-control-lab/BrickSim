@@ -912,7 +912,7 @@ static void test_topology_view_connection_edit_capabilities() {
 	auto connected = view.connect(IR(0, 10), IR(1, 21), cs, AlignPolicy::None);
 	assert(connected);
 	assert(view.is_connected(PartId{0}, PartId{1}));
-	assert(g.connection_segments().size() == 1);
+	assert(view.connection_segments().size() == 1);
 
 	auto duplicate =
 	    view.connect(IR(0, 10), IR(1, 21), cs, AlignPolicy::MoveHoleComponent);
@@ -920,7 +920,7 @@ static void test_topology_view_connection_edit_capabilities() {
 
 	assert(view.disconnect(*connected));
 	assert(!view.is_connected(PartId{0}, PartId{1}));
-	assert(g.connection_segments().size() == 0);
+	assert(view.connection_segments().size() == 0);
 	auto missing = view.disconnect(*connected);
 	assert(!missing);
 	assert(missing.error() == DisconnectError::NoSuchConnection);
@@ -950,9 +950,9 @@ static void test_part_provision_release_contract() {
 
 	using PartWrapper = SimplePartWrapper<BrickPart>;
 	const PartWrapper *stored_stud =
-	    g.parts().find_value<PartWrapper>(*stud_pid);
+	    view.parts().find_value<PartWrapper>(*stud_pid);
 	const PartWrapper *stored_hole =
-	    g.parts().find_value<PartWrapper>(*hole_pid);
+	    view.parts().find_value<PartWrapper>(*hole_pid);
 	assert(stored_stud && stored_hole);
 	assert(stored_stud->wrapped() == stud_part);
 	assert(stored_hole->wrapped() == hole_part);
@@ -965,10 +965,10 @@ static void test_part_provision_release_contract() {
 
 	auto released = view.release_part(*stud_pid);
 	assert(released);
-	assert(!g.parts().contains(*stud_pid));
-	assert(g.parts().contains(*hole_pid));
-	assert(!g.connection_segments().contains(*connected));
-	assert(g.connection_bundles().empty());
+	assert(!view.parts().contains(*stud_pid));
+	assert(view.parts().contains(*hole_pid));
+	assert(!view.connection_segments().contains(*connected));
+	assert(view.connection_bundles().empty());
 
 	auto stale_release = view.release_part(*stud_pid);
 	assert(!stale_release);
@@ -978,7 +978,7 @@ static void test_part_provision_release_contract() {
 	assert(replacement_pid);
 	assert(*replacement_pid != *stud_pid);
 	const PartWrapper *stored_replacement =
-	    g.parts().find_value<PartWrapper>(*replacement_pid);
+	    view.parts().find_value<PartWrapper>(*replacement_pid);
 	assert(stored_replacement);
 	assert(stored_replacement->wrapped() == stud_part);
 }

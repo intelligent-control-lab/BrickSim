@@ -2,6 +2,7 @@ export module bricksim.physx.breakage_selector;
 
 import std;
 import bricksim.core.topology_types;
+import bricksim.core.topology_capabilities;
 import bricksim.physx.breakage;
 import bricksim.utils.unordered_pair;
 import bricksim.vendor;
@@ -62,11 +63,12 @@ struct ContractedGraph {
 	double max_w{-1.0};
 };
 
-ContractedGraph contract_graph(const auto &g, const BreakageSystem &sys,
+ContractedGraph contract_graph(const TopologyViewCapability auto &view,
+                               const BreakageSystem &sys,
                                const BreakageSolution &sol) {
 	auto conn_ends = [&](ConnSegId csid) -> std::tuple<int, int> {
 		ConnSegRef csref =
-		    g.connection_segments().template key_of<ConnSegRef>(csid);
+		    view.connection_segments().template key_of<ConnSegRef>(csid);
 		const auto &[stud_if_ref, hole_if_ref] = csref;
 		const auto &[stud_pid, stud_ifid] = stud_if_ref;
 		const auto &[hole_pid, hole_ifid] = hole_if_ref;
@@ -260,9 +262,9 @@ CutResult min_cut(const ContractedGraph &cg, int s, int t) {
 }
 
 export std::vector<ConnSegId>
-select_conns_to_break(const auto &g, const BreakageSystem &sys,
-                      const BreakageSolution &sol) {
-	ContractedGraph cg = contract_graph(g, sys, sol);
+select_conns_to_break(const TopologyViewCapability auto &view,
+                      const BreakageSystem &sys, const BreakageSolution &sol) {
+	ContractedGraph cg = contract_graph(view, sys, sol);
 	if (cg.n <= 1 || cg.max_w < 1.0) {
 		return {};
 	}

@@ -55,13 +55,9 @@ auto &usd_graph() {
 	return lego_world().usd_graph();
 }
 
-auto &usd_topology() {
-	return usd_graph().topology();
-}
-
 PartId usd_part_id(const PathStr &part_path) {
-	return usd_topology().parts().template key_of<PartId>(
-	    pxr::SdfPath{part_path});
+	TopologyView view{usd_graph()};
+	return view.parts().template key_of<PartId>(pxr::SdfPath{part_path});
 }
 
 std::vector<PartId> usd_part_ids(const std::vector<PathStr> &part_paths) {
@@ -74,10 +70,8 @@ std::vector<PartId> usd_part_ids(const std::vector<PathStr> &part_paths) {
 }
 
 PathStr usd_part_path(PartId pid) {
-	return usd_topology()
-	    .parts()
-	    .template key_of<pxr::SdfPath>(pid)
-	    .GetAsString();
+	TopologyView view{usd_graph()};
+	return view.parts().template key_of<pxr::SdfPath>(pid).GetAsString();
 }
 
 std::vector<PathStr> usd_part_paths(const std::vector<PartId> &part_ids) {
@@ -90,8 +84,8 @@ std::vector<PathStr> usd_part_paths(const std::vector<PartId> &part_ids) {
 }
 
 PathStr usd_conn_path(ConnSegId csid) {
-	return usd_topology()
-	    .connection_segments()
+	TopologyView view{usd_graph()};
+	return view.connection_segments()
 	    .template key_of<pxr::SdfPath>(csid)
 	    .GetAsString();
 }
@@ -132,8 +126,7 @@ export PathStr allocate_brick_part(const std::array<BrickUnit, 3> &dimensions,
 		    dimensions[0], dimensions[1], dimensions[2], env_id));
 	}
 	PartId pid = *added;
-	pxr::SdfPath path =
-	    usd_topology().parts().template key_of<pxr::SdfPath>(pid);
+	pxr::SdfPath path = view.parts().template key_of<pxr::SdfPath>(pid);
 	if (rot || pos) {
 		Transformd T_env_part = transform_from_arrays(rot, pos);
 		view.set_component_pose<Frame::EnvLocal>(pid, T_env_part);
@@ -153,19 +146,19 @@ allocate_unmanaged_brick_part(const std::array<BrickUnit, 3> &dimensions,
 
 // Deallocates one realized managed part selected by its Sdf path.
 export bool deallocate_part(const PathStr &part_path) {
-	const PartId *pid = usd_topology().parts().template find_key<PartId>(
-	    pxr::SdfPath{part_path});
+	TopologyView view{usd_graph()};
+	const PartId *pid =
+	    view.parts().template find_key<PartId>(pxr::SdfPath{part_path});
 	if (!pid) {
 		return false;
 	}
 
-	TopologyView view{usd_graph()};
 	return view.release_part(*pid).has_value();
 }
 
 export TransformTuple compute_graph_transform(const PathStr &a_path,
                                               const PathStr &b_path) {
-	auto topology_view = TopologyView{usd_topology()};
+	auto topology_view = TopologyView{usd_graph()};
 	if (auto result = topology_view.lookup_topology_transform(
 	        pxr::SdfPath{a_path}, pxr::SdfPath{b_path})) {
 		return transform_to_arrays(*result);
@@ -184,7 +177,7 @@ compute_connection_transform(const PathStr &stud_path, InterfaceId stud_if,
 	    .offset = as<Eigen::Vector2i>(offset),
 	    .yaw = to_c4(yaw),
 	};
-	auto topology_view = TopologyView{usd_topology()};
+	auto topology_view = TopologyView{usd_graph()};
 	InterfaceSpec stud_spec = topology_view.interface_spec_at(stud_ref);
 	InterfaceSpec hole_spec = topology_view.interface_spec_at(hole_ref);
 	Transformd T = seg.compute_transform(stud_spec, hole_spec);
@@ -201,7 +194,7 @@ compute_connection_local_transform(
 	    .offset = as<Eigen::Vector2i>(offset),
 	    .yaw = to_c4(yaw),
 	};
-	auto topology_view = TopologyView{usd_topology()};
+	auto topology_view = TopologyView{usd_graph()};
 	InterfaceSpec stud_spec = topology_view.interface_spec_at(stud_ref);
 	InterfaceSpec hole_spec = topology_view.interface_spec_at(hole_ref);
 	ConnectionLocalTransform T =
@@ -231,20 +224,19 @@ export PathStr create_connection(const PathStr &stud_path, InterfaceId stud_if,
 	}
 	ConnSegId csid = *connected;
 	const pxr::SdfPath &conn_path =
-	    usd_topology().connection_segments().template key_of<pxr::SdfPath>(
-	        csid);
+	    view.connection_segments().template key_of<pxr::SdfPath>(csid);
 	return conn_path.GetAsString();
 }
 
 export bool deallocate_connection(const PathStr &connection_path) {
+	TopologyView view{usd_graph()};
 	const ConnSegId *csid =
-	    usd_topology().connection_segments().template find_key<ConnSegId>(
+	    view.connection_segments().template find_key<ConnSegId>(
 	        pxr::SdfPath{connection_path});
 	if (!csid) {
 		return false;
 	}
 
-	TopologyView view{usd_graph()};
 	return view.disconnect(*csid).has_value();
 }
 
@@ -357,12 +349,12 @@ compute_structure_transforms(const nlohmann::ordered_json &json,
 export std::tuple<std::vector<PathStr>, std::vector<PathStr>>
 compute_connected_component(const PathStr &part_path) {
 	pxr::SdfPath root_path{part_path};
-	if (!usd_topology().parts().contains(root_path)) {
+	TopologyView topology_view{usd_graph()};
+	if (!topology_view.parts().contains(root_path)) {
 		return {{}, {}};
 	}
 	std::vector<PathStr> part_paths;
 	std::vector<PathStr> conn_paths;
-	auto topology_view = TopologyView{usd_topology()};
 	for (auto entry : topology_view.component_view(root_path).parts()) {
 		part_paths.emplace_back(entry.key<pxr::SdfPath>().GetAsString());
 		entry.visit([&](const auto &pw) {
@@ -376,7 +368,7 @@ compute_connected_component(const PathStr &part_path) {
 
 export bool are_parts_connected(const PathStr &part_a_path,
                                 const PathStr &part_b_path) {
-	auto topology_view = TopologyView{usd_topology()};
+	auto topology_view = TopologyView{usd_graph()};
 	return topology_view.is_connected(pxr::SdfPath{part_a_path},
 	                                  pxr::SdfPath{part_b_path});
 }
@@ -570,13 +562,14 @@ export double get_connection_utilization(const PathStr &connection_path) {
 	if (!bridge) {
 		return -1.0;
 	}
-	auto *physics_graph = lego_world().physics_graph();
+	auto *physics_graph = world.physics_graph();
 	if (!physics_graph) {
 		// If bridge exists, physics graph should also exist
 		throw std::runtime_error("Physics graph is not available");
 	}
+	TopologyView usd_view{world.usd_graph()};
 	const ConnSegId *usd_csid_ptr =
-	    usd_topology().connection_segments().template find_key<ConnSegId>(
+	    usd_view.connection_segments().template find_key<ConnSegId>(
 	        pxr::SdfPath{connection_path});
 	if (!usd_csid_ptr) {
 		// No such connection
@@ -589,7 +582,8 @@ export double get_connection_utilization(const PathStr &connection_path) {
 		// This happens on graph divergence
 		return -1.0;
 	}
-	auto *csw = physics_graph->topology().connection_segments().find_value(
+	TopologyView physics_view{physics_graph->topology()};
+	auto *csw = physics_view.connection_segments().find_value(
 	    physics_csid_ptr->value());
 	if (!csw) {
 		return -1.0;
@@ -765,11 +759,12 @@ export std::tuple<std::unordered_map<PathStr, PartId>,
 get_usd_id_mappings() {
 	std::unordered_map<PathStr, PartId> part_mapping;
 	std::unordered_map<PathStr, ConnSegId> conn_mapping;
-	usd_topology().parts().for_each([&](const auto &keys) {
+	TopologyView view{usd_graph()};
+	view.parts().for_each([&](const auto &keys) {
 		part_mapping.emplace(std::get<pxr::SdfPath>(keys).GetAsString(),
 		                     std::get<PartId>(keys));
 	});
-	for (const auto &entry : usd_topology().connection_segments().view()) {
+	for (const auto &entry : view.connection_segments().view()) {
 		conn_mapping.emplace(entry.key<pxr::SdfPath>().GetAsString(),
 		                     entry.key<ConnSegId>());
 	}
@@ -785,16 +780,14 @@ get_physx_id_mappings() {
 	}
 	std::unordered_map<PathStr, PartId> part_mapping;
 	std::unordered_map<PathStr, ConnSegId> conn_mapping;
+	TopologyView view{usd_graph()};
 	for (const auto &[physx_id, usd_id] : bridge->part_mapping().view()) {
-		part_mapping.emplace(usd_topology()
-		                         .parts()
-		                         .key_of<pxr::SdfPath>(usd_id.value())
-		                         .GetAsString(),
-		                     physx_id.value());
+		part_mapping.emplace(
+		    view.parts().key_of<pxr::SdfPath>(usd_id.value()).GetAsString(),
+		    physx_id.value());
 	}
 	for (const auto &[physx_id, usd_id] : bridge->connection_mapping().view()) {
-		conn_mapping.emplace(usd_topology()
-		                         .connection_segments()
+		conn_mapping.emplace(view.connection_segments()
 		                         .key_of<pxr::SdfPath>(usd_id.value())
 		                         .GetAsString(),
 		                     physx_id.value());

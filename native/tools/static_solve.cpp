@@ -50,14 +50,15 @@ int main(int argc, char **argv) {
 	auto [graph, mapping] = load_lego_graph(argv[1]);
 	auto topology_view = TopologyView{graph};
 	eprintln("Loaded LegoGraph with {} parts and {} connections.",
-	         graph.parts().size(), graph.connection_segments().size());
+	         topology_view.parts().size(),
+	         topology_view.connection_segments().size());
 
 	if (!mapping.parts.contains(0)) {
 		eprintln("No part with id 0 found in the mapping.");
 		return 1;
 	}
 	PartId rep_part = mapping.parts.at(0);
-	BrickPart rep_brick = graph.parts()
+	BrickPart rep_brick = topology_view.parts()
 	                          .value_of<SimplePartWrapper<BrickPart>>(rep_part)
 	                          .wrapped();
 	eprintln("Root part 0 is of size {}x{}x{}.", rep_brick.L(), rep_brick.W(),
@@ -100,8 +101,7 @@ int main(int argc, char **argv) {
 	         sys.num_contact_vertices(), sys.num_clutches());
 
 	eprintln("==== Connections ====");
-	for (typename Graph::ConnSegConstEntry cs_entry :
-	     cc_rep.connection_segments()) {
+	for (const auto &cs_entry : cc_rep.connection_segments()) {
 		ConnSegId csid = cs_entry.template key<ConnSegId>();
 		const auto &[stud_ifref, hole_ifref] =
 		    cs_entry.template key<ConnSegRef>();
@@ -133,7 +133,7 @@ int main(int argc, char **argv) {
 	double unbalanced_force = 0.0;
 	Eigen::Vector3d unbalanced_torque = Eigen::Vector3d::Zero();
 	Eigen::Vector3d root_com =
-	    graph.parts().visit(rep_part, [&](const auto &pw) {
+	    topology_view.parts().visit(rep_part, [&](const auto &pw) {
 		    const auto &part = pw.wrapped();
 		    return part.com();
 	    });
@@ -141,7 +141,7 @@ int main(int argc, char **argv) {
 		PartId pid = sys.part_ids().at(index);
 		double mass;
 		Eigen::Vector3d com;
-		graph.parts().visit(pid, [&](const auto &pw) {
+		topology_view.parts().visit(pid, [&](const auto &pw) {
 			const auto &part = pw.wrapped();
 			mass = part.mass();
 			com = part.com();

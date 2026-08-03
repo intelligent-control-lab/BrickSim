@@ -940,6 +940,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 
 	std::vector<ConnSegId> compute_breakages() {
 		std::vector<ConnSegId> result;
+		TopologyView topology_view{topology_};
 		for (const auto &[cc_id, _] : cc_index_.data()) {
 			ComponentData &cc_data = cc_index_.data_at(cc_id);
 			if (!cc_data.breakage_system || !cc_data.breakage_state) {
@@ -962,8 +963,8 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 			if (sim_time_ < cc_data.updated_at + break_cooldown_timesteps) {
 				continue;
 			}
-			std::vector<ConnSegId> to_break =
-			    select_conns_to_break(topology_, *cc_data.breakage_system, sol);
+			std::vector<ConnSegId> to_break = select_conns_to_break(
+			    topology_view, *cc_data.breakage_system, sol);
 			result.append_range(to_break);
 		}
 		return result;
@@ -1121,7 +1122,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 			    if (csref == seed.csref && conn.conn_seg == seed.conn_seg) {
 				    seed_found = true;
 			    }
-			    if (topology_.connection_segments().contains(csref)) {
+			    if (topology_view.connection_segments().contains(csref)) {
 				    return;
 			    }
 			    closure.emplace_back(csref, conn.conn_seg);

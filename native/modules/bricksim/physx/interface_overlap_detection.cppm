@@ -107,9 +107,9 @@ export struct CandidateConnection {
 
 export class InterfaceBinMap {
   public:
-	template <class G>
-	void add_part(const G &g, PartId pid, const Transformd &T_part) {
-		g.parts().visit(pid, [&](const auto &pw) {
+	void add_part(const TopologyViewCapability auto &view, PartId pid,
+	              const Transformd &T_part) {
+		view.parts().visit(pid, [&](const auto &pw) {
 			for (const auto &iface : pw.wrapped().interfaces()) {
 				bins_.insert({pid, iface, T_part});
 			}
