@@ -105,7 +105,7 @@ class EnvTestView : public TopologyView<G> {
   public:
 	explicit EnvTestView(G &g, std::vector<PartId> env_parts,
 	                     std::vector<ConnSegId> env_conns)
-	    : TopologyView<G>{g}, env_parts_{std::move(env_parts)},
+	    : TopologyView{g}, env_parts_{std::move(env_parts)},
 	      env_conns_{std::move(env_conns)} {}
 
 	std::generator<PartId> parts_in_env(this const EnvTestView self,

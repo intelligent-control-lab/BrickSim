@@ -66,7 +66,6 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 	using PartTypeList = type_list<Ps...>;
 	using PartAuthorList = type_list<PAs...>;
 	using PartParserList = type_list<PPs...>;
-	using Self = UsdPhysicsBridge<PartTypeList, PartAuthorList, PartParserList>;
 
 	class Hooks;
 	using PhysicsGraph = PhysicsLegoGraph<PartTypeList, Hooks>;
@@ -79,15 +78,15 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 
 	class Hooks {
 	  private:
-		Self *owner_;
-		explicit Hooks(Self *owner) : owner_(owner) {}
+		UsdPhysicsBridge *owner_;
+		explicit Hooks(UsdPhysicsBridge *owner) : owner_(owner) {}
 		~Hooks() = default;
 		Hooks(const Hooks &) = delete;
 		Hooks &operator=(const Hooks &) = delete;
 		Hooks(Hooks &&) = delete;
 		Hooks &operator=(Hooks &&) = delete;
 
-		friend Self;
+		friend UsdPhysicsBridge;
 		friend PhysicsGraph;
 		friend UsdGraph::TopologyGraph;
 
@@ -201,12 +200,12 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		usd_graph_->set_hooks(&hooks_);
 		physx_obj_sub_ = omni_px_->subscribeObjectChangeNotifications({
 		    // Thead safety: called on USD/Kit thread
-		    .objectCreationNotifyFn =
-		        std::bind_front(&Self::on_object_creation_notify, this),
-		    .objectDestructionNotifyFn =
-		        std::bind_front(&Self::on_object_destruction_notify, this),
-		    .allObjectsDestructionNotifyFn =
-		        std::bind_front(&Self::on_all_objects_destruction_notify, this),
+		    .objectCreationNotifyFn = std::bind_front(
+		        &UsdPhysicsBridge::on_object_creation_notify, this),
+		    .objectDestructionNotifyFn = std::bind_front(
+		        &UsdPhysicsBridge::on_object_destruction_notify, this),
+		    .allObjectsDestructionNotifyFn = std::bind_front(
+		        &UsdPhysicsBridge::on_all_objects_destruction_notify, this),
 		    .userData = nullptr,
 		    .stopCallbackWhenSimStopped = false,
 		});

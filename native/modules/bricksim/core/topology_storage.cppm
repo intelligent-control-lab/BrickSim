@@ -59,7 +59,7 @@ export template <class T> struct SimpleWrapper {
 
 	template <class... Args>
 	    requires(std::constructible_from<T, Args...> &&
-	             (!std::same_as<std::remove_cvref_t<Args>, SimpleWrapper<T>> &&
+	             (!std::same_as<std::remove_cvref_t<Args>, SimpleWrapper> &&
 	              ...))
 	explicit constexpr SimpleWrapper(Args &&...args)
 	    : wrapped_(std::forward<Args>(args)...) {}

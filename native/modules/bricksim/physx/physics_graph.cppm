@@ -58,7 +58,7 @@ export struct PhysicsConnectionSegmentWrapper
     : SimpleWrapper<ConnectionSegment> {
 	template <class... Args>
 	explicit PhysicsConnectionSegmentWrapper(Args &&...args)
-	    : SimpleWrapper<ConnectionSegment>(std::forward<Args>(args)...) {}
+	    : SimpleWrapper(std::forward<Args>(args)...) {}
 
 	double utilization() const {
 		return utilization_;
@@ -151,8 +151,6 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 	class TopologyHooks;
 
   public:
-	using Self = PhysicsLegoGraph<type_list<Ps...>, Hooks>;
-
 	using TopologyGraph =
 	    LegoGraph<type_list<Ps...>, PhysicsPartWrapper,
 	              type_list<physx::PxRigidDynamic *>,
@@ -219,7 +217,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 		}
 
 	  public:
-		TopologyHooks(Self *owner)
+		TopologyHooks(PhysicsLegoGraph *owner)
 		    : shape_mapping_{owner->shape_mapping_},
 		      cc_index_{owner->cc_index_},
 		      constraint_scheduler_{owner->constraint_scheduler_},
@@ -344,7 +342,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 	class PhysxBinding : private PxSimulationFilterPatch,
 	                     private PxSimulationEventPatch {
 	  public:
-		explicit PhysxBinding(Self *owner, physx::PxScene *px_scene)
+		explicit PhysxBinding(PhysicsLegoGraph *owner, physx::PxScene *px_scene)
 		    : PxSimulationFilterPatch{px_scene},
 		      PxSimulationEventPatch{px_scene}, metrics_{owner->metrics_},
 		      shape_map_{owner->shape_mapping_.committed_view()},

@@ -1264,7 +1264,7 @@ class TopologyView<G>
   private:
 	G *g_;
 
-	friend class PartProvisioner<TopologyView<G>, EnvSelection>;
+	friend class PartProvisioner<TopologyView, EnvSelection>;
 };
 
 // The environment selection binds part-provisioning scope once.

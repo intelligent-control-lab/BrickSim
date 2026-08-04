@@ -922,7 +922,7 @@ class TopologyView<G> : public TopologyViewDefaults<TopologyView<G>> {
 
 	friend class TopologyViewDefaults<TopologyView>;
 	friend class DefaultComponentView<TopologyView>;
-	friend class PartProvisioner<TopologyView<G>, AllSelection>;
+	friend class PartProvisioner<TopologyView, AllSelection>;
 };
 
 // Provision is available when the graph needs no caller-supplied part key and

@@ -35,7 +35,6 @@ class LegoWorld<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 	using PartTypeList = type_list<Ps...>;
 	using PartAuthorList = type_list<PAs...>;
 	using PartParserList = type_list<PPs...>;
-	using Self = LegoWorld<PartTypeList, PartAuthorList, PartParserList>;
 
 	using Bridge =
 	    UsdPhysicsBridge<PartTypeList, PartAuthorList, PartParserList>;
@@ -52,22 +51,23 @@ class LegoWorld<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		// Register Omni PhysX callbacks
 		physx_obj_sub_ = omni_px_->subscribeObjectChangeNotifications({
 		    .objectCreationNotifyFn =
-		        std::bind_front(&Self::on_object_creation_notify, this),
+		        std::bind_front(&LegoWorld::on_object_creation_notify, this),
 		    .objectDestructionNotifyFn = nullptr,
-		    .allObjectsDestructionNotifyFn =
-		        std::bind_front(&Self::on_all_objects_destruction_notify, this),
+		    .allObjectsDestructionNotifyFn = std::bind_front(
+		        &LegoWorld::on_all_objects_destruction_notify, this),
 		    .userData = nullptr,
 		    .stopCallbackWhenSimStopped = false,
 		});
 		physx_prestep_sub_ = omni_px_->subscribePhysicsOnStepEvents(
 		    true, 0,
 		    [](float elapsedTime, void *userData) {
-			    static_cast<Self *>(userData)->on_physics_prestep(elapsedTime);
+			    static_cast<LegoWorld *>(userData)->on_physics_prestep(
+			        elapsedTime);
 		    },
 		    this);
 		physx_events_sub_ = omni_px_->subscribePhysicsSimulationEvents(
 		    [](omni::physx::SimulationStatusEvent eventStatus, void *userData) {
-			    static_cast<Self *>(userData)->on_physics_simulation_event(
+			    static_cast<LegoWorld *>(userData)->on_physics_simulation_event(
 			        eventStatus);
 		    },
 		    this);
