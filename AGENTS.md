@@ -20,11 +20,12 @@ This project is written in C++26 (with modules) and Python 3.11. The project is 
 
 ### C++ workflow
 You need this only when you modify the C++ code.
-- `pixi run build-native` to build the native extension. **This is time-consuming. Only run it when you're ready to commit!**
-- `pixi run test-native-release` to run native tests in release mode. **This is time-consuming. Only run it when you're ready to commit!**
+- Building & testing are very time-consuming. You're allowed to run the following commands ONLY when the user explicitly asks:
+   - `pixi run build-native` to build the native extension.
+   - `pixi run test-native-release` to run native tests in release mode.
+- NEVER run `pixi run build-native-debug`, `pixi run test-native-debug`, or `pixi run lint-native`. Debug build is optional. C++ linting is extremely slow.
 - `pixi run format-native` to format the C++ code using clang-format. This is fast.
 - Regression tests must reproduce the observed behavior through the relevant runtime path; do not add tests that merely restate the edited file contents or assert the planned fix.
-- Do NOT run `pixi run build-native-debug`, `pixi run test-native-debug`, or `pixi run lint-native` unless explicitly instructed by the user. Debug build is optional. C++ linting is extremely slow.
 
 ## Coding Style
 These rules are non-negotiable. Enforce them strictly and always check for violations after writing code.
@@ -48,12 +49,13 @@ These rules are non-negotiable. Enforce them strictly and always check for viola
    - Optimize names for readability at the call site.
    - Avoid vague names and unnecessary abbreviations.
 - Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) style when making Git commits.
-- You are prohibited to write separate helper functions unless such function is needed at least 3 times. If you write any kind of helper function, the following checklist MUST be followed exactly:
+- You are prohibited to write separate helper functions unless such function is needed at least 3 times, or the function has clear and well-defined boundary and has substantial amount of code. If you write any kind of helper function, the following checklist MUST be followed exactly:
    - Define clear scope and abstraction for the helper function.
    - Write clear documentation for it.
    - Put it in existing utils module (preferred) or a new utils module (you MUST provide convincing justification), unless it is absolutely limited to current file.
 - Do not refer to host paths, including in code, comments, and documentation. Use relative paths within the repository to ensure portability, or clearly indicate that a path is an example and should be replaced.
 - Do not mention word `BrickSim` in any documentation unless absolutely needed. Documentations must be kept concise and should NOT contain ANY redundant wording.
+- When modifying or refactoring code, you must examine existing comments carefully. Unless it's redundant or outdated, you must NOT omit, skip, or delete any existing comment.
 
 ### Python Specific Rules
 - Do not use `typing.Any`, `typing.cast`, or `getattr` to bypass type checking. Add precise types, protocols, or local stubs instead. However, do not over-engineer types in sacrifice of performance.
