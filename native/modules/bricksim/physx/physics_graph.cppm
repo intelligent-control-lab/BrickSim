@@ -65,7 +65,7 @@ export struct PhysicsConnectionSegmentWrapper
 	}
 
   private:
-	template <class, class> friend class PhysicsLegoGraph;
+	template <class, class> friend class PhysicsGraph;
 
 	double utilization_{-1.0};
 };
@@ -143,10 +143,10 @@ export struct PhysicsStepProfiling {
 	}
 };
 
-export template <class Ps, class Hooks> class PhysicsLegoGraph;
+export template <class Ps, class Hooks> class PhysicsGraph;
 
 export template <PartLike... Ps, class Hooks>
-class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
+class PhysicsGraph<type_list<Ps...>, Hooks> {
   private:
 	class TopologyHooks;
 
@@ -217,7 +217,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 		}
 
 	  public:
-		TopologyHooks(PhysicsLegoGraph *owner)
+		TopologyHooks(PhysicsGraph *owner)
 		    : shape_mapping_{owner->shape_mapping_},
 		      cc_index_{owner->cc_index_},
 		      constraint_scheduler_{owner->constraint_scheduler_},
@@ -342,7 +342,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 	class PhysxBinding : private PxSimulationFilterPatch,
 	                     private PxSimulationEventPatch {
 	  public:
-		explicit PhysxBinding(PhysicsLegoGraph *owner, physx::PxScene *px_scene)
+		explicit PhysxBinding(PhysicsGraph *owner, physx::PxScene *px_scene)
 		    : PxSimulationFilterPatch{px_scene},
 		      PxSimulationEventPatch{px_scene}, metrics_{owner->metrics_},
 		      shape_map_{owner->shape_mapping_.committed_view()},
@@ -645,32 +645,32 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 	};
 
   public:
-	explicit PhysicsLegoGraph(const MetricSystem &metrics, physx::PxPhysics *px,
-	                          Hooks *hooks = nullptr,
-	                          AssemblyThresholds assembly_thresholds = {},
-	                          BreakageThresholds breakage_thresholds = {},
-	                          bool collect_assembly_debug_info = true)
+	explicit PhysicsGraph(const MetricSystem &metrics, physx::PxPhysics *px,
+	                      Hooks *hooks = nullptr,
+	                      AssemblyThresholds assembly_thresholds = {},
+	                      BreakageThresholds breakage_thresholds = {},
+	                      bool collect_assembly_debug_info = true)
 	    : metrics_{metrics}, px_{px}, hooks_{hooks},
 	      collect_assembly_debug_info_{collect_assembly_debug_info},
 	      topology_{}, assembly_checker_{assembly_thresholds},
 	      breakage_checker_{breakage_thresholds},
 	      shape_mapping_{ConstTopologyGraphView{topology_}},
 	      constraint_scheduler_{
-	          std::bind_front(&PhysicsLegoGraph::create_constraint, this),
-	          std::bind_front(&PhysicsLegoGraph::release_constraint, this)},
+	          std::bind_front(&PhysicsGraph::create_constraint, this),
+	          std::bind_front(&PhysicsGraph::release_constraint, this)},
 	      topology_hooks_{this} {
 		topology_.set_hooks(&topology_hooks_);
 	}
-	~PhysicsLegoGraph() {
+	~PhysicsGraph() {
 		unbind_physx_scene();
 
 		// Release constraints
 		constraint_scheduler_.clear();
 	}
-	PhysicsLegoGraph(const PhysicsLegoGraph &) = delete;
-	PhysicsLegoGraph &operator=(const PhysicsLegoGraph &) = delete;
-	PhysicsLegoGraph(PhysicsLegoGraph &&) = delete;
-	PhysicsLegoGraph &operator=(PhysicsLegoGraph &&) = delete;
+	PhysicsGraph(const PhysicsGraph &) = delete;
+	PhysicsGraph &operator=(const PhysicsGraph &) = delete;
+	PhysicsGraph(PhysicsGraph &&) = delete;
+	PhysicsGraph &operator=(PhysicsGraph &&) = delete;
 
 	TopologyGraph &topology() {
 		return topology_;
@@ -711,10 +711,9 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 		parts_to_validate_.clear();
 		shape_mapping_.commit();
 		prepare_rigid_info_map();
-		cc_index_.commit(
-		    ConstTopologyGraphView{topology_},
-		    std::bind_front(&PhysicsLegoGraph::build_cc_data, this),
-		    std::bind_front(&PhysicsLegoGraph::update_cc_data, this));
+		cc_index_.commit(ConstTopologyGraphView{topology_},
+		                 std::bind_front(&PhysicsGraph::build_cc_data, this),
+		                 std::bind_front(&PhysicsGraph::update_cc_data, this));
 		constraint_scheduler_.commit(ConstTopologyGraphView{topology_},
 		                             ConstraintSchedulingPolicy{});
 		filtering_reset_.commit(ConstTopologyGraphView{topology_});
@@ -850,14 +849,14 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 		});
 		double px_mass = actor->getMass();
 		if (px_mass <= 0.0 || std::abs(px_mass - mass) > 1e-6) {
-			log_error("PhysicsLegoGraph::validate_part_actor: mass mismatch "
+			log_error("PhysicsGraph::validate_part_actor: mass mismatch "
 			          "for {} (expected {:.6e}, got {:.6e})",
 			          pid, mass, px_mass);
 		}
 		physx::PxTransform Tcm = actor->getCMassLocalPose();
 		Eigen::Vector3d px_com = as<Eigen::Vector3d>(Tcm.p);
 		if ((px_com - com).norm() > 1e-6) {
-			log_error("PhysicsLegoGraph::validate_part_actor: center of mass "
+			log_error("PhysicsGraph::validate_part_actor: center of mass "
 			          "mismatch for {} (expected {:.6e}, got {:.6e})",
 			          pid, com, px_com);
 		}
@@ -869,7 +868,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 		physx::PxMat33 I_actor = R * I_mass * R.getTranspose();
 		Eigen::Matrix3d px_inertia_tensor = as<Eigen::Matrix3d>(I_actor);
 		if ((px_inertia_tensor - inertia_tensor).norm() > 1e-6) {
-			log_error("PhysicsLegoGraph::validate_part_actor: inertia tensor "
+			log_error("PhysicsGraph::validate_part_actor: inertia tensor "
 			          "mismatch for {} (expected {:.6e}, got {:.6e})",
 			          pid, inertia_tensor, px_inertia_tensor);
 		}
@@ -1050,7 +1049,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 			    reinterpret_cast<const WeldConstraintData *>(
 			        constraint->getExternalReference(typeID));
 			if (!weld_data || typeID != kWeldConstraintExtID) {
-				log_error("PhysicsLegoGraph::populate_rigid_info_map: "
+				log_error("PhysicsGraph::populate_rigid_info_map: "
 				          "unexpected constraint external reference");
 				continue;
 			}
@@ -1058,14 +1057,14 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 			physx::PxRigidActor *actor_b = nullptr;
 			constraint->getActors(actor_a, actor_b);
 			if (!actor_a || !actor_b) {
-				log_error("PhysicsLegoGraph::populate_rigid_info_map: "
+				log_error("PhysicsGraph::populate_rigid_info_map: "
 				          "constraint has null actors");
 				continue;
 			}
 			physx::PxRigidDynamic *rb_a = actor_a->is<physx::PxRigidDynamic>();
 			physx::PxRigidDynamic *rb_b = actor_b->is<physx::PxRigidDynamic>();
 			if (!rb_a || !rb_b) {
-				log_error("PhysicsLegoGraph::populate_rigid_info_map: "
+				log_error("PhysicsGraph::populate_rigid_info_map: "
 				          "constraint actors are not RigidDynamic");
 				continue;
 			}
@@ -1126,7 +1125,7 @@ class PhysicsLegoGraph<type_list<Ps...>, Hooks> {
 			    closure.emplace_back(csref, conn.conn_seg);
 		    });
 		if (!seed_found) {
-			log_error("PhysicsLegoGraph::compute_assembly_closure: seed "
+			log_error("PhysicsGraph::compute_assembly_closure: seed "
 			          "connection not found in induced connection closure");
 			return {};
 		}

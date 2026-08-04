@@ -45,7 +45,7 @@ struct TestHooks {
 	}
 };
 
-using TestGraph = PhysicsLegoGraph<type_list<BrickPart>, TestHooks>;
+using TestGraph = PhysicsGraph<type_list<BrickPart>, TestHooks>;
 using TopologyGraph = TestGraph::TopologyGraph;
 
 static_assert(TestGraph::HasOnAssembledHook);

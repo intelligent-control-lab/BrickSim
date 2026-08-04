@@ -68,7 +68,7 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 	using PartParserList = type_list<PPs...>;
 
 	class Hooks;
-	using PhysicsGraph = PhysicsLegoGraph<PartTypeList, Hooks>;
+	using PhysicsGraph = bricksim::PhysicsGraph<PartTypeList, Hooks>;
 	using UsdGraph =
 	    bricksim::UsdGraph<PartTypeList, PartAuthorList, PartParserList, Hooks>;
 	using PhysicsPartId = TypedId<struct PhysicsPartTag, PartId>;

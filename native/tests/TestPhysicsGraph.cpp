@@ -52,7 +52,7 @@ struct TestHooks {
 	}
 };
 
-using TestGraph = PhysicsLegoGraph<type_list<BrickPart>, TestHooks>;
+using TestGraph = PhysicsGraph<type_list<BrickPart>, TestHooks>;
 using TopologyGraph = TestGraph::TopologyGraph;
 using TestBridge =
     UsdPhysicsBridge<PartList<BrickPart>, type_list<PrototypeBrickAuthor>,
@@ -67,7 +67,7 @@ static_assert(
 
 namespace {
 
-// Minimal PhysX world for exercising PhysicsLegoGraph at runtime.
+// Minimal PhysX world for exercising PhysicsGraph at runtime.
 struct PhysxEnv {
 	physx::PxDefaultAllocator allocator{};
 	physx::PxDefaultErrorCallback error_callback{};
@@ -191,7 +191,7 @@ static physx::PxRigidDynamic *create_brick_actor(PhysxEnv &env,
 	return actor;
 }
 
-// Fixture that wires up a PhysicsLegoGraph with two BrickPart nodes
+// Fixture that wires up a PhysicsGraph with two BrickPart nodes
 // backed by PhysX actors and shapes, and a single connection segment.
 struct PhysicsGraphFixture {
 	PhysxEnv env;
