@@ -705,7 +705,7 @@ export struct AssemblyDebugInfo {
 	}
 
 	static std::optional<AssemblyDebugInfo>
-	from(const PhysicsAssemblyDebugInfo &info) {
+	from(const AssemblyDetectionDebugInfo &info) {
 		const auto &[stud_ref, hole_ref] = info.csref;
 		const auto &[stud_pid, stud_if] = stud_ref;
 		const auto &[hole_pid, hole_if] = hole_ref;
@@ -715,21 +715,21 @@ export struct AssemblyDebugInfo {
 			return std::nullopt;
 		}
 		return AssemblyDebugInfo{
-		    .accepted = info.accepted,
-		    .relative_distance = info.relative_distance,
-		    .tilt = info.tilt,
-		    .projected_force = info.projected_force,
-		    .yaw_error = info.yaw_error,
-		    .position_error = info.position_error,
+		    .accepted = info.check.accepted,
+		    .relative_distance = info.check.relative_distance,
+		    .tilt = info.check.tilt,
+		    .projected_force = info.check.projected_force,
+		    .yaw_error = info.check.yaw_error,
+		    .position_error = info.check.position_error,
 		    .grid_pos =
 		        {
-		            info.grid_pos(0),
-		            info.grid_pos(1),
+		            info.check.grid_pos(0),
+		            info.check.grid_pos(1),
 		        },
 		    .grid_pos_snapped =
 		        {
-		            info.grid_pos_snapped(0),
-		            info.grid_pos_snapped(1),
+		            info.check.grid_pos_snapped(0),
+		            info.check.grid_pos_snapped(1),
 		        },
 		    .stud_path = *stud_path_opt,
 		    .stud_interface = stud_if,

@@ -2,6 +2,7 @@ export module bricksim.physx.assembly;
 
 import std;
 import bricksim.core.parts;
+import bricksim.core.topology_types;
 import bricksim.core.units;
 import bricksim.core.connections;
 import bricksim.utils.transforms;
@@ -42,6 +43,11 @@ export struct AssemblyDebugInfo {
 	double position_error;
 	Eigen::Vector2d grid_pos;
 	Eigen::Vector2i grid_pos_snapped;
+};
+
+export struct AssemblyDetectionDebugInfo {
+	ConnSegRef csref;
+	AssemblyDebugInfo check;
 };
 
 export class AssemblyChecker {

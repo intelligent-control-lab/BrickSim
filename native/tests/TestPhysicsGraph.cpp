@@ -6,8 +6,10 @@ import bricksim.core.topology_types;
 import bricksim.core.connection_bundles;
 import bricksim.core.connections;
 import bricksim.core.env_capabilities;
+import bricksim.physx.assembly;
 import bricksim.physx.breakage;
 import bricksim.physx.shape_mapping;
+import bricksim.physx.physics_graph_storage;
 import bricksim.physx.physics_graph;
 import bricksim.physx.scene_binding;
 import bricksim.usd.author;
@@ -416,9 +418,13 @@ struct ContactPayload {
 	physx::PxContactPatch patch{};
 	physx::PxReal impulses[1]{};
 	physx::PxContactPair pair{};
-	std::array<std::uint8_t, sizeof(physx::PxContactPairIndex) +
-	                             sizeof(physx::PxContactPairPose)>
-	    extra{};
+	alignas(std::max({alignof(physx::PxContactPairIndex),
+	                  alignof(physx::PxContactPairVelocity),
+	                  alignof(physx::PxContactPairPose)}))
+	    std::array<std::uint8_t,
+	               sizeof(physx::PxContactPairIndex) +
+	                   std::max(sizeof(physx::PxContactPairVelocity),
+	                            sizeof(physx::PxContactPairPose))> extra{};
 	physx::PxContactPairHeader header{};
 };
 
@@ -444,7 +450,8 @@ static void make_contact_payload(ContactPayload &p, PhysicsGraphFixture &fx,
 	p.header.actors[0] = fx.actorA;
 	p.header.actors[1] = fx.actorB;
 	p.header.extraDataStream = p.extra.data();
-	p.header.extraDataStreamSize = static_cast<physx::PxU16>(p.extra.size());
+	p.header.extraDataStreamSize = static_cast<physx::PxU16>(
+	    sizeof(physx::PxContactPairIndex) + sizeof(physx::PxContactPairPose));
 	p.header.flags = {};
 	p.header.nbPairs = 1;
 	p.header.pairs = &p.pair;
@@ -470,8 +477,9 @@ static void make_contact_payload(ContactPayload &p, PhysicsGraphFixture &fx,
 	}
 }
 
-// Exercise PhysxBinding::onContact branches, including both the early-exit
-// paths and the successful assembly detection path feeding the hooks + graph.
+// Exercise AssemblyContactCallbacks::onContact branches, including both the
+// early-exit paths and the successful assembly detection path feeding the
+// hooks + graph.
 static void test_event_callback_onContact() {
 	// Case 1: header flags mark removed actor => early return.
 	{
@@ -599,6 +607,10 @@ static void test_event_callback_onContact() {
 		fx.graph.do_post_step();
 		assert(fx.hooks.assembled_events.size() == 1);
 		const auto &evt = fx.hooks.assembled_events[0];
+		std::vector<AssemblyDetectionDebugInfo> debug_infos =
+		    fx.graph.get_assembly_debug_infos();
+		assert(debug_infos.size() == 1);
+		assert(debug_infos[0].csref == evt.csref);
 
 		// Exactly one connection segment should now exist in the topology.
 		const auto &conn_segs = fx.graph.topology().connection_segments();
@@ -623,6 +635,115 @@ static void test_event_callback_onContact() {
 		assert(fx.hooks.assembled_events.size() == 1);
 		assert(fx.graph.topology().connection_segments().size() == 1);
 	}
+
+	// Case 5: changing the graph-owned debug setting after scene binding
+	// disables diagnostics without disabling assembly. Changing it during a
+	// simulation step is rejected so one frame cannot contain partial output.
+	{
+		PhysicsGraphFixture fx(/*create_initial_connection=*/false);
+		assert(fx.graph.collect_assembly_debug_info());
+		fx.graph.set_collect_assembly_debug_info(false);
+		assert(!fx.graph.collect_assembly_debug_info());
+
+		fx.graph.do_pre_step();
+		bool mutation_rejected = false;
+		try {
+			fx.graph.set_collect_assembly_debug_info(true);
+		} catch (const std::runtime_error &) {
+			mutation_rejected = true;
+		}
+		assert(mutation_rejected);
+		assert(!fx.graph.collect_assembly_debug_info());
+
+		fx.env.scene->simulate(1.0f / 60.0f);
+		fx.env.scene->fetchResults(true);
+
+		physx::PxSimulationEventCallback *cb_base =
+		    fx.env.scene->getSimulationEventCallback();
+		assert(cb_base != nullptr);
+		auto *proxy = dynamic_cast<PxSimulationEventPatch *>(cb_base);
+		assert(proxy != nullptr);
+
+		physx::PxTransform poseStud(physx::PxVec3(0.0f, 0.0f, 0.0f));
+		physx::PxTransform poseHole(physx::PxVec3(
+		    0.0f, 0.0f,
+		    static_cast<float>(BrickHeightPerPlate * PlateUnitHeight)));
+
+		ContactPayload payload{};
+		make_contact_payload(payload, fx, fx.studShapeA, fx.holeShapeB,
+		                     poseStud, poseHole, /*set_impulse=*/true,
+		                     physx::PxVec3(0, 0, -1));
+		proxy->onContact(payload.header, &payload.pair, 1);
+
+		fx.graph.do_post_step();
+		assert(fx.hooks.assembled_events.size() == 1);
+		assert(fx.graph.topology().connection_segments().size() == 1);
+		assert(fx.graph.get_assembly_debug_infos().empty());
+
+		fx.graph.set_collect_assembly_debug_info(true);
+		assert(fx.graph.collect_assembly_debug_info());
+	}
+}
+
+// Assembly eligibility is callback policy: item sets without event poses and
+// unusable contact pairs must not enter assembly detection or mutate the graph.
+static void test_event_callback_filters_assembly_inputs() {
+	PhysicsGraphFixture fx(/*create_initial_connection=*/false);
+	fx.graph.do_pre_step();
+
+	fx.env.scene->simulate(1.0f / 60.0f);
+	fx.env.scene->fetchResults(true);
+
+	physx::PxSimulationEventCallback *callback_base =
+	    fx.env.scene->getSimulationEventCallback();
+	assert(callback_base != nullptr);
+	auto *callback = dynamic_cast<PxSimulationEventPatch *>(callback_base);
+	assert(callback != nullptr);
+
+	physx::PxTransform stud_pose_px(physx::PxVec3(0.0f, 0.0f, 0.0f));
+	physx::PxTransform hole_pose_px(physx::PxVec3(
+	    0.0f, 0.0f, static_cast<float>(BrickHeightPerPlate * PlateUnitHeight)));
+
+	ContactPayload payload{};
+	make_contact_payload(payload, fx, fx.studShapeA, fx.holeShapeB,
+	                     stud_pose_px, hole_pose_px, /*set_impulse=*/true,
+	                     physx::PxVec3(0, 0, -1));
+	auto *velocity_item = reinterpret_cast<physx::PxContactPairVelocity *>(
+	    payload.extra.data() + sizeof(physx::PxContactPairIndex));
+	velocity_item->type =
+	    physx::PxContactPairExtraDataType::ePRE_SOLVER_VELOCITY;
+	payload.header.extraDataStreamSize =
+	    static_cast<physx::PxU16>(sizeof(physx::PxContactPairIndex) +
+	                              sizeof(physx::PxContactPairVelocity));
+	callback->onContact(payload.header, &payload.pair, 1);
+
+	make_contact_payload(payload, fx, fx.studShapeA, fx.holeShapeB,
+	                     stud_pose_px, hole_pose_px, /*set_impulse=*/true,
+	                     physx::PxVec3(0, 0, -1));
+	payload.pair.flags |= physx::PxContactPairFlag::eREMOVED_SHAPE_0;
+	callback->onContact(payload.header, &payload.pair, 1);
+
+	make_contact_payload(payload, fx, fx.studShapeA, fx.holeShapeB,
+	                     stud_pose_px, hole_pose_px, /*set_impulse=*/true,
+	                     physx::PxVec3(0, 0, -1));
+	payload.pair.flags |= physx::PxContactPairFlag::eREMOVED_SHAPE_1;
+	callback->onContact(payload.header, &payload.pair, 1);
+
+	make_contact_payload(payload, fx, fx.studShapeA, fx.holeShapeB,
+	                     stud_pose_px, hole_pose_px, /*set_impulse=*/true,
+	                     physx::PxVec3(0, 0, -1));
+	payload.pair.flags.clear(physx::PxContactPairFlag::eINTERNAL_HAS_IMPULSES);
+	callback->onContact(payload.header, &payload.pair, 1);
+
+	make_contact_payload(payload, fx, fx.studShapeA, fx.holeShapeB,
+	                     stud_pose_px, hole_pose_px, /*set_impulse=*/true,
+	                     physx::PxVec3(0, 0, -1));
+	payload.pair.contactPatches = nullptr;
+	callback->onContact(payload.header, &payload.pair, 1);
+
+	fx.graph.do_post_step();
+	assert(fx.hooks.assembled_events.empty());
+	assert(fx.graph.topology().connection_segments().size() == 0);
 }
 
 // A physics removal closes a USD writeback block. Its deferred self-notice may
@@ -743,6 +864,7 @@ int main() {
 	test_topology_and_constraints();
 	test_filter_callback_pairFound();
 	test_event_callback_onContact();
+	test_event_callback_filters_assembly_inputs();
 	test_removal_writeback_binds_retried_usd_connection();
 	return 0;
 }

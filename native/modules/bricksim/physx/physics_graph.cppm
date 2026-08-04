@@ -14,14 +14,15 @@ import bricksim.physx.interface_overlap_detection;
 import bricksim.physx.constraint_scheduler;
 import bricksim.physx.filtering_reset;
 import bricksim.physx.shape_mapping;
+import bricksim.physx.physics_graph_storage;
 import bricksim.physx.weld_constraint;
 import bricksim.physx.scene_binding;
+import bricksim.physx.contact_callbacks;
 import bricksim.physx.breakage;
 import bricksim.physx.breakage_selector;
 import bricksim.utils.type_list;
 import bricksim.utils.transforms;
 import bricksim.utils.conversions;
-import bricksim.utils.unordered_pair;
 import bricksim.utils.metric_system;
 import bricksim.utils.eigen_format;
 import bricksim.utils.logging;
@@ -30,64 +31,6 @@ import bricksim.vendor;
 namespace bricksim {
 
 constexpr bool EnableBreakage = true;
-
-struct PendingAssembly {
-	ConnSegRef csref;
-	ConnectionSegment conn_seg;
-};
-struct PendingDisassembly {
-	ConnSegId csid;
-};
-
-export template <PartLike P> struct PhysicsPartWrapper : SimplePartWrapper<P> {
-	template <class... Args>
-	explicit PhysicsPartWrapper(
-	    std::vector<InterfaceShapePair> interface_shapes, Args &&...args)
-	    : SimplePartWrapper<P>(std::forward<Args>(args)...),
-	      interface_shapes_{std::move(interface_shapes)} {}
-
-	std::span<const InterfaceShapePair> interface_shapes() const {
-		return interface_shapes_;
-	}
-
-  private:
-	std::vector<InterfaceShapePair> interface_shapes_;
-};
-
-export struct PhysicsConnectionSegmentWrapper
-    : SimpleWrapper<ConnectionSegment> {
-	template <class... Args>
-	explicit PhysicsConnectionSegmentWrapper(Args &&...args)
-	    : SimpleWrapper(std::forward<Args>(args)...) {}
-
-	double utilization() const {
-		return utilization_;
-	}
-
-  private:
-	template <class, class> friend class PhysicsGraph;
-
-	double utilization_{-1.0};
-};
-
-export using PhysicsConnectionBundleWrapper = SimpleWrapper<ConnectionBundle>;
-
-using ContactExclusionPair = UnorderedPair<ActorShapePair>;
-using ContactExclusionPairHash =
-    typename ContactExclusionPair::Hasher<ActorShapePairHash>;
-using ContactExclusionSet =
-    std::unordered_set<ContactExclusionPair, ContactExclusionPairHash>;
-
-struct ComponentData {
-	PartId representative;
-	std::unique_ptr<BreakageSystem> breakage_system;
-	std::unique_ptr<BreakageState> breakage_state;
-	std::int64_t updated_at{};
-};
-
-export struct PhysicsAssemblyDebugInfo : AssemblyDebugInfo {
-	ConnSegRef csref;
-};
 
 using PartValidationQueue = std::unordered_set<PartId>;
 
@@ -174,9 +117,6 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	                        std::function<physx::PxConstraint *(
 	                            PartId, PartId, const Transformd &)>,
 	                        std::function<void(physx::PxConstraint *)>>;
-	using PhysicsComponentIndex =
-	    ComponentIndex<type_list<PartId, physx::PxRigidDynamic *>,
-	                   ComponentData>;
 	using PhysicsShapeMapping = ShapeMapping<ConstTopologyGraphView>;
 
 	static constexpr bool HasOnAssembledHook =
@@ -203,7 +143,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 
 		// Reference to owner's fields
 		PhysicsShapeMapping &shape_mapping_;
-		PhysicsComponentIndex &cc_index_;
+		PhysicsComponentIndex &component_index_;
 		PhysicsConstraintScheduler &constraint_scheduler_;
 		FilteringResetAggregator &filtering_reset_;
 		PartValidationQueue &parts_to_validate_;
@@ -219,7 +159,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	  public:
 		TopologyHooks(PhysicsGraph *owner)
 		    : shape_mapping_{owner->shape_mapping_},
-		      cc_index_{owner->cc_index_},
+		      component_index_{owner->component_index_},
 		      constraint_scheduler_{owner->constraint_scheduler_},
 		      filtering_reset_{owner->filtering_reset_},
 		      parts_to_validate_{owner->parts_to_validate_},
@@ -236,7 +176,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 			PartId pid = entry.template key<PartId>();
 			parts_to_validate_.emplace(pid);
 			shape_mapping_.add_part(pid);
-			cc_index_.mark_dirty_topological(pid);
+			component_index_.mark_dirty_topological(pid);
 			constraint_scheduler_.notify_part_added(pid);
 		}
 
@@ -249,7 +189,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 
 		void on_part_removed(PartId pid) {
 			// Do this after removed so we schedule constraints on the updated graph
-			cc_index_.mark_removed(pid);
+			component_index_.mark_removed(pid);
 			constraint_scheduler_.notify_part_removed(pid);
 			filtering_reset_.mark_removed(pid);
 		}
@@ -258,7 +198,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 			auto [pid_a, pid_b] = cb_entry.first;
 
 			// One vertex is enough because both parts are in the same CC
-			cc_index_.mark_dirty_topological(pid_a);
+			component_index_.mark_dirty_topological(pid_a);
 
 			constraint_scheduler_.notify_connected(pid_a, pid_b);
 
@@ -270,8 +210,8 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 			auto [pid_a, pid_b] = key;
 
 			// Mark both parts as dirty
-			cc_index_.mark_dirty_topological(pid_a);
-			cc_index_.mark_dirty_topological(pid_b);
+			component_index_.mark_dirty_topological(pid_a);
+			component_index_.mark_dirty_topological(pid_b);
 
 			// Do this after removed so the scheduler sees the updated graph
 			constraint_scheduler_.notify_disconnected(pid_a, pid_b);
@@ -290,8 +230,8 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 			    cs_entry.template key<ConnSegRef>();
 			const auto &[stud_pid, stud_ifid] = stud_if_ref;
 			const auto &[hole_pid, hole_ifid] = hole_if_ref;
-			cc_index_.mark_dirty_data_by_part(stud_pid);
-			cc_index_.mark_dirty_data_by_part(hole_pid);
+			component_index_.mark_dirty_data_by_part(stud_pid);
+			component_index_.mark_dirty_data_by_part(hole_pid);
 		}
 
 		void on_disconnected([[maybe_unused]] ConnSegId csid,
@@ -300,347 +240,8 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 			const auto &[stud_if_ref, hole_if_ref] = csref;
 			const auto &[stud_pid, stud_ifid] = stud_if_ref;
 			const auto &[hole_pid, hole_ifid] = hole_if_ref;
-			cc_index_.mark_dirty_data_by_part(stud_pid);
-			cc_index_.mark_dirty_data_by_part(hole_pid);
-		}
-	};
-
-	// Manages data that simulation threads write to
-	class SimOutputData {
-	  private:
-		std::vector<PendingAssembly> pending_assemblies_;
-		std::vector<PhysicsAssemblyDebugInfo> assembly_debug_infos_cur_;
-		std::vector<PhysicsAssemblyDebugInfo> assembly_debug_infos_prev_;
-
-	  public:
-		void enqueue_assembly(auto &&...args) {
-			pending_assemblies_.emplace_back(
-			    std::forward<decltype(args)>(args)...);
-		}
-
-		void enqueue_assembly_debug_info(auto &&...args) {
-			assembly_debug_infos_cur_.emplace_back(
-			    std::forward<decltype(args)>(args)...);
-		}
-
-		std::vector<PendingAssembly> consume_assemblies() {
-			std::vector<PendingAssembly> res = std::move(pending_assemblies_);
-			pending_assemblies_.clear();
-			return res;
-		}
-
-		std::vector<PhysicsAssemblyDebugInfo> get_assembly_debug_infos() const {
-			return assembly_debug_infos_prev_;
-		}
-
-		void swap_debug_info_buffers() {
-			assembly_debug_infos_prev_ = std::move(assembly_debug_infos_cur_);
-			assembly_debug_infos_cur_.clear();
-		}
-	};
-
-	class PhysxBinding : private PxSimulationFilterPatch,
-	                     private PxSimulationEventPatch {
-	  public:
-		explicit PhysxBinding(PhysicsGraph *owner, physx::PxScene *px_scene)
-		    : PxSimulationFilterPatch{px_scene},
-		      PxSimulationEventPatch{px_scene}, metrics_{owner->metrics_},
-		      shape_map_{owner->shape_mapping_.committed_view()},
-		      cc_index_{owner->cc_index_},
-		      assembly_checker_{owner->assembly_checker_},
-		      collect_assembly_debug_info_{owner->collect_assembly_debug_info_},
-		      sim_out_{owner->sim_out_}, px_scene_{px_scene} {}
-		~PhysxBinding() {}
-		PhysxBinding(const PhysxBinding &) = delete;
-		PhysxBinding &operator=(const PhysxBinding &) = delete;
-		PhysxBinding(PhysxBinding &&) = delete;
-		PhysxBinding &operator=(PhysxBinding &&) = delete;
-
-		// Thread safety:
-		// PxSimulationFilterCallbackProxy (pairFound, ...) is called on PhysX/worker threads (multiple)
-		// PxSimulationEventCallbackProxy (onContact, ...) is called on PhysX/stepper thread (single)
-
-		virtual physx::PxFilterFlags pairFound(
-		    physx::PxU64 pairID, physx::PxFilterObjectAttributes attributes0,
-		    physx::PxFilterData filterData0, const physx::PxActor *ca0,
-		    const physx::PxShape *cs0,
-		    physx::PxFilterObjectAttributes attributes1,
-		    physx::PxFilterData filterData1, const physx::PxActor *ca1,
-		    const physx::PxShape *cs1, physx::PxPairFlags &pairFlags) override {
-			using namespace physx;
-
-			PxFilterFlags result = PxSimulationFilterPatch::pairFound(
-			    pairID, attributes0, filterData0, ca0, cs0, attributes1,
-			    filterData1, ca1, cs1, pairFlags);
-
-			const ComponentId *cc0 = lookup_cc(ca0);
-			const ComponentId *cc1 = lookup_cc(ca1);
-
-			if (cc0 == nullptr && cc1 == nullptr) {
-				// Non-lego vs. non-lego contact
-				return result;
-			} else if (cc0 != nullptr && cc1 != nullptr) {
-				// Lego vs. lego contact
-				if (*cc0 == *cc1) {
-					// Same connected component
-					return PxFilterFlag::eKILL;
-				} else {
-					// Different connected components
-					// Fallthrough
-				}
-			} else {
-				// Lego vs. non-lego contact
-				// Fallthrough
-			}
-
-			pairFlags |= PxPairFlag::eSOLVE_CONTACT;
-			pairFlags |= PxPairFlag::eNOTIFY_TOUCH_FOUND;
-			pairFlags |= PxPairFlag::eNOTIFY_TOUCH_LOST;
-			pairFlags |= PxPairFlag::eNOTIFY_TOUCH_PERSISTS;
-			pairFlags |= PxPairFlag::eNOTIFY_TOUCH_CCD;
-			pairFlags |= PxPairFlag::eNOTIFY_CONTACT_POINTS;
-			pairFlags |= PxPairFlag::eDETECT_DISCRETE_CONTACT;
-			pairFlags |= PxPairFlag::eDETECT_CCD_CONTACT;
-			pairFlags |= PxPairFlag::eCONTACT_EVENT_POSE;
-
-			return result;
-		}
-
-		virtual void onContact(const physx::PxContactPairHeader &header,
-		                       const physx::PxContactPair *pairs,
-		                       physx::PxU32 nbPairs) override {
-			using namespace physx;
-
-			PxSimulationEventPatch::onContact(header, pairs, nbPairs);
-
-			// Ignore removed actors
-			if (header.flags.isSet(PxContactPairHeaderFlag::eREMOVED_ACTOR_0)) {
-				return;
-			}
-			if (header.flags.isSet(PxContactPairHeaderFlag::eREMOVED_ACTOR_1)) {
-				return;
-			}
-			const ComponentId *cc0 = lookup_cc(header.actors[0]);
-			const ComponentId *cc1 = lookup_cc(header.actors[1]);
-			if (cc0 != nullptr && cc1 != nullptr && *cc0 != *cc1) {
-				// Lego vs. lego contact, different connected components
-				process_assembly_contacts(header, pairs, nbPairs);
-			}
-		}
-
-	  private:
-		const MetricSystem &metrics_;
-		const ShapeMap &shape_map_;
-		const PhysicsComponentIndex &cc_index_;
-		const AssemblyChecker &assembly_checker_;
-		const bool &collect_assembly_debug_info_;
-		SimOutputData &sim_out_;
-		physx::PxScene *px_scene_;
-
-		static void
-		iterate_contact_itemsets(const physx::PxContactPairHeader &header,
-		                         const physx::PxContactPair *pairs,
-		                         physx::PxU32 nbPairs, auto &&fn) {
-			using namespace physx;
-			if (!header.extraDataStream || header.extraDataStreamSize == 0) {
-				return;
-			}
-			PxContactPairExtraDataIterator it{header.extraDataStream,
-			                                  header.extraDataStreamSize};
-			// Read first item set
-			if (!it.nextItemSet())
-				return;
-			PxU32 begin = it.contactPairIndex;
-			const PxContactPairPose *eventPose = it.eventPose;
-			while (it.nextItemSet()) {
-				const PxU32 nextStart = it.contactPairIndex;
-				if (eventPose) {
-					PxU32 end = std::min(nextStart, nbPairs);
-					std::span<const PxContactPair> span_pairs{&pairs[begin],
-					                                          end - begin};
-					std::invoke(fn, span_pairs, eventPose->globalPose[0],
-					            eventPose->globalPose[1]);
-				}
-				// Advance "current" to the set we just read
-				begin = nextStart;
-				eventPose = it.eventPose;
-			}
-			// Process the last item set (ends at nbPairs)
-			if (eventPose) {
-				std::span<const PxContactPair> span_pairs{&pairs[begin],
-				                                          nbPairs - begin};
-				std::invoke(fn, span_pairs, eventPose->globalPose[0],
-				            eventPose->globalPose[1]);
-			}
-		}
-
-		static void
-		iterate_contact_pairs(std::span<const physx::PxContactPair> pairs,
-		                      auto &&fn) {
-			using namespace physx;
-			for (const auto &pair : pairs) {
-				const auto &flags = pair.flags;
-				if (flags.isSet(PxContactPairFlag::eREMOVED_SHAPE_0) ||
-				    flags.isSet(PxContactPairFlag::eREMOVED_SHAPE_1) ||
-				    !flags.isSet(PxContactPairFlag::eINTERNAL_HAS_IMPULSES) ||
-				    !pair.contactPatches) {
-					continue;
-				}
-				std::span<const PxContactPatch> patches{
-				    reinterpret_cast<const PxContactPatch *>(
-				        pair.contactPatches),
-				    pair.patchCount};
-				std::invoke(fn, pair, patches);
-			}
-		}
-
-		static void
-		iterate_contact_pairs(const physx::PxContactPairHeader &header,
-		                      const physx::PxContactPair *pairs,
-		                      physx::PxU32 nbPairs, auto &&fn) {
-			using namespace physx;
-			iterate_contact_itemsets(
-			    header, pairs, nbPairs,
-			    [&](std::span<const PxContactPair> pairs,
-			        const physx::PxTransform &pose0,
-			        const physx::PxTransform &pose1) {
-				    iterate_contact_pairs(
-				        pairs, [&](const PxContactPair &pair,
-				                   std::span<const PxContactPatch> patches) {
-					        std::invoke(fn, pair, patches, pose0, pose1);
-				        });
-			    });
-		}
-
-		static std::span<const physx::PxReal>
-		impulses_view(const physx::PxContactPair &pair,
-		              const physx::PxContactPatch &patch) {
-			return std::span<const physx::PxReal>{
-			    &pair.contactImpulses[patch.startContactIndex],
-			    patch.nbContacts};
-		}
-
-		const ComponentId *lookup_cc(const physx::PxActor *actor) {
-			if (const physx::PxRigidDynamic *ra =
-			        actor->is<physx::PxRigidDynamic>()) {
-				return cc_index_.ids().find_value(
-				    const_cast<physx::PxRigidDynamic *>(ra));
-			} else {
-				return nullptr;
-			}
-		};
-
-		void process_assembly_contacts(const physx::PxContactPairHeader &header,
-		                               const physx::PxContactPair *pairs,
-		                               physx::PxU32 nbPairs) {
-			using namespace physx;
-			PxRigidDynamic *rb0 = header.actors[0]->is<PxRigidDynamic>();
-			PxRigidDynamic *rb1 = header.actors[1]->is<PxRigidDynamic>();
-			if (rb0 == nullptr || rb1 == nullptr) {
-				return;
-			}
-			double dt = getPxSceneElapsedTime(px_scene_);
-			iterate_contact_pairs(
-			    header, pairs, nbPairs,
-			    [&](const PxContactPair &pair,
-			        std::span<const PxContactPatch> patches,
-			        const PxTransform &pose0, const PxTransform &pose1) {
-				    // For each contact pair in each CCD pass
-
-				    const auto &[shape0, shape1] = pair.shapes;
-				    const InterfaceSpec *if0 =
-				        shape_map_.find_value(ActorShapePair{rb0, shape0});
-				    const InterfaceSpec *if1 =
-				        shape_map_.find_value(ActorShapePair{rb1, shape1});
-				    if (!if0 || !if1) {
-					    return;
-				    }
-
-				    // rb0 should offer stud, rb1 should offer hole
-				    bool to_swap;
-				    if (if0->type == InterfaceType::Stud &&
-				        if1->type == InterfaceType::Hole) {
-					    to_swap = false;
-				    } else if (if0->type == InterfaceType::Hole &&
-				               if1->type == InterfaceType::Stud) {
-					    to_swap = true;
-				    } else {
-					    return;
-				    }
-
-				    // Sum up contact impulses
-				    PxVec3 total_impulse{0, 0, 0};
-				    for (const auto &patch : patches) {
-					    PxReal patch_impulse = 0;
-					    for (const auto &impulse : impulses_view(pair, patch)) {
-						    patch_impulse += impulse;
-					    }
-					    total_impulse += patch.normal * patch_impulse;
-				    }
-
-				    if (to_swap) {
-					    process_assembly_contact(rb1, shape1, *if1, pose1, rb0,
-					                             shape0, *if0, pose0,
-					                             -total_impulse, dt);
-				    } else {
-					    process_assembly_contact(rb0, shape0, *if0, pose0, rb1,
-					                             shape1, *if1, pose1,
-					                             total_impulse, dt);
-				    }
-			    });
-		}
-
-		void process_assembly_contact(
-		    physx::PxRigidDynamic *rb0, physx::PxShape *s0,
-		    const InterfaceSpec &if0, const physx::PxTransform &pose0_px,
-		    physx::PxRigidDynamic *rb1, physx::PxShape *s1,
-		    const InterfaceSpec &if1, const physx::PxTransform &pose1_px,
-		    const physx::PxVec3 &impulse_px, physx::PxReal dt) {
-
-			// Metric conversion
-			Transformd pose0 = metrics_.to_m(as<Transformd>(pose0_px));
-			Transformd pose1 = metrics_.to_m(as<Transformd>(pose1_px));
-			Eigen::Vector3d impulse =
-			    metrics_.to_Ns(as<Eigen::Vector3d>(impulse_px));
-			Eigen::Vector3d force = impulse / static_cast<double>(dt);
-
-			PhysicsAssemblyDebugInfo debug_info;
-			PhysicsAssemblyDebugInfo *debug_info_ptr;
-			if (collect_assembly_debug_info_) {
-				debug_info_ptr = &debug_info;
-			} else {
-				debug_info_ptr = nullptr;
-			}
-
-			std::optional<ConnectionSegment> result =
-			    assembly_checker_.detect_assembly(if0, if1, pose0, pose1, force,
-			                                      debug_info_ptr);
-
-			if (collect_assembly_debug_info_) {
-				const InterfaceRef *ifref0 =
-				    shape_map_.template find_key<InterfaceRef>(
-				        ActorShapePair{rb0, s0});
-				const InterfaceRef *ifref1 =
-				    shape_map_.template find_key<InterfaceRef>(
-				        ActorShapePair{rb1, s1});
-				if (ifref0 && ifref1) {
-					debug_info.csref = {*ifref0, *ifref1};
-					sim_out_.enqueue_assembly_debug_info(debug_info);
-				}
-			}
-
-			if (!result.has_value()) {
-				return;
-			}
-
-			const InterfaceRef &ifref0 =
-			    shape_map_.template key_of<InterfaceRef>(
-			        ActorShapePair{rb0, s0});
-			const InterfaceRef &ifref1 =
-			    shape_map_.template key_of<InterfaceRef>(
-			        ActorShapePair{rb1, s1});
-
-			sim_out_.enqueue_assembly(ConnSegRef{ifref0, ifref1}, *result);
+			component_index_.mark_dirty_data_by_part(stud_pid);
+			component_index_.mark_dirty_data_by_part(hole_pid);
 		}
 	};
 
@@ -688,6 +289,19 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		return assembly_checker_;
 	}
 
+	bool collect_assembly_debug_info() const noexcept {
+		return collect_assembly_debug_info_;
+	}
+
+	void set_collect_assembly_debug_info(bool enabled) {
+		if (in_simulation_step_) {
+			throw std::runtime_error(
+			    "Assembly debug collection cannot be changed during a "
+			    "simulation step");
+		}
+		collect_assembly_debug_info_ = enabled;
+	}
+
 	BreakageChecker &breakage_checker() {
 		return breakage_checker_;
 	}
@@ -696,8 +310,8 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		return breakage_checker_;
 	}
 
-	std::vector<PhysicsAssemblyDebugInfo> get_assembly_debug_infos() const {
-		return sim_out_.get_assembly_debug_infos();
+	std::vector<AssemblyDetectionDebugInfo> get_assembly_debug_infos() const {
+		return detection_buffer_.get_assembly_debug_infos();
 	}
 
 	void do_pre_step() {
@@ -711,9 +325,10 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		parts_to_validate_.clear();
 		shape_mapping_.commit();
 		prepare_rigid_info_map();
-		cc_index_.commit(ConstTopologyGraphView{topology_},
-		                 std::bind_front(&PhysicsGraph::build_cc_data, this),
-		                 std::bind_front(&PhysicsGraph::update_cc_data, this));
+		component_index_.commit(
+		    ConstTopologyGraphView{topology_},
+		    std::bind_front(&PhysicsGraph::build_cc_data, this),
+		    std::bind_front(&PhysicsGraph::update_cc_data, this));
 		constraint_scheduler_.commit(ConstTopologyGraphView{topology_},
 		                             ConstraintSchedulingPolicy{});
 		filtering_reset_.commit(ConstTopologyGraphView{topology_});
@@ -731,8 +346,8 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		{
 			auto _ = current_step_profiling_.counter();
 
-			auto pending_assemblies = sim_out_.consume_assemblies();
-			sim_out_.swap_debug_info_buffers();
+			auto pending_assemblies = detection_buffer_.consume_assemblies();
+			detection_buffer_.swap_debug_info_buffers();
 			populate_rigid_info_map();
 			in_simulation_step_ = false;
 			auto pending_disassemblies = compute_breakages();
@@ -780,18 +395,21 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	}
 
 	bool bind_physx_scene(physx::PxScene *px_scene) {
-		if (physx_binding_) {
+		if (contact_callbacks_) {
 			return false;
 		}
-		physx_binding_ = std::make_unique<PhysxBinding>(this, px_scene);
+		contact_callbacks_ = std::make_unique<AssemblyContactCallbacks>(
+		    px_scene, component_index_, metrics_,
+		    shape_mapping_.committed_view(), assembly_checker_,
+		    collect_assembly_debug_info_, detection_buffer_);
 		return true;
 	}
 
 	bool unbind_physx_scene() {
-		if (!physx_binding_) {
+		if (!contact_callbacks_) {
 			return false;
 		}
-		physx_binding_.reset();
+		contact_callbacks_.reset();
 		return true;
 	}
 
@@ -821,15 +439,15 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	AssemblyChecker assembly_checker_;
 	BreakageChecker breakage_checker_;
 	PhysicsShapeMapping shape_mapping_;
-	PhysicsComponentIndex cc_index_;
+	PhysicsComponentIndex component_index_;
 	PhysicsConstraintScheduler constraint_scheduler_;
 	FilteringResetAggregator filtering_reset_;
-	SimOutputData sim_out_;
+	AssemblyDetectionBuffer detection_buffer_;
 	PartValidationQueue parts_to_validate_;
 	PartRigidInfoMap part_rigid_info_map_;
 
 	TopologyHooks topology_hooks_;
-	std::unique_ptr<PhysxBinding> physx_binding_;
+	std::unique_ptr<AssemblyContactCallbacks> contact_callbacks_;
 
 	bool in_simulation_step_{false};
 	std::int64_t sim_time_{};
@@ -906,19 +524,19 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		constraint->release();
 	}
 
-	ComponentData build_cc_data(ComponentId cc_id, PartId rep) {
-		ComponentData data;
+	PhysicsComponentData build_cc_data(ComponentId cc_id, PartId rep) {
+		PhysicsComponentData data;
 		data.representative = rep;
 		initialize_cc_data(cc_id, data);
 		return data;
 	}
 
-	void update_cc_data(ComponentId cc_id, ComponentData &data) {
+	void update_cc_data(ComponentId cc_id, PhysicsComponentData &data) {
 		initialize_cc_data(cc_id, data);
 	}
 
-	void initialize_cc_data(ComponentId cc_id, ComponentData &cc_data) {
-		if (cc_index_.cc_sizes().at(cc_id) <= 1) {
+	void initialize_cc_data(ComponentId cc_id, PhysicsComponentData &cc_data) {
+		if (component_index_.cc_sizes().at(cc_id) <= 1) {
 			cc_data.breakage_system = nullptr;
 			cc_data.breakage_state = nullptr;
 			return;
@@ -938,8 +556,8 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	std::vector<ConnSegId> compute_breakages() {
 		std::vector<ConnSegId> result;
 		TopologyView topology_view{topology_};
-		for (const auto &[cc_id, _] : cc_index_.data()) {
-			ComponentData &cc_data = cc_index_.data_at(cc_id);
+		for (const auto &[cc_id, _] : component_index_.data()) {
+			PhysicsComponentData &cc_data = component_index_.data_at(cc_id);
 			if (!cc_data.breakage_system || !cc_data.breakage_state) {
 				continue;
 			}
@@ -953,7 +571,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 			for (int i = 0; i < sol.utilization.size(); ++i) {
 				ConnSegId csid = sys.clutch_ids()[i];
 				auto &csw = topology_.connection_segment_at(csid);
-				csw.utilization_ = sol.utilization(i);
+				csw.set_utilization(sol.utilization(i));
 			}
 			int break_cooldown_timesteps = std::round(
 			    breakage_checker_.thresholds.BreakageCooldownTime / in.dt);
@@ -970,7 +588,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	template <class T>
 	    requires std::same_as<T, BreakageInitialInput> ||
 	             std::same_as<T, BreakageInput>
-	T prepare_breakage_input(const ComponentData &cc_data) {
+	T prepare_breakage_input(const PhysicsComponentData &cc_data) {
 		T input{};
 		const BreakageSystem &sys = *cc_data.breakage_system;
 		int num_parts = sys.num_parts();

@@ -9,6 +9,7 @@ import bricksim.core.topology_storage;
 import bricksim.core.topology_capabilities;
 import bricksim.core.connections;
 import bricksim.physx.shape_mapping;
+import bricksim.physx.physics_graph_storage;
 import bricksim.physx.physics_graph;
 import bricksim.usd.usd_graph;
 import bricksim.usd.interface_colliders;
