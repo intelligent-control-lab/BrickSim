@@ -1224,7 +1224,7 @@ static void test_stronger_local_spec_rejects_graph_mutation() {
 
 	bool removal_threw = false;
 	try {
-		(void)view.release_part(pid);
+		assert(view.release_part(pid));
 	} catch (const std::runtime_error &) {
 		removal_threw = true;
 	}
