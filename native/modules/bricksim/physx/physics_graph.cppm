@@ -10,7 +10,7 @@ import bricksim.core.topology_capabilities;
 import bricksim.core.connections;
 import bricksim.core.component_index;
 import bricksim.physx.assembly;
-import bricksim.physx.interface_overlap_detection;
+import bricksim.physx.assembly_closure;
 import bricksim.physx.constraint_scheduler;
 import bricksim.physx.filtering_reset;
 import bricksim.physx.shape_mapping;
@@ -355,7 +355,8 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 				}
 			}
 			for (const auto &seed : pending_assemblies) {
-				for (const auto &induced : compute_assembly_closure(seed)) {
+				for (const auto &induced :
+				     compute_assembly_closure(topology_view, seed)) {
 					const auto &[csref, conn_seg] = induced;
 					const auto &[stud_ifref, hole_ifref] = csref;
 					const auto &[stud_pid, stud_ifid] = stud_ifref;
@@ -508,44 +509,6 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 
 	void release_constraint(physx::PxConstraint *constraint) {
 		constraint->release();
-	}
-
-	std::vector<PendingAssembly>
-	compute_assembly_closure(const PendingAssembly &seed) {
-		const auto &[stud_if, hole_if] = seed.csref;
-		const auto &[stud_pid, stud_iface] = stud_if;
-		const auto &[hole_pid, hole_iface] = hole_if;
-		TopologyView topology_view{topology_};
-		if (topology_view.is_connected(stud_pid, hole_pid)) {
-			// Already connected, skip
-			return {};
-		}
-		InterfaceBinMap bin_a;
-		bin_a.add_component(topology_view, stud_pid);
-		InterfaceBinMap bin_b;
-		bin_b.add_component(topology_view, hole_pid);
-		Transformd T_a_b = seed.conn_seg.compute_transform(
-		    topology_view.interface_spec_at(stud_if),
-		    topology_view.interface_spec_at(hole_if));
-		std::vector<PendingAssembly> closure;
-		bool seed_found = false;
-		bin_a.for_each_induced_between(
-		    bin_b, T_a_b, [&](const CandidateConnection &conn) {
-			    auto csref = conn.conn_seg_ref();
-			    if (csref == seed.csref && conn.conn_seg == seed.conn_seg) {
-				    seed_found = true;
-			    }
-			    if (topology_view.connection_segments().contains(csref)) {
-				    return;
-			    }
-			    closure.emplace_back(csref, conn.conn_seg);
-		    });
-		if (!seed_found) {
-			log_error("PhysicsGraph::compute_assembly_closure: seed "
-			          "connection not found in induced connection closure");
-			return {};
-		}
-		return closure;
 	}
 
 	static_assert(TopologyGraph::HasOnPartAddedHook);

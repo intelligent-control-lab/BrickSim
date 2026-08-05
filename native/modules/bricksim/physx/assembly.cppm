@@ -50,6 +50,11 @@ export struct AssemblyDetectionDebugInfo {
 	AssemblyDebugInfo check;
 };
 
+export struct PendingAssembly {
+	ConnSegRef csref;
+	ConnectionSegment conn_seg;
+};
+
 export class AssemblyChecker {
   public:
 	// Do not modify this while PhysX is stepping, really.

@@ -17,11 +17,6 @@ import bricksim.vendor;
 
 namespace bricksim {
 
-export struct PendingAssembly {
-	ConnSegRef csref;
-	ConnectionSegment conn_seg;
-};
-
 // Buffers assembly detections and diagnostics between contact callbacks and
 // graph post-step processing.
 export class AssemblyDetectionBuffer {
