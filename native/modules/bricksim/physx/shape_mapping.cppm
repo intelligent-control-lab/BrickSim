@@ -4,7 +4,6 @@ import std;
 import bricksim.core.parts;
 import bricksim.core.topology_types;
 import bricksim.core.topology_storage;
-import bricksim.core.topology_capabilities;
 import bricksim.utils.pair;
 import bricksim.utils.concepts;
 import bricksim.utils.type_list;
@@ -22,23 +21,26 @@ export using ActorShapePairHash =
     PairHash<physx::PxRigidDynamic *, std::hash<physx::PxRigidDynamic *>,
              physx::PxShape *, std::hash<physx::PxShape *>>;
 
-export constexpr ActorShapePair NullActorShapePair{nullptr, nullptr};
-
-export template <class T>
+template <class T>
 concept PartWrapperWithShape = PartWrapperLike<T> && requires(const T &pw) {
 	{ pw.interface_shapes() } -> range_of<InterfaceShapePair>;
+};
+
+// The topology part-entry requirements specific to PhysicsShapeMapping's
+// add/remove lifecycle operations, not a general physics-part capability.
+template <class Entry>
+concept PartEntryForShapeMapping = requires(const Entry &entry) {
+	entry.template key<PartId>();
+	entry.template key<physx::PxRigidDynamic *>();
+	entry.visit([](const PartWrapperWithShape auto &) {});
 };
 
 export using ShapeMap =
     MultiKeyMap<type_list<InterfaceRef, ActorShapePair>, InterfaceSpec,
                 type_list<InterfaceRefHash, ActorShapePairHash>>;
 
-export template <TopologyViewCapability View>
-    requires(View::PartKeys::template contains<physx::PxRigidDynamic *>)
-class ShapeMapping {
+export class PhysicsShapeMapping {
   public:
-	explicit ShapeMapping(View view) : view_{std::move(view)} {}
-
 	const ShapeMap &committed_view() const {
 		return map_;
 	}
@@ -64,9 +66,10 @@ class ShapeMapping {
 		return {{actor_shape, iface}};
 	}
 
-	void add_part(PartId pid) {
-		auto entry = view_.part_entry_at(pid);
-		auto actor = entry.template key<physx::PxRigidDynamic *>();
+	void add_part(const PartEntryForShapeMapping auto &entry) {
+		PartId pid = entry.template key<PartId>();
+		physx::PxRigidDynamic *actor =
+		    entry.template key<physx::PxRigidDynamic *>();
 		entry.visit([&](const PartWrapperWithShape auto &pw) {
 			for (const auto &[ifid, shape] : pw.interface_shapes()) {
 				if (shape == nullptr) {
@@ -91,8 +94,8 @@ class ShapeMapping {
 		});
 	}
 
-	void remove_part(PartId pid) {
-		auto entry = view_.part_entry_at(pid);
+	void remove_part(const PartEntryForShapeMapping auto &entry) {
+		PartId pid = entry.template key<PartId>();
 		entry.visit([&](const PartWrapperWithShape auto &pw) {
 			for (const auto &[if_id, shape] : pw.interface_shapes()) {
 				InterfaceRef ifref{pid, if_id};
@@ -139,7 +142,6 @@ class ShapeMapping {
 	}
 
   private:
-	View view_;
 	ShapeMap map_;
 
 	std::unordered_map<InterfaceRef, std::tuple<ActorShapePair, InterfaceSpec>,

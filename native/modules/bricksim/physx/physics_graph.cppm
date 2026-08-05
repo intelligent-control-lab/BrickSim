@@ -15,11 +15,10 @@ import bricksim.physx.constraint_scheduler;
 import bricksim.physx.filtering_reset;
 import bricksim.physx.shape_mapping;
 import bricksim.physx.physics_graph_storage;
+import bricksim.physx.breakage_monitor;
 import bricksim.physx.weld_constraint;
-import bricksim.physx.scene_binding;
 import bricksim.physx.contact_callbacks;
 import bricksim.physx.breakage;
-import bricksim.physx.breakage_selector;
 import bricksim.utils.type_list;
 import bricksim.utils.transforms;
 import bricksim.utils.conversions;
@@ -33,30 +32,6 @@ namespace bricksim {
 constexpr bool EnableBreakage = true;
 
 using PartValidationQueue = std::unordered_set<PartId>;
-
-struct PartRigidInfo {
-	physx::PxVec3 com_pos{physx::PxZero};
-	physx::PxQuat body_rot{physx::PxIdentity};
-	physx::PxVec3 linear_velocity{physx::PxZero};
-	physx::PxVec3 angular_velocity{physx::PxZero};
-	physx::PxVec3 linear_impulse{physx::PxZero};
-	physx::PxVec3 angular_impulse{physx::PxZero};
-};
-
-using PartRigidInfoMap = std::unordered_map<PartId, PartRigidInfo>;
-
-physx::PxVec3 compute_linear_momentum(physx::PxRigidDynamic *rb) {
-	return rb->getLinearVelocity() * rb->getMass();
-}
-
-physx::PxVec3 compute_angular_momentum(physx::PxRigidDynamic *rb) {
-	physx::PxQuat q_WA = rb->getGlobalPose().q;
-	physx::PxQuat q_AM = rb->getCMassLocalPose().q;
-	physx::PxQuat q_WM = q_WA * q_AM;
-	physx::PxVec3 omega_W = rb->getAngularVelocity();
-	physx::PxVec3 omega_M = q_WM.rotateInv(omega_W);
-	return q_WM.rotate(rb->getMassSpaceInertiaTensor().multiply(omega_M));
-}
 
 export struct PhysicsStepProfiling {
 	std::int64_t sim_time{};
@@ -101,8 +76,6 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	              type_list<std::equal_to<>>, PhysicsConnectionSegmentWrapper,
 	              type_list<>, type_list<>, type_list<>,
 	              PhysicsConnectionBundleWrapper, TopologyHooks>;
-	using TopologyGraphView = TopologyView<TopologyGraph>;
-	using ConstTopologyGraphView = TopologyView<const TopologyGraph>;
 	// clang-format off
 	using ConstraintSchedulingPolicy = CombinedSchedulingPolicy<TreeOnlySchedulingPolicy, RandomRegularGraphSchedulingPolicy>;
 	// using ConstraintSchedulingPolicy = CombinedSchedulingPolicy<FullGraphSchedulingPolicy, RandomRegularGraphSchedulingPolicy>;
@@ -117,7 +90,6 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	                        std::function<physx::PxConstraint *(
 	                            PartId, PartId, const Transformd &)>,
 	                        std::function<void(physx::PxConstraint *)>>;
-	using PhysicsShapeMapping = ShapeMapping<ConstTopologyGraphView>;
 
 	static constexpr bool HasOnAssembledHook =
 	    requires(Hooks &hooks, ConnSegId csid, const ConnSegRef &csref,
@@ -175,7 +147,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 			check_not_in_simulation_step();
 			PartId pid = entry.template key<PartId>();
 			parts_to_validate_.emplace(pid);
-			shape_mapping_.add_part(pid);
+			shape_mapping_.add_part(entry);
 			component_index_.mark_dirty_topological(pid);
 			constraint_scheduler_.notify_part_added(pid);
 		}
@@ -184,7 +156,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 			check_not_in_simulation_step();
 			PartId pid = entry.template key<PartId>();
 			parts_to_validate_.erase(pid);
-			shape_mapping_.remove_part(pid);
+			shape_mapping_.remove_part(entry);
 		}
 
 		void on_part_removed(PartId pid) {
@@ -255,7 +227,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	      collect_assembly_debug_info_{collect_assembly_debug_info},
 	      topology_{}, assembly_checker_{assembly_thresholds},
 	      breakage_checker_{breakage_thresholds},
-	      shape_mapping_{ConstTopologyGraphView{topology_}},
+	      breakage_monitor_{metrics_, component_index_, breakage_checker_},
 	      constraint_scheduler_{
 	          std::bind_front(&PhysicsGraph::create_constraint, this),
 	          std::bind_front(&PhysicsGraph::release_constraint, this)},
@@ -324,14 +296,25 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		}
 		parts_to_validate_.clear();
 		shape_mapping_.commit();
-		prepare_rigid_info_map();
+		TopologyView topology_view{topology_};
+		breakage_monitor_.capture_pre_step_state(topology_view);
 		component_index_.commit(
-		    ConstTopologyGraphView{topology_},
-		    std::bind_front(&PhysicsGraph::build_cc_data, this),
-		    std::bind_front(&PhysicsGraph::update_cc_data, this));
-		constraint_scheduler_.commit(ConstTopologyGraphView{topology_},
+		    topology_view,
+		    [&](ComponentId component_id, PartId representative) {
+			    PhysicsComponentData component_data;
+			    component_data.representative = representative;
+			    breakage_monitor_.rebuild_component_data(
+			        topology_view, component_id, component_data, sim_time_);
+			    return component_data;
+		    },
+		    [&](ComponentId component_id,
+		        PhysicsComponentData &component_data) {
+			    breakage_monitor_.rebuild_component_data(
+			        topology_view, component_id, component_data, sim_time_);
+		    });
+		constraint_scheduler_.commit(topology_view,
 		                             ConstraintSchedulingPolicy{});
-		filtering_reset_.commit(ConstTopologyGraphView{topology_});
+		filtering_reset_.commit(topology_view);
 
 		// Do not check in_simulation_step_ here because sometimes do_post_step is not called,
 		// e.g. when Isaaclab is resumed from pause
@@ -348,9 +331,12 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 
 			auto pending_assemblies = detection_buffer_.consume_assemblies();
 			detection_buffer_.swap_debug_info_buffers();
-			populate_rigid_info_map();
+			TopologyView topology_view{topology_};
+			breakage_monitor_.capture_post_step_state(
+			    topology_view, constraint_scheduler_.constraints());
 			in_simulation_step_ = false;
-			auto pending_disassemblies = compute_breakages();
+			auto pending_disassemblies =
+			    breakage_monitor_.compute_breakages(topology_view, sim_time_);
 
 			if constexpr (EnableBreakage) {
 				for (ConnSegId csid : pending_disassemblies) {
@@ -440,11 +426,11 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	BreakageChecker breakage_checker_;
 	PhysicsShapeMapping shape_mapping_;
 	PhysicsComponentIndex component_index_;
+	PhysicsBreakageMonitor breakage_monitor_;
 	PhysicsConstraintScheduler constraint_scheduler_;
 	FilteringResetAggregator filtering_reset_;
 	AssemblyDetectionBuffer detection_buffer_;
 	PartValidationQueue parts_to_validate_;
-	PartRigidInfoMap part_rigid_info_map_;
 
 	TopologyHooks topology_hooks_;
 	std::unique_ptr<AssemblyContactCallbacks> contact_callbacks_;
@@ -524,200 +510,12 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		constraint->release();
 	}
 
-	PhysicsComponentData build_cc_data(ComponentId cc_id, PartId rep) {
-		PhysicsComponentData data;
-		data.representative = rep;
-		initialize_cc_data(cc_id, data);
-		return data;
-	}
-
-	void update_cc_data(ComponentId cc_id, PhysicsComponentData &data) {
-		initialize_cc_data(cc_id, data);
-	}
-
-	void initialize_cc_data(ComponentId cc_id, PhysicsComponentData &cc_data) {
-		if (component_index_.cc_sizes().at(cc_id) <= 1) {
-			cc_data.breakage_system = nullptr;
-			cc_data.breakage_state = nullptr;
-			return;
-		}
-		auto topology_view = TopologyView{topology_};
-		cc_data.breakage_system =
-		    std::make_unique<BreakageSystem>(breakage_checker_.build_system(
-		        topology_view, cc_data.representative));
-		BreakageInitialInput initial_input =
-		    prepare_breakage_input<BreakageInitialInput>(cc_data);
-		cc_data.breakage_state = std::make_unique<BreakageState>(
-		    breakage_checker_.build_initial_state(*cc_data.breakage_system,
-		                                          initial_input));
-		cc_data.updated_at = sim_time_;
-	}
-
-	std::vector<ConnSegId> compute_breakages() {
-		std::vector<ConnSegId> result;
-		TopologyView topology_view{topology_};
-		for (const auto &[cc_id, _] : component_index_.data()) {
-			PhysicsComponentData &cc_data = component_index_.data_at(cc_id);
-			if (!cc_data.breakage_system || !cc_data.breakage_state) {
-				continue;
-			}
-			BreakageSystem &sys = *cc_data.breakage_system;
-			BreakageState &state = *cc_data.breakage_state;
-			BreakageInput in = prepare_breakage_input<BreakageInput>(cc_data);
-			BreakageSolution sol = breakage_checker_.solve(sys, in, state);
-			if (sol.utilization.size() == 0) {
-				continue;
-			}
-			for (int i = 0; i < sol.utilization.size(); ++i) {
-				ConnSegId csid = sys.clutch_ids()[i];
-				auto &csw = topology_.connection_segment_at(csid);
-				csw.set_utilization(sol.utilization(i));
-			}
-			int break_cooldown_timesteps = std::round(
-			    breakage_checker_.thresholds.BreakageCooldownTime / in.dt);
-			if (sim_time_ < cc_data.updated_at + break_cooldown_timesteps) {
-				continue;
-			}
-			std::vector<ConnSegId> to_break = select_conns_to_break(
-			    topology_view, *cc_data.breakage_system, sol);
-			result.append_range(to_break);
-		}
-		return result;
-	}
-
-	template <class T>
-	    requires std::same_as<T, BreakageInitialInput> ||
-	             std::same_as<T, BreakageInput>
-	T prepare_breakage_input(const PhysicsComponentData &cc_data) {
-		T input{};
-		const BreakageSystem &sys = *cc_data.breakage_system;
-		int num_parts = sys.num_parts();
-		input.w.resize(num_parts, 3);
-		input.v.resize(num_parts, 3);
-		input.q.resize(num_parts, 4);
-		input.c.resize(num_parts, 3);
-		if constexpr (std::same_as<T, BreakageInput>) {
-			input.J.resize(num_parts, 3);
-			input.H.resize(num_parts, 3);
-			physx::PxRigidDynamic *actor_rep =
-			    topology_.parts().template key_of<physx::PxRigidDynamic *>(
-			        cc_data.representative);
-			physx::PxScene *px_scene = actor_rep->getScene();
-			input.dt = getPxSceneElapsedTime(px_scene);
-		}
-
-		for (int index = 0; index < num_parts; ++index) {
-			PartId pid = sys.part_ids().at(index);
-			PartRigidInfo info = part_rigid_info_map_.at(pid);
-			input.w.row(index) =
-			    metrics_.to_rps(as<Eigen::Vector3d>(info.angular_velocity));
-			input.v.row(index) =
-			    metrics_.to_mps(as<Eigen::Vector3d>(info.linear_velocity));
-			input.q.row(index) =
-			    as<Eigen::Quaterniond>(info.body_rot).normalized().coeffs();
-			input.c.row(index) =
-			    metrics_.to_m(as<Eigen::Vector3d>(info.com_pos));
-			if constexpr (std::same_as<T, BreakageInput>) {
-				input.J.row(index) =
-				    metrics_.to_Ns(as<Eigen::Vector3d>(info.linear_impulse));
-				input.H.row(index) =
-				    metrics_.to_Nms(as<Eigen::Vector3d>(info.angular_impulse));
-			}
-		}
-		return input;
-	}
-
-	void prepare_rigid_info_map() {
-		part_rigid_info_map_.clear();
-		topology_.parts().for_each([&](const auto &keys) {
-			PartId pid = std::get<PartId>(keys);
-			physx::PxRigidDynamic *actor =
-			    std::get<physx::PxRigidDynamic *>(keys);
-			PartRigidInfo info;
-			physx::PxTransform pose = actor->getGlobalPose();
-			info.body_rot = pose.q;
-			info.com_pos = pose.transform(actor->getCMassLocalPose().p);
-			info.linear_velocity = actor->getLinearVelocity();
-			info.angular_velocity = actor->getAngularVelocity();
-			// Pre-fill impulses with negative momentum
-			info.linear_impulse = -compute_linear_momentum(actor);
-			info.angular_impulse = -compute_angular_momentum(actor);
-			part_rigid_info_map_.emplace(pid, info);
-		});
-	}
-
-	void populate_rigid_info_map() {
-		topology_.parts().for_each([&](const auto &keys) {
-			PartId pid = std::get<PartId>(keys);
-			physx::PxRigidDynamic *actor =
-			    std::get<physx::PxRigidDynamic *>(keys);
-			PartRigidInfo &info = part_rigid_info_map_.at(pid);
-			physx::PxTransform pose = actor->getGlobalPose();
-			info.body_rot = pose.q;
-			info.com_pos = pose.transform(actor->getCMassLocalPose().p);
-			info.linear_velocity = actor->getLinearVelocity();
-			info.angular_velocity = actor->getAngularVelocity();
-			info.linear_impulse += compute_linear_momentum(actor);
-			info.angular_impulse += compute_angular_momentum(actor);
-		});
-		for (const auto &[edge, handle] : constraint_scheduler_.constraints()) {
-			const auto &[constraint, T] = handle;
-			physx::PxU32 typeID = physx::PxConstraintExtIDs::eINVALID_ID;
-			const WeldConstraintData *weld_data =
-			    reinterpret_cast<const WeldConstraintData *>(
-			        constraint->getExternalReference(typeID));
-			if (!weld_data || typeID != kWeldConstraintExtID) {
-				log_error("PhysicsGraph::populate_rigid_info_map: "
-				          "unexpected constraint external reference");
-				continue;
-			}
-			physx::PxRigidActor *actor_a = nullptr;
-			physx::PxRigidActor *actor_b = nullptr;
-			constraint->getActors(actor_a, actor_b);
-			if (!actor_a || !actor_b) {
-				log_error("PhysicsGraph::populate_rigid_info_map: "
-				          "constraint has null actors");
-				continue;
-			}
-			physx::PxRigidDynamic *rb_a = actor_a->is<physx::PxRigidDynamic>();
-			physx::PxRigidDynamic *rb_b = actor_b->is<physx::PxRigidDynamic>();
-			if (!rb_a || !rb_b) {
-				log_error("PhysicsGraph::populate_rigid_info_map: "
-				          "constraint actors are not RigidDynamic");
-				continue;
-			}
-			auto [pid_a, pid_b] = edge;
-			PartRigidInfo &info_a = part_rigid_info_map_.at(pid_a);
-			PartRigidInfo &info_b = part_rigid_info_map_.at(pid_b);
-			physx::PxReal dt = getPxSceneElapsedTime(constraint->getScene());
-			physx::PxTransform bA2w =
-			    rb_a->getGlobalPose() * rb_a->getCMassLocalPose();
-			physx::PxTransform bB2w =
-			    rb_b->getGlobalPose() * rb_b->getCMassLocalPose();
-			physx::PxVec3 F0_W, tau0_W_atP;
-			constraint->getForce(F0_W, tau0_W_atP);
-			physx::PxVec3 P_W = bB2w.transform(weld_data->childLocal).p;
-			physx::PxVec3 com0_W = bA2w.p;
-			physx::PxVec3 r0_W = P_W - com0_W;
-			physx::PxVec3 tau0_W_atCOM0 = tau0_W_atP + r0_W.cross(F0_W);
-			physx::PxVec3 F1_W = -F0_W;
-			physx::PxVec3 tau1_W_atP = -tau0_W_atP;
-			physx::PxVec3 com1_W = bB2w.p;
-			physx::PxVec3 r1_W = P_W - com1_W;
-			physx::PxVec3 tau1_W_atCOM1 = tau1_W_atP + r1_W.cross(F1_W);
-			info_a.linear_impulse -= F0_W * dt;
-			info_a.angular_impulse -= tau0_W_atCOM0 * dt;
-			info_b.linear_impulse -= F1_W * dt;
-			info_b.angular_impulse -= tau1_W_atCOM1 * dt;
-		}
-	}
-
 	std::vector<PendingAssembly>
 	compute_assembly_closure(const PendingAssembly &seed) {
 		const auto &[stud_if, hole_if] = seed.csref;
 		const auto &[stud_pid, stud_iface] = stud_if;
 		const auto &[hole_pid, hole_iface] = hole_if;
-		auto topology_view = TopologyView{topology_};
+		TopologyView topology_view{topology_};
 		if (topology_view.is_connected(stud_pid, hole_pid)) {
 			// Already connected, skip
 			return {};
