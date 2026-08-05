@@ -105,6 +105,9 @@ Non modular 3rd-party dependencies are wrapped in a single `bricksim.vendor` (`v
    - `auto` return types are prohibited.
    - Prefer writing the return type in front of the function name.
    - Use `auto` or `decltype(auto)` only when the function is a template and the return type genuinely cannot be written explicitly.
+- Prefer abbreviated constrained parameters (`Concept auto`) over named template
+  parameters when a type has a single constraint and its name is not reused to
+  relate multiple parameters or spell a substantial dependent type.
 - Use the `bricksim.utils.*` module wherever needed.
 
 #### Non-modules
