@@ -3,6 +3,9 @@ import bricksim.core.parts;
 import bricksim.core.brick_part;
 import bricksim.core.units;
 import bricksim.core.topology_types;
+import bricksim.core.topology_capabilities;
+import bricksim.core.connection_edit_capabilities;
+import bricksim.core.part_edit_capabilities;
 import bricksim.core.connection_bundles;
 import bricksim.core.connections;
 import bricksim.core.env_capabilities;
@@ -32,7 +35,7 @@ struct TestHooks {
 	struct AssembledEvent {
 		ConnSegId csid;
 		ConnSegRef csref;
-		ConnectionSegment conn_seg;
+		ConnectionSegment conn_seg{};
 	};
 
 	std::vector<AssembledEvent> assembled_events;
@@ -56,12 +59,26 @@ struct TestHooks {
 
 using TestGraph = PhysicsGraph<type_list<BrickPart>, TestHooks>;
 using TopologyGraph = TestGraph::TopologyGraph;
+using TestTopologyView = TopologyView<TestGraph>;
+using TestConstTopologyView = TopologyView<const TestGraph>;
 using TestBridge =
     UsdPhysicsBridge<PartList<BrickPart>, type_list<PrototypeBrickAuthor>,
                      type_list<BrickParser>>;
 
 static_assert(TestGraph::HasOnAssembledHook);
 static_assert(TestGraph::HasOnDisassembledHook);
+static_assert(TopologyViewCapability<TestTopologyView>);
+static_assert(!MutableTopologyViewCapability<TestTopologyView>);
+static_assert(ConnectCapability<TestTopologyView>);
+static_assert(DisconnectCapability<TestTopologyView>);
+static_assert(ConnectCapability<const TestTopologyView>);
+static_assert(DisconnectCapability<const TestTopologyView>);
+static_assert(!ReleasePartCapability<TestTopologyView>);
+static_assert(TopologyViewCapability<TestConstTopologyView>);
+static_assert(!MutableTopologyViewCapability<TestConstTopologyView>);
+static_assert(!ConnectCapability<TestConstTopologyView>);
+static_assert(!DisconnectCapability<TestConstTopologyView>);
+static_assert(!ReleasePartCapability<TestConstTopologyView>);
 
 // Ensure PhysX actor key is integrated into the part key set
 static_assert(
@@ -236,36 +253,34 @@ struct PhysicsGraphFixture {
 		    holeShapeB, studShapeB);
 
 		// Map interface ids to PhysX shapes for each part.
-		std::initializer_list<InterfaceShapePair> ifsA{
+		std::vector<InterfaceShapePair> interfaceShapesA{
 		    InterfaceShapePair{BrickPart::HoleId, holeShapeA},
 		    InterfaceShapePair{BrickPart::StudId, studShapeA},
 		};
-		std::initializer_list<InterfaceShapePair> ifsB{
+		std::vector<InterfaceShapePair> interfaceShapesB{
 		    InterfaceShapePair{BrickPart::HoleId, holeShapeB},
 		    InterfaceShapePair{BrickPart::StudId, studShapeB},
 		};
 
-		auto pidA_opt = graph.topology().add_part<BrickPart>(
-		    actorA, ifsA, BrickUnit{2}, BrickUnit{4},
-		    PlateUnit{BrickHeightPerPlate}, red);
-		auto pidB_opt = graph.topology().add_part<BrickPart>(
-		    actorB, ifsB, BrickUnit{2}, BrickUnit{4},
-		    PlateUnit{BrickHeightPerPlate}, green);
-		assert(pidA_opt.has_value());
-		assert(pidB_opt.has_value());
-		pidA = *pidA_opt;
-		pidB = *pidB_opt;
+		pidA = graph.register_part(actorA, std::move(interfaceShapesA),
+		                           std::move(partA));
+		pidB = graph.register_part(actorB, std::move(interfaceShapesB),
+		                           std::move(partB));
 
 		if (create_initial_connection) {
 			// Create one connection segment between stud(A) and hole(B).
 			ConnectionSegment cs{};
-			auto csid_opt = graph.topology().connect(
-			    InterfaceRef{pidA, BrickPart::StudId},
-			    InterfaceRef{pidB, BrickPart::HoleId}, cs);
+			ConnSegRef csref{
+			    {pidA, BrickPart::StudId},
+			    {pidB, BrickPart::HoleId},
+			};
+			TopologyView topology_view{graph};
+			auto csid_opt = topology_view.connect(csref.first, csref.second, cs,
+			                                      AlignPolicy::None);
 			assert(csid_opt.has_value());
 			csid = *csid_opt;
 
-			const auto &bundles = graph.topology().connection_bundles();
+			const auto &bundles = topology_view.connection_bundles();
 			assert(bundles.size() == 1);
 			ConnectionBundleKey key{pidA, pidB};
 			auto it = bundles.find(key);
@@ -306,17 +321,20 @@ static void test_bind_unbind_scene() {
 // Verify that topology hooks wire up constraints and adjacency correctly.
 static void test_topology_and_constraints() {
 	PhysicsGraphFixture fx;
+	TopologyView topology_view{fx.graph};
 
 	// Topology should see two parts and one connection.
-	assert(fx.graph.topology().parts().size() == 2);
-	assert(fx.graph.topology().connection_segments().size() == 1);
-	assert(fx.graph.topology().connection_bundles().size() == 1);
+	assert(topology_view.parts().size() == 2);
+	assert(topology_view.connection_segments().size() == 1);
+	assert(topology_view.connection_bundles().size() == 1);
+	assert(fx.hooks.assembled_events.empty());
+	assert(fx.hooks.disassembled_events.empty());
 
 	// Adjacency in wrappers: stud has outgoing, hole has incoming, both are
 	// neighbors of each other.
 	using PW = PhysicsPartWrapper<BrickPart>;
-	const PW *pA = fx.graph.topology().parts().find_value<PW>(fx.pidA);
-	const PW *pB = fx.graph.topology().parts().find_value<PW>(fx.pidB);
+	const PW *pA = topology_view.parts().find_value<PW>(fx.pidA);
+	const PW *pB = topology_view.parts().find_value<PW>(fx.pidB);
 	assert(pA && pB);
 	assert(pA->outgoings().contains(fx.csid));
 	assert(pB->incomings().contains(fx.csid));
@@ -325,11 +343,65 @@ static void test_topology_and_constraints() {
 
 	// Connection bundle stores the segment id
 	ConnectionBundleKey key{fx.pidA, fx.pidB};
-	const auto &bundles = fx.graph.topology().connection_bundles();
+	const auto &bundles = topology_view.connection_bundles();
 	auto it = bundles.find(key);
 	assert(it != bundles.end());
 	const auto &cbw = it->second;
 	assert(cbw.wrapped().conn_seg_ids.contains(fx.csid));
+
+	// An explicit runtime disconnection is not a physics-originated
+	// disassembly.
+	std::expected<void, DisconnectError> disconnect_result =
+	    topology_view.disconnect(fx.csid);
+	assert(disconnect_result.has_value());
+	assert(topology_view.connection_segments().empty());
+	assert(fx.hooks.disassembled_events.empty());
+
+	// Runtime component alignment has no PhysicsGraph contract yet.
+	ConnSegRef csref{
+	    {fx.pidA, BrickPart::StudId},
+	    {fx.pidB, BrickPart::HoleId},
+	};
+	bool alignment_rejected = false;
+	try {
+		ConnectionSegment conn_seg;
+		(void)topology_view.connect(csref.first, csref.second, conn_seg,
+		                            AlignPolicy::MoveHoleComponent);
+	} catch (const std::invalid_argument &) {
+		alignment_rejected = true;
+	}
+	assert(alignment_rejected);
+	assert(topology_view.connection_segments().empty());
+}
+
+// Owner-aware connection edits must be rejected before the embedded topology
+// changes while a simulation step is active.
+static void test_topology_modification_during_simulation_step() {
+	PhysicsGraphFixture fx{/*create_initial_connection=*/false};
+	TopologyView topology_view{fx.graph};
+	assert(topology_view.connection_segments().empty());
+	assert(topology_view.connection_bundles().empty());
+
+	fx.graph.do_pre_step();
+	bool modification_rejected = false;
+	try {
+		ConnSegRef csref{
+		    {fx.pidA, BrickPart::StudId},
+		    {fx.pidB, BrickPart::HoleId},
+		};
+		ConnectionSegment conn_seg;
+		(void)topology_view.connect(csref.first, csref.second, conn_seg,
+		                            AlignPolicy::None);
+	} catch (const std::logic_error &) {
+		modification_rejected = true;
+	}
+	assert(modification_rejected);
+	assert(topology_view.connection_segments().empty());
+	assert(topology_view.connection_bundles().empty());
+
+	fx.env.scene->simulate(1.0f / 60.0f);
+	fx.env.scene->fetchResults(true);
+	fx.graph.do_post_step();
 }
 
 // Exercise PhysxBinding::pairFound branches via the PxScene callback.
@@ -370,12 +442,16 @@ static void test_filter_callback_pairFound() {
 	{
 		// Create one connection segment between stud(A) and hole(B).
 		ConnectionSegment cs{};
-		auto csid_opt = fx.graph.topology().connect(
-		    InterfaceRef{fx.pidA, BrickPart::StudId},
-		    InterfaceRef{fx.pidB, BrickPart::HoleId}, cs);
+		ConnSegRef csref{
+		    {fx.pidA, BrickPart::StudId},
+		    {fx.pidB, BrickPart::HoleId},
+		};
+		TopologyView topology_view{fx.graph};
+		auto csid_opt = topology_view.connect(csref.first, csref.second, cs,
+		                                      AlignPolicy::None);
 		assert(csid_opt.has_value());
 
-		const auto &bundles = fx.graph.topology().connection_bundles();
+		const auto &bundles = topology_view.connection_bundles();
 		assert(bundles.size() == 1);
 		ConnectionBundleKey key{fx.pidA, fx.pidB};
 		auto it = bundles.find(key);
@@ -506,7 +582,8 @@ static void test_event_callback_onContact() {
 
 		fx.graph.do_post_step();
 		assert(fx.hooks.assembled_events.empty());
-		assert(fx.graph.topology().connection_segments().size() == 0);
+		TopologyView topology_view{fx.graph};
+		assert(topology_view.connection_segments().size() == 0);
 	}
 
 	// Case 2: shapes not mapped to any interface => ignored.
@@ -543,7 +620,8 @@ static void test_event_callback_onContact() {
 
 		fx.graph.do_post_step();
 		assert(fx.hooks.assembled_events.empty());
-		assert(fx.graph.topology().connection_segments().size() == 0);
+		TopologyView topology_view{fx.graph};
+		assert(topology_view.connection_segments().size() == 0);
 
 		// Clean up the extra shapes (actors hold references).
 		unmappedA->release();
@@ -574,7 +652,8 @@ static void test_event_callback_onContact() {
 
 		fx.graph.do_post_step();
 		assert(fx.hooks.assembled_events.empty());
-		assert(fx.graph.topology().connection_segments().size() == 0);
+		TopologyView topology_view{fx.graph};
+		assert(topology_view.connection_segments().size() == 0);
 	}
 
 	// Case 4: full assembly detection path with stud(A) contacting hole(B)
@@ -613,7 +692,8 @@ static void test_event_callback_onContact() {
 		assert(debug_infos[0].csref == evt.csref);
 
 		// Exactly one connection segment should now exist in the topology.
-		const auto &conn_segs = fx.graph.topology().connection_segments();
+		TopologyView topology_view{fx.graph};
+		const auto &conn_segs = topology_view.connection_segments();
 		assert(conn_segs.size() == 1);
 		const ConnSegRef *stored_csref =
 		    conn_segs.template find_key<ConnSegRef>(evt.csid);
@@ -633,7 +713,7 @@ static void test_event_callback_onContact() {
 		fx.env.scene->fetchResults(true);
 		fx.graph.do_post_step();
 		assert(fx.hooks.assembled_events.size() == 1);
-		assert(fx.graph.topology().connection_segments().size() == 1);
+		assert(topology_view.connection_segments().size() == 1);
 	}
 
 	// Case 5: changing the graph-owned debug setting after scene binding
@@ -677,7 +757,8 @@ static void test_event_callback_onContact() {
 
 		fx.graph.do_post_step();
 		assert(fx.hooks.assembled_events.size() == 1);
-		assert(fx.graph.topology().connection_segments().size() == 1);
+		TopologyView topology_view{fx.graph};
+		assert(topology_view.connection_segments().size() == 1);
 		assert(fx.graph.get_assembly_debug_infos().empty());
 
 		fx.graph.set_collect_assembly_debug_info(true);
@@ -743,7 +824,8 @@ static void test_event_callback_filters_assembly_inputs() {
 
 	fx.graph.do_post_step();
 	assert(fx.hooks.assembled_events.empty());
-	assert(fx.graph.topology().connection_segments().size() == 0);
+	TopologyView topology_view{fx.graph};
+	assert(topology_view.connection_segments().size() == 0);
 }
 
 // A physics removal closes a USD writeback block. Its deferred self-notice may
@@ -847,7 +929,8 @@ static void test_removal_writeback_binds_retried_usd_connection() {
 			        .find_key<TestBridge::PhysicsConnSegId>(
 			            TestBridge::UsdConnSegId{*duplicate_usd_csid});
 			assert(duplicate_physics_csid != nullptr);
-			assert(physics_graph.topology().connection_segments().contains(
+			TopologyView physics_view{physics_graph};
+			assert(physics_view.connection_segments().contains(
 			    duplicate_physics_csid->value()));
 		}
 		assert(physics_graph.unbind_physx_scene());
@@ -862,6 +945,7 @@ static void test_removal_writeback_binds_retried_usd_connection() {
 int main() {
 	test_bind_unbind_scene();
 	test_topology_and_constraints();
+	test_topology_modification_during_simulation_step();
 	test_filter_callback_pairFound();
 	test_event_callback_onContact();
 	test_event_callback_filters_assembly_inputs();

@@ -7,6 +7,7 @@ import bricksim.core.connection_bundles;
 import bricksim.core.topology_storage;
 import bricksim.core.topology_graph;
 import bricksim.core.topology_capabilities;
+import bricksim.core.connection_edit_capabilities;
 import bricksim.core.connections;
 import bricksim.core.component_index;
 import bricksim.physx.assembly;
@@ -69,6 +70,8 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	class TopologyHooks;
 
   public:
+	static constexpr bool IsPhysicsGraph = true;
+
 	using TopologyGraph =
 	    LegoGraph<type_list<Ps...>, PhysicsPartWrapper,
 	              type_list<physx::PxRigidDynamic *>,
@@ -119,14 +122,6 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		PhysicsConstraintScheduler &constraint_scheduler_;
 		FilteringResetAggregator &filtering_reset_;
 		PartValidationQueue &parts_to_validate_;
-		bool &in_simulation_step_;
-
-		void check_not_in_simulation_step() const {
-			if (in_simulation_step_) {
-				throw std::runtime_error(
-				    "Topology modification not allowed during simulation step");
-			}
-		}
 
 	  public:
 		TopologyHooks(PhysicsGraph *owner)
@@ -134,8 +129,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		      component_index_{owner->component_index_},
 		      constraint_scheduler_{owner->constraint_scheduler_},
 		      filtering_reset_{owner->filtering_reset_},
-		      parts_to_validate_{owner->parts_to_validate_},
-		      in_simulation_step_{owner->in_simulation_step_} {}
+		      parts_to_validate_{owner->parts_to_validate_} {}
 
 		~TopologyHooks() = default;
 		TopologyHooks(const TopologyHooks &) = delete;
@@ -144,7 +138,6 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		TopologyHooks &operator=(TopologyHooks &&) = delete;
 
 		void on_part_added(G::PartEntry entry) {
-			check_not_in_simulation_step();
 			PartId pid = entry.template key<PartId>();
 			parts_to_validate_.emplace(pid);
 			shape_mapping_.add_part(entry);
@@ -153,7 +146,6 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		}
 
 		void on_part_removing(G::PartEntry entry) {
-			check_not_in_simulation_step();
 			PartId pid = entry.template key<PartId>();
 			parts_to_validate_.erase(pid);
 			shape_mapping_.remove_part(entry);
@@ -197,7 +189,6 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		                  [[maybe_unused]] G::ConnBundleEntry cb_entry,
 		                  [[maybe_unused]] const InterfaceSpec &stud_spec,
 		                  [[maybe_unused]] const InterfaceSpec &hole_spec) {
-			check_not_in_simulation_step();
 			const auto &[stud_if_ref, hole_if_ref] =
 			    cs_entry.template key<ConnSegRef>();
 			const auto &[stud_pid, stud_ifid] = stud_if_ref;
@@ -208,7 +199,6 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 
 		void on_disconnected([[maybe_unused]] ConnSegId csid,
 		                     const ConnSegRef &csref) {
-			check_not_in_simulation_step();
 			const auto &[stud_if_ref, hole_if_ref] = csref;
 			const auto &[stud_pid, stud_ifid] = stud_if_ref;
 			const auto &[hole_pid, hole_ifid] = hole_if_ref;
@@ -245,12 +235,44 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	PhysicsGraph(PhysicsGraph &&) = delete;
 	PhysicsGraph &operator=(PhysicsGraph &&) = delete;
 
-	TopologyGraph &topology() {
+	const TopologyGraph &topology() const {
 		return topology_;
 	}
 
-	const TopologyGraph &topology() const {
-		return topology_;
+	// Registers one already-existing actor-backed part. The actor and shapes
+	// remain externally owned. Throws if the actor is null, is already
+	// registered, or registration occurs during a simulation step.
+	template <class P>
+	    requires(in_pack<std::remove_cvref_t<P>, Ps...> &&
+	             std::constructible_from<std::remove_cvref_t<P>, P>)
+	PartId register_part(physx::PxRigidDynamic *actor,
+	                     std::vector<InterfaceShapePair> interface_shapes,
+	                     P &&part) {
+		require_not_in_simulation_step();
+		if (actor == nullptr) {
+			throw std::invalid_argument(
+			    "PhysicsGraph::register_part: actor is null");
+		}
+
+		using Part = std::remove_cvref_t<P>;
+		std::optional<PartId> pid = topology_.template add_part<Part>(
+		    actor, std::move(interface_shapes), std::forward<P>(part));
+		if (!pid) [[unlikely]] {
+			throw std::logic_error(
+			    "PhysicsGraph::register_part: actor is already registered");
+		}
+		return *pid;
+	}
+
+	// Unregisters one actor-backed part without releasing the actor or shapes.
+	// Throws if the part is absent or unregistration occurs during a simulation
+	// step.
+	void unregister_part(PartId pid) {
+		require_not_in_simulation_step();
+		if (!topology_.remove_part(pid)) [[unlikely]] {
+			throw std::logic_error(
+			    "PhysicsGraph::unregister_part: part is not registered");
+		}
 	}
 
 	AssemblyChecker &assembly_checker() {
@@ -340,17 +362,12 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 
 			if constexpr (EnableBreakage) {
 				for (ConnSegId csid : pending_disassemblies) {
-					const auto *cs_entry =
-					    topology_.connection_segments().find(csid);
-					ConnSegRef csref = cs_entry->template key<ConnSegRef>();
-					ConnectionSegment conn_seg = cs_entry->value().wrapped();
-					bool disconnected = topology_.disconnect(csid).has_value();
-					if (disconnected) {
-						if constexpr (HasOnDisassembledHook) {
-							if (hooks_) {
-								hooks_->on_disassembled(csid, csref, conn_seg);
-							}
-						}
+					std::expected<void, DisconnectError> disassembly_result =
+					    disassemble_connection(csid);
+					if (!disassembly_result.has_value()) [[unlikely]] {
+						log_error("Failed to disconnect connection segment {} "
+						          "during disassembly",
+						          csid);
 					}
 				}
 			}
@@ -361,18 +378,13 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 					const auto &[stud_ifref, hole_ifref] = csref;
 					const auto &[stud_pid, stud_ifid] = stud_ifref;
 					const auto &[hole_pid, hole_ifid] = hole_ifref;
-					auto csid =
-					    topology_.connect(stud_ifref, hole_ifref, conn_seg);
-					if (!csid.has_value()) {
+					std::expected<ConnSegId, ConnectError> connection_result =
+					    assemble_connection(csref, conn_seg);
+					if (!connection_result.has_value()) {
 						log_error("Failed to connect {} #{} to {} #{} during "
 						          "assembly",
 						          stud_pid, stud_ifid, hole_pid, hole_ifid);
 						continue;
-					}
-					if constexpr (HasOnAssembledHook) {
-						if (hooks_) {
-							hooks_->on_assembled(*csid, csref, conn_seg);
-						}
 					}
 				}
 			}
@@ -441,6 +453,51 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 
 	PhysicsStepProfiling current_step_profiling_{};
 	PhysicsStepProfiling last_step_profiling_{};
+
+	// Requires structural operations to occur outside an active simulation
+	// step, before they can mutate the embedded topology.
+	void require_not_in_simulation_step() const {
+		if (in_simulation_step_) {
+			throw std::logic_error(
+			    "Topology modification not allowed during simulation step");
+		}
+	}
+
+	// Commits a physics-originated connection and reports it after insertion.
+	std::expected<ConnSegId, ConnectError>
+	assemble_connection(const ConnSegRef &csref,
+	                    const ConnectionSegment &conn_seg) {
+		require_not_in_simulation_step();
+		std::expected<ConnSegId, ConnectError> connection_result =
+		    topology_.connect(csref.first, csref.second, conn_seg);
+		if (connection_result.has_value()) {
+			if constexpr (HasOnAssembledHook) {
+				if (hooks_) {
+					hooks_->on_assembled(*connection_result, csref, conn_seg);
+				}
+			}
+		}
+		return connection_result;
+	}
+
+	// Commits a physics-originated removal and reports it after disconnection.
+	std::expected<void, DisconnectError>
+	disassemble_connection(ConnSegId csid) {
+		require_not_in_simulation_step();
+		const auto *cs_entry = topology_.connection_segments().find(csid);
+		ConnSegRef csref = cs_entry->template key<ConnSegRef>();
+		ConnectionSegment conn_seg = cs_entry->value().wrapped();
+		std::expected<void, DisconnectError> disconnect_result =
+		    topology_.disconnect(csid);
+		if (disconnect_result.has_value()) {
+			if constexpr (HasOnDisassembledHook) {
+				if (hooks_) {
+					hooks_->on_disassembled(csid, csref, conn_seg);
+				}
+			}
+		}
+		return disconnect_result;
+	}
 
 	void validate_part_actor(PartId pid) {
 		typename TopologyGraph::PartConstEntry entry =
@@ -518,6 +575,46 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	static_assert(TopologyGraph::HasOnBundleRemovedHook);
 	static_assert(TopologyGraph::HasOnConnectedHook);
 	static_assert(TopologyGraph::HasOnDisconnectedHook);
+
+	friend class TopologyView<PhysicsGraph>;
+	friend class TopologyView<const PhysicsGraph>;
+};
+
+// Exposes the complete runtime topology and owner-aware connection edits
+// without exposing the embedded graph's structural mutation or mutable-wrapper
+// operations.
+export template <class G>
+    requires(!std::is_reference_v<G> && std::remove_cv_t<G>::IsPhysicsGraph)
+class TopologyView<G>
+    : public TopologyView<const typename std::remove_cv_t<G>::TopologyGraph> {
+  public:
+	explicit TopologyView(G &g) noexcept
+	    : TopologyView<const typename std::remove_cv_t<G>::TopologyGraph>{
+	          g.topology()},
+	      g_{&g} {}
+
+	std::expected<ConnSegId, ConnectError>
+	connect(const InterfaceRef &stud_if, const InterfaceRef &hole_if,
+	        const ConnectionSegment &conn_seg, AlignPolicy align_policy) const
+	    requires(!std::is_const_v<G>)
+	{
+		if (align_policy != AlignPolicy::None) {
+			throw std::invalid_argument(
+			    "PhysicsGraph does not support connection alignment");
+		}
+		g_->require_not_in_simulation_step();
+		return g_->topology_.connect(stud_if, hole_if, conn_seg);
+	}
+
+	std::expected<void, DisconnectError> disconnect(ConnSegId csid) const
+	    requires(!std::is_const_v<G>)
+	{
+		g_->require_not_in_simulation_step();
+		return g_->topology_.disconnect(csid);
+	}
+
+  private:
+	G *g_;
 };
 
 } // namespace bricksim

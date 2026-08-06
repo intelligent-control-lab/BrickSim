@@ -582,7 +582,7 @@ export double get_connection_utilization(const PathStr &connection_path) {
 		// This happens on graph divergence
 		return -1.0;
 	}
-	TopologyView physics_view{physics_graph->topology()};
+	TopologyView physics_view{*physics_graph};
 	auto *csw = physics_view.connection_segments().find_value(
 	    physics_csid_ptr->value());
 	if (!csw) {

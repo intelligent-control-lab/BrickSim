@@ -278,9 +278,9 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		    {physics_stud_pid_opt.value(), stud_ifid},
 		    {physics_hole_pid_opt.value(), hole_ifid},
 		};
+		TopologyView physics_view{*physics_graph_};
 		const auto *cs_entry_ptr =
-		    physics_graph_->topology().connection_segments().find(
-		        physics_csref);
+		    physics_view.connection_segments().find(physics_csref);
 		if (!cs_entry_ptr) {
 			return std::nullopt;
 		}
@@ -507,17 +507,9 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 			return false;
 		}
 		const P &part = usd_pw.wrapped();
-		auto colliders = resolve_collider_shapes(usd_pw.colliders());
-		std::optional<PartId> physics_pid_opt =
-		    physics_graph_->topology().template add_part<P>(
-		        px_actor, std::move(colliders), part);
-		if (!physics_pid_opt) [[unlikely]] {
-			log_error("UsdPhysicsBridge: failed to add part id {} to physics "
-			          "graph",
-			          usd_pid);
-			return false;
-		}
-		PartId physics_pid = *physics_pid_opt;
+		auto interface_shapes = resolve_collider_shapes(usd_pw.colliders());
+		PartId physics_pid = physics_graph_->register_part(
+		    px_actor, std::move(interface_shapes), part);
 		PhysicsPartId t_physics_pid{physics_pid};
 		if (!pid_mapping_.emplace(t_physics_pid, t_usd_pid)) [[unlikely]] {
 			log_error("UsdPhysicsBridge: failed to map physics part id {} and "
@@ -540,7 +532,7 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		// Unbind a part in PhysicsGraph.
 		// First, remove all connections in bookkeeping table.
 		// No need to remove connections from PhysicsGraph here,
-		// remove_part(...) will do that.
+		// unregister_part(...) will do that.
 		auto remove_conn_entry = [&](ConnSegId physics_csid) {
 			PhysicsConnSegId t_physics_csid{physics_csid};
 			bool erased = csid_mapping_.erase(t_physics_csid);
@@ -554,7 +546,8 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 				}
 			}
 		};
-		physics_graph_->topology().parts().visit(
+		TopologyView physics_view{*physics_graph_};
+		physics_view.parts().visit(
 		    physics_pid, [&]<PartLike P>(const PhysicsPartWrapper<P> &pw) {
 			    for (ConnSegId csid : pw.outgoings()) {
 				    remove_conn_entry(csid);
@@ -564,14 +557,7 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 			    }
 		    });
 		// Then, remove the part itself
-		bool removed =
-		    physics_graph_->topology().remove_part(physics_pid).has_value();
-		if (!removed) [[unlikely]] {
-			log_error("UsdPhysicsBridge: failed to remove physics part id {} "
-			          "during unbind",
-			          physics_pid);
-			// Fallthrough
-		}
+		physics_graph_->unregister_part(physics_pid);
 		// Finally, remove from mapping
 		PhysicsPartId t_physics_pid{physics_pid};
 		bool erased = pid_mapping_.erase(t_physics_pid);
@@ -617,9 +603,14 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 			// Endpoint parts not bound yet
 			return false;
 		}
-		auto physics_csid_opt = physics_graph_->topology().connect(
+		ConnSegRef physics_csref{
 		    {t_physics_stud_pid->value(), stud_ifid},
-		    {t_physics_hole_pid->value(), hole_ifid}, usd_csw.wrapped());
+		    {t_physics_hole_pid->value(), hole_ifid},
+		};
+		TopologyView physics_view{*physics_graph_};
+		auto physics_csid_opt =
+		    physics_view.connect(physics_csref.first, physics_csref.second,
+		                         usd_csw.wrapped(), AlignPolicy::None);
 		if (!physics_csid_opt) {
 			// Failed to connect. This could happen when two graphs diverge.
 			if (warn_divergence_) {
@@ -656,8 +647,8 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 			return false;
 		}
 		ConnSegId physics_csid = t_physics_csid_ptr->value();
-		bool disconnected =
-		    physics_graph_->topology().disconnect(physics_csid).has_value();
+		TopologyView physics_view{*physics_graph_};
+		bool disconnected = physics_view.disconnect(physics_csid).has_value();
 		if (!disconnected) [[unlikely]] {
 			log_error("UsdPhysicsBridge: failed to disconnect physics conn "
 			          "seg id {} during unbind of USD conn seg id {}",
@@ -726,9 +717,9 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		if (px_actor == nullptr) {
 			return;
 		}
+		TopologyView physics_view{*physics_graph_};
 		const PartId *physics_pid_ptr =
-		    physics_graph_->topology().parts().template find_key<PartId>(
-		        px_actor);
+		    physics_view.parts().template find_key<PartId>(px_actor);
 		if (physics_pid_ptr == nullptr) {
 			return;
 		}

@@ -3,8 +3,11 @@ import bricksim.core.parts;
 import bricksim.core.brick_part;
 import bricksim.core.units;
 import bricksim.core.topology_types;
+import bricksim.core.topology_capabilities;
+import bricksim.core.connection_edit_capabilities;
 import bricksim.core.connections;
 import bricksim.physx.shape_mapping;
+import bricksim.physx.physics_graph_storage;
 import bricksim.physx.physics_graph;
 import bricksim.physx.scene_binding;
 import bricksim.utils.type_list;
@@ -273,18 +276,17 @@ struct PhysicsGraphScenarioFixture {
 		physx::PxShape *stud_shape = nullptr;
 		auto *actor = create_brick_actor(
 		    env, part, as<physx::PxTransform>(pose), hole_shape, stud_shape);
-		std::initializer_list<InterfaceShapePair> ifs{
+		std::vector<InterfaceShapePair> interface_shapes{
 		    InterfaceShapePair{BrickPart::HoleId, hole_shape},
 		    InterfaceShapePair{BrickPart::StudId, stud_shape},
 		};
-		auto pid_opt =
-		    graph.topology().add_part<BrickPart>(actor, ifs, L, W, H, color);
-		assert(pid_opt.has_value());
+		PartId pid = graph.register_part(actor, std::move(interface_shapes),
+		                                 std::move(part));
 		bricks.push_back(BrickHandle{
 		    .actor = actor,
 		    .hole_shape = hole_shape,
 		    .stud_shape = stud_shape,
-		    .pid = *pid_opt,
+		    .pid = pid,
 		    .L = L,
 		    .W = W,
 		    .H = H,
@@ -295,8 +297,10 @@ struct PhysicsGraphScenarioFixture {
 
 	void connect(const BrickHandle &stud, const BrickHandle &hole,
 	             const ConnectionSegment &conn_seg) {
-		auto csid = graph.topology().connect(stud.stud_ref(), hole.hole_ref(),
-		                                     conn_seg);
+		ConnSegRef csref{stud.stud_ref(), hole.hole_ref()};
+		TopologyView topology_view{graph};
+		auto csid = topology_view.connect(csref.first, csref.second, conn_seg,
+		                                  AlignPolicy::None);
 		assert(csid.has_value());
 	}
 
@@ -338,10 +342,11 @@ void expect_connection(const PhysicsGraphScenarioFixture &fx,
                        const BrickHandle &stud, const BrickHandle &hole,
                        const ConnectionSegment &expected) {
 	ConnSegRef csref{stud.stud_ref(), hole.hole_ref()};
+	TopologyView topology_view{fx.graph};
 	const ConnSegId *csid =
-	    fx.graph.topology().connection_segments().find_key<ConnSegId>(csref);
+	    topology_view.connection_segments().find_key<ConnSegId>(csref);
 	assert(csid != nullptr);
-	const auto &csw = fx.graph.topology().connection_segment_at(*csid);
+	const auto &csw = topology_view.connection_segment_at(*csid);
 	assert(csw.wrapped().offset == expected.offset);
 	assert(csw.wrapped().yaw == expected.yaw);
 }
@@ -389,8 +394,9 @@ void test_same_step_stud_side_followers_are_kept() {
 	fx.connect(C, A, cs(0, 0));
 	fx.connect(C, B, cs(2, 0));
 
+	TopologyView topology_view{fx.graph};
 	const std::size_t baseline_segments =
-	    fx.graph.topology().connection_segments().size();
+	    topology_view.connection_segments().size();
 	assert(baseline_segments == 2);
 
 	fx.begin_step();
@@ -398,8 +404,7 @@ void test_same_step_stud_side_followers_are_kept() {
 	inject_contact_for_connection(fx, B, D, cs(-2, 0));
 	fx.end_step();
 
-	assert(fx.graph.topology().connection_segments().size() ==
-	       baseline_segments + 2);
+	assert(topology_view.connection_segments().size() == baseline_segments + 2);
 	assert(fx.hooks.assembled_events.size() == 2);
 	expect_connection(fx, A, D, cs(0, 0));
 	expect_connection(fx, B, D, cs(-2, 0));
@@ -424,8 +429,9 @@ void test_same_step_hole_side_followers_are_kept() {
 	fx.connect(D, F, cs(0, 0));
 	fx.connect(E, F, cs(-2, 0));
 
+	TopologyView topology_view{fx.graph};
 	const std::size_t baseline_segments =
-	    fx.graph.topology().connection_segments().size();
+	    topology_view.connection_segments().size();
 	assert(baseline_segments == 2);
 
 	fx.begin_step();
@@ -433,8 +439,7 @@ void test_same_step_hole_side_followers_are_kept() {
 	inject_contact_for_connection(fx, A, E, cs(2, 0));
 	fx.end_step();
 
-	assert(fx.graph.topology().connection_segments().size() ==
-	       baseline_segments + 2);
+	assert(topology_view.connection_segments().size() == baseline_segments + 2);
 	assert(fx.hooks.assembled_events.size() == 2);
 	expect_connection(fx, A, D, cs(0, 0));
 	expect_connection(fx, A, E, cs(2, 0));
@@ -469,8 +474,9 @@ void test_same_step_many_to_many_followers_are_kept() {
 	fx.connect(D, F, cs(0, 0));
 	fx.connect(E, F, cs(-4, 0));
 
+	TopologyView topology_view{fx.graph};
 	const std::size_t baseline_segments =
-	    fx.graph.topology().connection_segments().size();
+	    topology_view.connection_segments().size();
 	assert(baseline_segments == 4);
 
 	fx.begin_step();
@@ -479,8 +485,7 @@ void test_same_step_many_to_many_followers_are_kept() {
 	inject_contact_for_connection(fx, B, E, cs(2, 0));
 	fx.end_step();
 
-	assert(fx.graph.topology().connection_segments().size() ==
-	       baseline_segments + 3);
+	assert(topology_view.connection_segments().size() == baseline_segments + 3);
 	assert(fx.hooks.assembled_events.size() == 3);
 	expect_connection(fx, A, D, cs(0, 0));
 	expect_connection(fx, B, D, cs(-2, 0));
@@ -509,16 +514,16 @@ void test_post_merge_closure_stud_side_followers_are_added() {
 	fx.connect(C, A, cs(0, 0));
 	fx.connect(C, B, cs(2, 0));
 
+	TopologyView topology_view{fx.graph};
 	const std::size_t baseline_segments =
-	    fx.graph.topology().connection_segments().size();
+	    topology_view.connection_segments().size();
 	assert(baseline_segments == 2);
 
 	fx.begin_step();
 	inject_contact_for_connection(fx, A, D, cs(0, 0));
 	fx.end_step();
 
-	assert(fx.graph.topology().connection_segments().size() ==
-	       baseline_segments + 2);
+	assert(topology_view.connection_segments().size() == baseline_segments + 2);
 	assert(fx.hooks.assembled_events.size() == 2);
 	expect_connection(fx, A, D, cs(0, 0));
 	expect_connection(fx, B, D, cs(-2, 0));
@@ -543,8 +548,9 @@ void test_duplicate_seed_contacts_do_not_duplicate_closure() {
 	fx.connect(C, A, cs(0, 0));
 	fx.connect(C, B, cs(2, 0));
 
+	TopologyView topology_view{fx.graph};
 	const std::size_t baseline_segments =
-	    fx.graph.topology().connection_segments().size();
+	    topology_view.connection_segments().size();
 	assert(baseline_segments == 2);
 
 	fx.begin_step();
@@ -552,8 +558,7 @@ void test_duplicate_seed_contacts_do_not_duplicate_closure() {
 	inject_contact_for_connection(fx, A, D, cs(0, 0));
 	fx.end_step();
 
-	assert(fx.graph.topology().connection_segments().size() ==
-	       baseline_segments + 2);
+	assert(topology_view.connection_segments().size() == baseline_segments + 2);
 	assert(fx.hooks.assembled_events.size() == 2);
 	expect_connection(fx, A, D, cs(0, 0));
 	expect_connection(fx, B, D, cs(-2, 0));
@@ -578,16 +583,16 @@ void test_post_merge_closure_hole_side_followers_are_added() {
 	fx.connect(D, F, cs(0, 0));
 	fx.connect(E, F, cs(-2, 0));
 
+	TopologyView topology_view{fx.graph};
 	const std::size_t baseline_segments =
-	    fx.graph.topology().connection_segments().size();
+	    topology_view.connection_segments().size();
 	assert(baseline_segments == 2);
 
 	fx.begin_step();
 	inject_contact_for_connection(fx, A, D, cs(0, 0));
 	fx.end_step();
 
-	assert(fx.graph.topology().connection_segments().size() ==
-	       baseline_segments + 2);
+	assert(topology_view.connection_segments().size() == baseline_segments + 2);
 	assert(fx.hooks.assembled_events.size() == 2);
 	expect_connection(fx, A, D, cs(0, 0));
 	expect_connection(fx, A, E, cs(2, 0));
@@ -620,16 +625,16 @@ void test_post_merge_closure_many_to_many_followers_are_added() {
 	fx.connect(D, F, cs(0, 0));
 	fx.connect(E, F, cs(-4, 0));
 
+	TopologyView topology_view{fx.graph};
 	const std::size_t baseline_segments =
-	    fx.graph.topology().connection_segments().size();
+	    topology_view.connection_segments().size();
 	assert(baseline_segments == 4);
 
 	fx.begin_step();
 	inject_contact_for_connection(fx, A, D, cs(0, 0));
 	fx.end_step();
 
-	assert(fx.graph.topology().connection_segments().size() ==
-	       baseline_segments + 3);
+	assert(topology_view.connection_segments().size() == baseline_segments + 3);
 	assert(fx.hooks.assembled_events.size() == 3);
 	expect_connection(fx, A, D, cs(0, 0));
 	expect_connection(fx, B, D, cs(-2, 0));
@@ -655,8 +660,9 @@ void test_late_follower_contact_after_merge_is_recovered() {
 	fx.connect(C, A, cs(0, 0));
 	fx.connect(C, B, cs(2, 0));
 
+	TopologyView topology_view{fx.graph};
 	const std::size_t baseline_segments =
-	    fx.graph.topology().connection_segments().size();
+	    topology_view.connection_segments().size();
 	assert(baseline_segments == 2);
 
 	fx.begin_step();
@@ -668,8 +674,7 @@ void test_late_follower_contact_after_merge_is_recovered() {
 	inject_contact_for_connection(fx, B, D, cs(-2, 0));
 	fx.end_step();
 
-	assert(fx.graph.topology().connection_segments().size() ==
-	       baseline_segments + 2);
+	assert(topology_view.connection_segments().size() == baseline_segments + 2);
 	assert(fx.hooks.assembled_events.size() == 2);
 	expect_connection(fx, A, D, cs(0, 0));
 	expect_connection(fx, B, D, cs(-2, 0));
