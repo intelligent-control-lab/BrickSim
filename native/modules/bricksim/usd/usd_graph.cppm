@@ -228,10 +228,6 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
 		return stage_;
 	}
 
-	const TopologyGraph &topology() const {
-		return topology_;
-	}
-
 	LegoAllocator &allocator() noexcept {
 		return allocator_;
 	}
@@ -1144,7 +1140,7 @@ class TopologyView<G>
   public:
 	explicit TopologyView(G &g) noexcept
 	    : TopologyView<const typename std::remove_cv_t<G>::TopologyGraph>{
-	          g.topology()},
+	          g.topology_},
 	      g_{&g} {}
 
 	// Returns the exact environment of a realized topology part.

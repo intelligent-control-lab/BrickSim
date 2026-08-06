@@ -251,11 +251,11 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 	lookup_connection_info(const pxr::SdfPath &stud_path, InterfaceId stud_ifid,
 	                       const pxr::SdfPath &hole_path,
 	                       InterfaceId hole_ifid) const {
+		TopologyView usd_view{*usd_graph_};
 		auto find_physics_pid =
-		    [this](const pxr::SdfPath &part_path) -> std::optional<PartId> {
+		    [&](const pxr::SdfPath &part_path) -> std::optional<PartId> {
 			const auto *usd_pid_ptr =
-			    usd_graph_->topology().parts().template find_key<PartId>(
-			        part_path);
+			    usd_view.parts().template find_key<PartId>(part_path);
 			if (!usd_pid_ptr) {
 				return std::nullopt;
 			}
@@ -356,22 +356,20 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		info.usd_hole_pid =
 		    pid_mapping_.key_of<UsdPartId>(PhysicsPartId{info.physics_hole_pid})
 		        .value();
+		TopologyView usd_view{*usd_graph_};
 		info.stud_path =
-		    usd_graph_->topology().parts().template key_of<pxr::SdfPath>(
-		        info.usd_stud_pid);
+		    usd_view.parts().template key_of<pxr::SdfPath>(info.usd_stud_pid);
 		info.hole_path =
-		    usd_graph_->topology().parts().template key_of<pxr::SdfPath>(
-		        info.usd_hole_pid);
-		info.env_id = TopologyView{*usd_graph_}.part_env_id(info.usd_stud_pid);
+		    usd_view.parts().template key_of<pxr::SdfPath>(info.usd_hole_pid);
+		info.env_id = usd_view.part_env_id(info.usd_stud_pid);
 		const auto *usd_csid_ptr =
 		    csid_mapping_.template find_key<UsdConnSegId>(
 		        PhysicsConnSegId{info.physics_csid});
 		if (usd_csid_ptr) {
 			info.usd_csid = usd_csid_ptr->value();
 			info.conn_path =
-			    usd_graph_->topology()
-			        .connection_segments()
-			        .template key_of<pxr::SdfPath>(info.usd_csid.value());
+			    usd_view.connection_segments().template key_of<pxr::SdfPath>(
+			        info.usd_csid.value());
 		}
 		return info;
 	}
@@ -571,12 +569,11 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 	}
 
 	bool bind_connection(ConnSegId usd_csid) {
+		TopologyView usd_view{*usd_graph_};
 		const ConnSegRef &usd_csref =
-		    usd_graph_->topology()
-		        .connection_segments()
-		        .template key_of<ConnSegRef>(usd_csid);
-		const SimpleWrapper<ConnectionSegment> &usd_csw =
-		    usd_graph_->topology().connection_segment_at(usd_csid);
+		    usd_view.connection_segments().template key_of<ConnSegRef>(
+		        usd_csid);
+		const auto &usd_csw = usd_view.connection_segment_at(usd_csid);
 		return bind_connection(usd_csid, usd_csref, usd_csw);
 	}
 
@@ -666,7 +663,8 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 	}
 
 	void initial_sync() {
-		usd_graph_->topology().parts().for_each([&](auto &&keys, auto &&pw) {
+		TopologyView usd_view{*usd_graph_};
+		usd_view.parts().for_each([&](auto &&keys, auto &&pw) {
 			PartId pid = std::get<
 			    UsdGraph::TopologyGraph::PartKeys::template index_of<PartId>>(
 			    keys);
@@ -690,7 +688,8 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		if (type != omni::physx::ePTActor) {
 			return;
 		}
-		auto usd_part = usd_graph_->topology().parts().find(sdf_path);
+		TopologyView usd_view{*usd_graph_};
+		auto usd_part = usd_view.parts().find(sdf_path);
 		if (!usd_part) {
 			return;
 		}

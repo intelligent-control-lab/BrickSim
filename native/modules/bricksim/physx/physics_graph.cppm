@@ -235,10 +235,6 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	PhysicsGraph(PhysicsGraph &&) = delete;
 	PhysicsGraph &operator=(PhysicsGraph &&) = delete;
 
-	const TopologyGraph &topology() const {
-		return topology_;
-	}
-
 	// Registers one already-existing actor-backed part. The actor and shapes
 	// remain externally owned. Throws if the actor is null, is already
 	// registered, or registration occurs during a simulation step.
@@ -590,7 +586,7 @@ class TopologyView<G>
   public:
 	explicit TopologyView(G &g) noexcept
 	    : TopologyView<const typename std::remove_cv_t<G>::TopologyGraph>{
-	          g.topology()},
+	          g.topology_},
 	      g_{&g} {}
 
 	std::expected<ConnSegId, ConnectError>

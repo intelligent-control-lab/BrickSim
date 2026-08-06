@@ -568,7 +568,7 @@ test_compute_structure_transforms_multiple_components_with_pose_hints() {
 		                  as<Eigen::Vector3d>(pos)};
 	};
 
-	auto topology_view = TopologyView{g};
+	TopologyView topology_view{g};
 	auto T_10_11_opt = topology_view.lookup_topology_transform(pid10, pid11);
 	assert(T_10_11_opt.has_value());
 	const Transformd T_11_10 = inverse(*T_10_11_opt);
@@ -709,7 +709,7 @@ provision_part_with_path(UsdGraphG &graph, EnvId env_id, BrickPart part) {
 		return std::nullopt;
 	}
 	const pxr::SdfPath *path =
-	    graph.topology().parts().template find_key<pxr::SdfPath>(*pid);
+	    TopologyView{graph}.parts().template find_key<pxr::SdfPath>(*pid);
 	if (!path) {
 		throw std::logic_error("Provisioned part has no topology path");
 	}
@@ -735,8 +735,8 @@ static void test_topology_serializer_export_graph_env_and_pose_hints() {
 	[[maybe_unused]] auto [ignored_pidA, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB, pathB] = *pathB_opt;
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
@@ -794,8 +794,8 @@ static void test_topology_serializer_export_graph_env_filtering() {
 	[[maybe_unused]] auto [ignored_pidA2, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB2, pathB] = *pathB_opt;
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
@@ -889,10 +889,10 @@ test_topology_serializer_import_unknown_part_type_skips_parts_and_connections() 
 	    ser.import_graph(topo, TopologyView{g}, EnvSelection{env_id});
 
 	// Only the known brick part should be present.
-	assert(g.topology().parts().size() == 1);
+	assert(TopologyView{g}.parts().size() == 1);
 	// No connections should have been created.
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 	// Import should not create unresolved endpoint paths or unrealized
 	// connections.
 	assert(g.unresolved_endpoint_paths().empty());

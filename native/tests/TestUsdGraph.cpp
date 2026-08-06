@@ -129,7 +129,7 @@ provision_part_with_path(Graph &graph, EnvId env_id, BrickPart part) {
 		return std::nullopt;
 	}
 	const pxr::SdfPath *path =
-	    graph.topology().parts().template find_key<pxr::SdfPath>(*pid);
+	    TopologyView{graph}.parts().template find_key<pxr::SdfPath>(*pid);
 	if (!path) {
 		throw std::logic_error("Provisioned part has no topology path");
 	}
@@ -366,18 +366,18 @@ static void test_initial_sync_prepopulated_stage() {
 	G g(stage);
 
 	// Two physical bricks and a single realized connection between them.
-	assert(g.topology().parts().size() == 2);
-	assert(g.topology().connection_segments().size() == 1);
-	assert(g.topology().connection_bundles().size() == 1);
+	assert(TopologyView{g}.parts().size() == 2);
+	assert(TopologyView{g}.connection_segments().size() == 1);
+	assert(TopologyView{g}.connection_bundles().size() == 1);
 
 	// Path → PartId mapping
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	using PW = UsdPartWrapper<BrickPart>;
-	const PW *pA = g.topology().parts().find_value<PW>(*pidA);
-	const PW *pB = g.topology().parts().find_value<PW>(*pidB);
+	const PW *pA = TopologyView{g}.parts().find_value<PW>(*pidA);
+	const PW *pB = TopologyView{g}.parts().find_value<PW>(*pidB);
 	assert(pA && pB);
 	assert_brick_colliders(*pA, pathA);
 	assert_brick_colliders(*pB, pathB);
@@ -389,12 +389,13 @@ static void test_initial_sync_prepopulated_stage() {
 	assert(pB->neighbor_parts().contains(*pidA));
 
 	// Dynamic graph connectivity
-	const DgVertexId *a_dg = g.topology().parts().find_key<DgVertexId>(*pidA);
-	const DgVertexId *b_dg = g.topology().parts().find_key<DgVertexId>(*pidB);
+	const DgVertexId *a_dg =
+	    TopologyView{g}.parts().find_key<DgVertexId>(*pidA);
+	const DgVertexId *b_dg =
+	    TopologyView{g}.parts().find_key<DgVertexId>(*pidB);
 	assert(a_dg && b_dg);
-	assert(
-	    g.topology().dynamic_graph().connected(a_dg->value(), b_dg->value()));
-	auto topology_view = TopologyView{g.topology()};
+	TopologyView topology_view{g};
+	assert(topology_view.is_connected(*a_dg, *b_dg));
 	assert(topology_view.is_connected(pathA, pathB));
 
 	auto cc = topology_view.component_view(pathA);
@@ -426,10 +427,10 @@ static void test_initial_sync_part_without_collider_prims() {
 	assert(stage->RemovePrim(part_path.AppendChild(LegoTokens->TopCollider)));
 
 	G g(stage);
-	const PartId *pid = g.topology().parts().find_key<PartId>(part_path);
+	const PartId *pid = TopologyView{g}.parts().find_key<PartId>(part_path);
 	assert(pid);
 	const auto *wrapper =
-	    g.topology().parts().find_value<UsdPartWrapper<BrickPart>>(*pid);
+	    TopologyView{g}.parts().find_value<UsdPartWrapper<BrickPart>>(*pid);
 	assert(wrapper);
 	assert_brick_colliders(*wrapper, part_path);
 }
@@ -473,7 +474,7 @@ static void test_prototype_author_replaces_existing_roots() {
 	assert(layer->GetPrimAtPath(
 	    prototype_path.AppendChild(LegoTokens->TopCollider)));
 	const PartId *updated_pid =
-	    g.topology().parts().template find_key<PartId>(part_path);
+	    TopologyView{g}.parts().template find_key<PartId>(part_path);
 	assert(updated_pid && *updated_pid == pid);
 }
 
@@ -506,9 +507,9 @@ static void test_initial_sync_cross_env_connection_stays_unrealized() {
 
 	G g(stage);
 
-	assert(g.topology().parts().size() == 2);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 2);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 	assert(g.unresolved_endpoint_paths().empty());
 
 	auto unreal_conns = g.unrealized_connection_paths();
@@ -524,9 +525,9 @@ static void test_incremental_alloc_via_allocator() {
 
 	G g(stage);
 
-	assert(g.topology().parts().size() == 0);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 0);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 
 	BrickColor red{255, 0, 0};
 	BrickColor green{0, 255, 0};
@@ -544,12 +545,12 @@ static void test_incremental_alloc_via_allocator() {
 	pxr::SdfPath pathB = std::get<0>(allocB);
 
 	// After authoring the two bricks, the graph should now see two parts
-	assert(g.topology().parts().size() == 2);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 2);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	// Now author a connection; graph must realize it
@@ -558,12 +559,12 @@ static void test_incremental_alloc_via_allocator() {
 	    pathA, BrickPart::StudId, pathB, BrickPart::HoleId, cs);
 	(void)connPath;
 
-	assert(g.topology().connection_segments().size() == 1);
-	assert(g.topology().connection_bundles().size() == 1);
+	assert(TopologyView{g}.connection_segments().size() == 1);
+	assert(TopologyView{g}.connection_bundles().size() == 1);
 
 	using PW = UsdPartWrapper<BrickPart>;
-	const PW *pA = g.topology().parts().find_value<PW>(*pidA);
-	const PW *pB = g.topology().parts().find_value<PW>(*pidB);
+	const PW *pA = TopologyView{g}.parts().find_value<PW>(*pidA);
+	const PW *pB = TopologyView{g}.parts().find_value<PW>(*pidB);
 	assert(pA && pB);
 	assert_brick_colliders(*pA, pathA);
 	assert_brick_colliders(*pB, pathB);
@@ -573,11 +574,12 @@ static void test_incremental_alloc_via_allocator() {
 	assert(pA->neighbor_parts().contains(*pidB));
 	assert(pB->neighbor_parts().contains(*pidA));
 
-	const DgVertexId *a_dg = g.topology().parts().find_key<DgVertexId>(*pidA);
-	const DgVertexId *b_dg = g.topology().parts().find_key<DgVertexId>(*pidB);
+	const DgVertexId *a_dg =
+	    TopologyView{g}.parts().find_key<DgVertexId>(*pidA);
+	const DgVertexId *b_dg =
+	    TopologyView{g}.parts().find_key<DgVertexId>(*pidB);
 	assert(a_dg && b_dg);
-	assert(
-	    g.topology().dynamic_graph().connected(a_dg->value(), b_dg->value()));
+	assert(TopologyView{g}.is_connected(*a_dg, *b_dg));
 }
 
 // Connection prim exists before either part prim; initial_sync should treat it
@@ -597,9 +599,9 @@ static void test_connection_before_parts_unrealized_then_realized() {
 	G g(stage);
 
 	// initial_sync: connection parsed but cannot be realized yet (no parts)
-	assert(g.topology().parts().size() == 0);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 0);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 
 	// Now author the bricks exactly at the paths referenced by the connection
 	BrickColor red{255, 0, 0};
@@ -612,17 +614,17 @@ static void test_connection_before_parts_unrealized_then_realized() {
 
 	// After TfNotice-driven resync, the graph should have 2 parts and 1
 	// realized connection
-	assert(g.topology().parts().size() == 2);
-	assert(g.topology().connection_segments().size() == 1);
-	assert(g.topology().connection_bundles().size() == 1);
+	assert(TopologyView{g}.parts().size() == 2);
+	assert(TopologyView{g}.connection_segments().size() == 1);
+	assert(TopologyView{g}.connection_bundles().size() == 1);
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	using PW = UsdPartWrapper<BrickPart>;
-	const PW *pA = g.topology().parts().find_value<PW>(*pidA);
-	const PW *pB = g.topology().parts().find_value<PW>(*pidB);
+	const PW *pA = TopologyView{g}.parts().find_value<PW>(*pidA);
+	const PW *pB = TopologyView{g}.parts().find_value<PW>(*pidB);
 	assert(pA && pB);
 	assert_brick_colliders(*pA, pathA);
 	assert_brick_colliders(*pB, pathB);
@@ -632,11 +634,12 @@ static void test_connection_before_parts_unrealized_then_realized() {
 	assert(pA->neighbor_parts().contains(*pidB));
 	assert(pB->neighbor_parts().contains(*pidA));
 
-	const DgVertexId *a_dg = g.topology().parts().find_key<DgVertexId>(*pidA);
-	const DgVertexId *b_dg = g.topology().parts().find_key<DgVertexId>(*pidB);
+	const DgVertexId *a_dg =
+	    TopologyView{g}.parts().find_key<DgVertexId>(*pidA);
+	const DgVertexId *b_dg =
+	    TopologyView{g}.parts().find_key<DgVertexId>(*pidB);
 	assert(a_dg && b_dg);
-	assert(
-	    g.topology().dynamic_graph().connected(a_dg->value(), b_dg->value()));
+	assert(TopologyView{g}.is_connected(*a_dg, *b_dg));
 }
 
 static void test_cross_env_connection_before_parts_stays_unrealized() {
@@ -664,9 +667,9 @@ static void test_cross_env_connection_before_parts_stays_unrealized() {
 
 	G g(stage);
 
-	assert(g.topology().parts().size() == 0);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 0);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 
 	auto unresolved_endpoints_before = g.unresolved_endpoint_paths();
 	auto unreal_conns_before = g.unrealized_connection_paths();
@@ -686,9 +689,9 @@ static void test_cross_env_connection_before_parts_stays_unrealized() {
 	assert(std::get<1>(*addedA) == pathA);
 	assert(std::get<1>(*addedB) == pathB);
 
-	assert(g.topology().parts().size() == 2);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 2);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 	assert(g.unresolved_endpoint_paths().empty());
 
 	auto unreal_conns_after = g.unrealized_connection_paths();
@@ -722,17 +725,17 @@ static void test_deallocate_managed_removes_graph_state() {
 
 	G g(stage);
 
-	assert(g.topology().parts().size() == 2);
-	assert(g.topology().connection_segments().size() == 1);
-	assert(g.topology().connection_bundles().size() == 1);
+	assert(TopologyView{g}.parts().size() == 2);
+	assert(TopologyView{g}.connection_segments().size() == 1);
+	assert(TopologyView{g}.connection_bundles().size() == 1);
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	using PW = UsdPartWrapper<BrickPart>;
-	const PW *pA = g.topology().parts().find_value<PW>(*pidA);
-	const PW *pB = g.topology().parts().find_value<PW>(*pidB);
+	const PW *pA = TopologyView{g}.parts().find_value<PW>(*pidA);
+	const PW *pB = TopologyView{g}.parts().find_value<PW>(*pidB);
 	assert(pA && pB);
 	assert_brick_colliders(*pA, pathA);
 	assert_brick_colliders(*pB, pathB);
@@ -744,11 +747,11 @@ static void test_deallocate_managed_removes_graph_state() {
 	assert(removed_conn);
 
 	// Graph should have removed the connection & bundle and cleaned adjacency
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 
-	pA = g.topology().parts().find_value<PW>(*pidA);
-	pB = g.topology().parts().find_value<PW>(*pidB);
+	pA = TopologyView{g}.parts().find_value<PW>(*pidA);
+	pB = TopologyView{g}.parts().find_value<PW>(*pidB);
 	assert(pA && pB);
 	assert(pA->outgoings().size() == 0);
 	assert(pB->incomings().size() == 0);
@@ -760,9 +763,9 @@ static void test_deallocate_managed_removes_graph_state() {
 	bool removed_all = alloc.deallocate_managed_all(env_id);
 	assert(removed_all);
 
-	assert(g.topology().parts().size() == 0);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 0);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 }
 
 // Modifying a recognized brick prim in-place (e.g., changing its color) should
@@ -784,15 +787,15 @@ static void test_resync_part_modified_updates_brick() {
 
 	G g(stage);
 
-	assert(g.topology().parts().size() == 1);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 1);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 
-	const PartId *pid_before = g.topology().parts().find_key<PartId>(path);
+	const PartId *pid_before = TopologyView{g}.parts().find_key<PartId>(path);
 	assert(pid_before);
 	PartId original_pid = *pid_before;
 	using PW = UsdPartWrapper<BrickPart>;
-	const PW *p_before = g.topology().parts().find_value<PW>(*pid_before);
+	const PW *p_before = TopologyView{g}.parts().find_value<PW>(*pid_before);
 	assert(p_before);
 	assert_brick_colliders(*p_before, path);
 	assert(p_before->wrapped().color() == red);
@@ -803,17 +806,17 @@ static void test_resync_part_modified_updates_brick() {
 	pxr::GfVec3i new_color_gf(0, 255, 0);
 	prim.GetAttribute(LegoTokens->BrickColor).Set(new_color_gf);
 
-	const PartId *pid_after = g.topology().parts().find_key<PartId>(path);
+	const PartId *pid_after = TopologyView{g}.parts().find_key<PartId>(path);
 	assert(pid_after);
 	assert(*pid_after != original_pid);
-	const PW *p_after = g.topology().parts().find_value<PW>(*pid_after);
+	const PW *p_after = TopologyView{g}.parts().find_value<PW>(*pid_after);
 	assert(p_after);
 	assert_brick_colliders(*p_after, path);
 	assert(p_after->wrapped().color() == green);
 
-	assert(g.topology().parts().size() == 1);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 1);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 	assert(g.unresolved_endpoint_paths().empty());
 	assert(g.unrealized_connection_paths().empty());
 }
@@ -836,7 +839,7 @@ static void test_resync_part_becomes_unrecognized() {
 
 	G g(stage);
 
-	assert(g.topology().parts().size() == 1);
+	assert(TopologyView{g}.parts().size() == 1);
 
 	pxr::UsdPrim prim = stage->GetPrimAtPath(path);
 	assert(prim.IsValid());
@@ -844,7 +847,7 @@ static void test_resync_part_becomes_unrecognized() {
 	prim.GetAttribute(LegoTokens->PartKind)
 	    .Set(pxr::TfToken("not_a_brick_kind"));
 
-	assert(g.topology().parts().size() == 0);
+	assert(TopologyView{g}.parts().size() == 0);
 	assert(stage->GetPrimAtPath(path).IsValid());
 	assert(g.unresolved_endpoint_paths().empty());
 	assert(g.unrealized_connection_paths().empty());
@@ -877,10 +880,10 @@ static void test_resync_connection_modified_segment_updates_topology() {
 
 	G g(stage);
 
-	assert(g.topology().connection_segments().size() == 1);
-	assert(g.topology().connection_bundles().size() == 1);
+	assert(TopologyView{g}.connection_segments().size() == 1);
+	assert(TopologyView{g}.connection_bundles().size() == 1);
 	const ConnSegId *csid_before =
-	    g.topology().connection_segments().template find_key<ConnSegId>(
+	    TopologyView{g}.connection_segments().template find_key<ConnSegId>(
 	        connPath);
 	assert(csid_before);
 	ConnSegId original_csid = *csid_before;
@@ -894,17 +897,17 @@ static void test_resync_connection_modified_segment_updates_topology() {
 	                  BrickPart::StudId, pathB, BrickPart::HoleId, cs_modified);
 
 	const bricksim::ConnSegId *csid_after =
-	    g.topology().connection_segments().find_key<bricksim::ConnSegId>(
+	    TopologyView{g}.connection_segments().find_key<bricksim::ConnSegId>(
 	        connPath);
 	assert(csid_after);
 	assert(*csid_after != original_csid);
 	const SimpleWrapper<ConnectionSegment> &csw_after =
-	    g.topology().connection_segment_at(*csid_after);
+	    TopologyView{g}.connection_segment_at(*csid_after);
 	assert(csw_after.wrapped().offset == cs_modified.offset);
 	assert(csw_after.wrapped().yaw == cs_modified.yaw);
 
-	assert(g.topology().connection_segments().size() == 1);
-	assert(g.topology().connection_bundles().size() == 1);
+	assert(TopologyView{g}.connection_segments().size() == 1);
+	assert(TopologyView{g}.connection_bundles().size() == 1);
 	assert(g.unrealized_connection_paths().empty());
 	assert(g.unresolved_endpoint_paths().empty());
 }
@@ -932,16 +935,17 @@ static void test_layered_connection_authoring_replaces_targets() {
 	stage->GetRootLayer()->InsertSubLayerPath(weak_layer->GetIdentifier());
 
 	G g(stage);
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
-	const PartId *pidC = g.topology().parts().find_key<PartId>(pathC);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
+	const PartId *pidC = TopologyView{g}.parts().find_key<PartId>(pathC);
 	assert(pidA && pidB && pidC);
 	const ConnSegId *weak_csid =
-	    g.topology().connection_segments().find_key<ConnSegId>(connPath);
+	    TopologyView{g}.connection_segments().find_key<ConnSegId>(connPath);
 	assert(weak_csid);
-	assert((g.topology().connection_segments().key_of<ConnSegRef>(*weak_csid) ==
-	        ConnSegRef{InterfaceRef{*pidA, BrickPart::StudId},
-	                   InterfaceRef{*pidB, BrickPart::HoleId}}));
+	assert(
+	    (TopologyView{g}.connection_segments().key_of<ConnSegRef>(*weak_csid) ==
+	     ConnSegRef{InterfaceRef{*pidA, BrickPart::StudId},
+	                InterfaceRef{*pidB, BrickPart::HoleId}}));
 
 	author_connection(AuthoringContext{stage}, connPath, pathA,
 	                  BrickPart::StudId, pathC, BrickPart::HoleId, cs);
@@ -957,12 +961,12 @@ static void test_layered_connection_authoring_replaces_targets() {
 	assert(holeTargets == pxr::SdfPathVector{pathC});
 
 	const ConnSegId *strong_csid =
-	    g.topology().connection_segments().find_key<ConnSegId>(connPath);
+	    TopologyView{g}.connection_segments().find_key<ConnSegId>(connPath);
 	assert(strong_csid);
-	assert(
-	    (g.topology().connection_segments().key_of<ConnSegRef>(*strong_csid) ==
-	     ConnSegRef{InterfaceRef{*pidA, BrickPart::StudId},
-	                InterfaceRef{*pidC, BrickPart::HoleId}}));
+	assert((TopologyView{g}.connection_segments().key_of<ConnSegRef>(
+	            *strong_csid) ==
+	        ConnSegRef{InterfaceRef{*pidA, BrickPart::StudId},
+	                   InterfaceRef{*pidC, BrickPart::HoleId}}));
 }
 
 // Pose authoring over a weaker managed part must remain an over, and removing
@@ -984,7 +988,7 @@ static void test_layered_pose_override_and_lower_part_removal() {
 	layer->InsertSubLayerPath(weak_layer->GetIdentifier());
 	G g{stage};
 	const PartId *pid_ptr =
-	    g.topology().parts().template find_key<PartId>(path);
+	    TopologyView{g}.parts().template find_key<PartId>(path);
 	assert(pid_ptr);
 	PartId pid = *pid_ptr;
 	V view{g};
@@ -1002,7 +1006,7 @@ static void test_layered_pose_override_and_lower_part_removal() {
 	}
 
 	const PartId *stable_pid =
-	    g.topology().parts().template find_key<PartId>(path);
+	    TopologyView{g}.parts().template find_key<PartId>(path);
 	assert(stable_pid && *stable_pid == pid);
 	assert(SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(pid), pose));
 
@@ -1014,12 +1018,12 @@ static void test_layered_pose_override_and_lower_part_removal() {
 		assert(inactive_over->GetSpecifier() != pxr::SdfSpecifierDef);
 		assert(inactive_over->HasActive() && !inactive_over->GetActive());
 		assert(weak_layer->GetPrimAtPath(path) == weak_spec);
-		assert(!g.topology().parts().template find_key<PartId>(path));
+		assert(!TopologyView{g}.parts().template find_key<PartId>(path));
 	}
 
 	pxr::UsdPrim removed = stage->GetPrimAtPath(path);
 	assert(!removed || !removed.IsActive());
-	assert(!g.topology().parts().template find_key<PartId>(path));
+	assert(!TopologyView{g}.parts().template find_key<PartId>(path));
 }
 
 // When both the current and a weaker layer define a managed part, removal
@@ -1050,15 +1054,15 @@ static void test_layered_overlapping_part_removal_reuses_current_spec() {
 	assert(weak_layer->GetPrimAtPath(path));
 
 	G g{stage};
-	const PartId *pid = g.topology().parts().template find_key<PartId>(path);
+	const PartId *pid = TopologyView{g}.parts().template find_key<PartId>(path);
 	assert(pid);
 	V view{g};
 	assert(view.release_part(*pid));
 	assert(layer->GetPrimAtPath(path) == current_spec);
 	assert(current_spec->HasActive() && !current_spec->GetActive());
 	assert(weak_layer->GetPrimAtPath(path));
-	assert(!g.topology().parts().template find_key<PartId>(path));
-	assert(g.topology().parts().template find_key<PartId>(other_path));
+	assert(!TopologyView{g}.parts().template find_key<PartId>(path));
+	assert(TopologyView{g}.parts().template find_key<PartId>(other_path));
 }
 
 // A strongest weaker Class keeps a deeper Def abstract, so removing the
@@ -1089,7 +1093,7 @@ static void test_layered_class_blocks_deeper_definition_on_removal() {
 	assert(layer->GetPrimAtPath(path));
 
 	G g{stage};
-	const PartId *pid = g.topology().parts().template find_key<PartId>(path);
+	const PartId *pid = TopologyView{g}.parts().template find_key<PartId>(path);
 	assert(pid);
 	V view{g};
 	assert(view.release_part(*pid));
@@ -1098,7 +1102,7 @@ static void test_layered_class_blocks_deeper_definition_on_removal() {
 	assert(weak_layer->GetPrimAtPath(path) == weak_spec);
 	pxr::UsdPrim remaining = stage->GetPrimAtPath(path);
 	assert(remaining && remaining.IsAbstract());
-	assert(!g.topology().parts().template find_key<PartId>(path));
+	assert(!TopologyView{g}.parts().template find_key<PartId>(path));
 }
 
 // Removing a current definition over an already-inactive weaker definition
@@ -1127,20 +1131,20 @@ static void test_layered_inactive_lower_part_removal_deletes_current_spec() {
 	current_spec->SetActive(true);
 
 	G g{stage};
-	const PartId *pid = g.topology().parts().template find_key<PartId>(path);
+	const PartId *pid = TopologyView{g}.parts().template find_key<PartId>(path);
 	assert(pid);
 	V view{g};
 	{
 		pxr::SdfChangeBlock outer_changes;
 		assert(view.release_part(*pid));
 		assert(!layer->GetPrimAtPath(path));
-		assert(!g.topology().parts().template find_key<PartId>(path));
+		assert(!TopologyView{g}.parts().template find_key<PartId>(path));
 	}
 
 	assert(weak_layer->GetPrimAtPath(path) == weak_spec);
 	pxr::UsdPrim removed = stage->GetPrimAtPath(path);
 	assert(!removed || !removed.IsActive());
-	assert(!g.topology().parts().template find_key<PartId>(path));
+	assert(!TopologyView{g}.parts().template find_key<PartId>(path));
 }
 
 // Disconnecting a connection defined only in a weaker layer must create the
@@ -1167,7 +1171,7 @@ static void test_layered_lower_connection_disconnect() {
 	layer->InsertSubLayerPath(weak_layer->GetIdentifier());
 	G g{stage};
 	const ConnSegId *csid =
-	    g.topology().connection_segments().template find_key<ConnSegId>(
+	    TopologyView{g}.connection_segments().template find_key<ConnSegId>(
 	        conn_path);
 	assert(csid);
 
@@ -1179,13 +1183,13 @@ static void test_layered_lower_connection_disconnect() {
 		assert(inactive_over->GetSpecifier() != pxr::SdfSpecifierDef);
 		assert(inactive_over->HasActive() && !inactive_over->GetActive());
 		assert(weak_layer->GetPrimAtPath(conn_path) == weak_conn);
-		assert(g.topology().connection_segments().empty());
+		assert(TopologyView{g}.connection_segments().empty());
 	}
 
 	pxr::UsdPrim removed = stage->GetPrimAtPath(conn_path);
 	assert(!removed || !removed.IsActive());
-	assert(g.topology().parts().size() == 2);
-	assert(g.topology().connection_segments().empty());
+	assert(TopologyView{g}.parts().size() == 2);
+	assert(TopologyView{g}.connection_segments().empty());
 }
 
 // Existing graph mutations must fail before touching Sdf or topology when the
@@ -1204,7 +1208,7 @@ static void test_stronger_local_spec_rejects_graph_mutation() {
 
 	G g{stage};
 	const PartId *pid_ptr =
-	    g.topology().parts().template find_key<PartId>(path);
+	    TopologyView{g}.parts().template find_key<PartId>(path);
 	assert(pid_ptr);
 	PartId pid = *pid_ptr;
 	V view{g};
@@ -1232,7 +1236,7 @@ static void test_stronger_local_spec_rejects_graph_mutation() {
 	assert(!weak_layer->GetPrimAtPath(path));
 	assert(layer->GetPrimAtPath(path));
 	const PartId *preserved =
-	    g.topology().parts().template find_key<PartId>(path);
+	    TopologyView{g}.parts().template find_key<PartId>(path);
 	assert(preserved && *preserved == pid);
 }
 
@@ -1263,9 +1267,9 @@ static void test_resync_cross_env_connection_stays_unrealized() {
 	author_connection(AuthoringContext{stage}, connPath, pathA,
 	                  BrickPart::StudId, pathB, BrickPart::HoleId, cs);
 
-	assert(g.topology().parts().size() == 2);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 2);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 	assert(g.unresolved_endpoint_paths().empty());
 
 	auto unreal_conns = g.unrealized_connection_paths();
@@ -1288,9 +1292,9 @@ static void test_resync_unrealized_connection_deleted_cleans_state() {
 
 	G g(stage);
 
-	assert(g.topology().parts().size() == 0);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 0);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 
 	auto unresolved_endpoints_before = g.unresolved_endpoint_paths();
 	auto unreal_conns_before = g.unrealized_connection_paths();
@@ -1303,9 +1307,9 @@ static void test_resync_unrealized_connection_deleted_cleans_state() {
 	bool removed = alloc.deallocate_managed_conn(connPath);
 	assert(removed);
 
-	assert(g.topology().parts().size() == 0);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 0);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 
 	auto unresolved_endpoints_after = g.unresolved_endpoint_paths();
 	auto unreal_conns_after = g.unrealized_connection_paths();
@@ -1336,7 +1340,7 @@ static void test_provision_part_to_usd() {
 	pxr::UsdPrim primA = stage->GetPrimAtPath(pathA);
 	assert(primA.IsValid());
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
 	assert(pidA);
 
 	// Regular env -> /World/envs/env_X/managed/Parts/...
@@ -1349,13 +1353,13 @@ static void test_provision_part_to_usd() {
 	pxr::UsdPrim primB = stage->GetPrimAtPath(pathB);
 	assert(primB.IsValid());
 
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidB);
 
 	// Two realized parts, no connections, nothing unrealized.
-	assert(g.topology().parts().size() == 2);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 2);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 	assert(g.unresolved_endpoint_paths().empty());
 	assert(g.unrealized_connection_paths().empty());
 }
@@ -1383,13 +1387,13 @@ static void test_release_part_no_connections() {
 	[[maybe_unused]] auto [ignored_pidA1, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB1, pathB] = *pathB_opt;
 
-	assert(g.topology().parts().size() == 2);
+	assert(TopologyView{g}.parts().size() == 2);
 	V view{g};
 
 	// Release B, which has no connections.
 	auto removedB = view.release_part(ignored_pidB1);
 	assert(removedB);
-	assert(g.topology().parts().size() == 1);
+	assert(TopologyView{g}.parts().size() == 1);
 	assert(!stage->GetPrimAtPath(pathB).IsValid());
 	assert(!stage->GetRootLayer()->GetPrimAtPath(pathB));
 
@@ -1397,7 +1401,7 @@ static void test_release_part_no_connections() {
 	auto removedB_again = view.release_part(ignored_pidB1);
 	assert(!removedB_again);
 	assert(removedB_again.error() == ReleasePartError::NoSuchPart);
-	assert(g.topology().parts().size() == 1);
+	assert(TopologyView{g}.parts().size() == 1);
 	assert(stage->GetPrimAtPath(pathA).IsValid());
 }
 
@@ -1416,17 +1420,17 @@ static void test_release_part_unmanaged_returns_not_owned() {
 
 	G g(stage);
 
-	assert(g.topology().parts().size() == 1);
+	assert(TopologyView{g}.parts().size() == 1);
 	V view{g};
 
 	// Release should reject unmanaged bricks and leave state intact.
 	const PartId *pid =
-	    g.topology().parts().template find_key<PartId>(unmanaged_path);
+	    TopologyView{g}.parts().template find_key<PartId>(unmanaged_path);
 	assert(pid);
 	auto removed = view.release_part(*pid);
 	assert(!removed);
 	assert(removed.error() == ReleasePartError::NotOwned);
-	assert(g.topology().parts().size() == 1);
+	assert(TopologyView{g}.parts().size() == 1);
 	assert(stage->GetPrimAtPath(unmanaged_path).IsValid());
 }
 
@@ -1450,7 +1454,7 @@ static void test_part_provision_and_release_contract() {
 	PartProvisioner other_env_provisioner{view, EnvSelection{other_env_id}};
 
 	const PartId *unmanaged_pid_ptr =
-	    g.topology().parts().template find_key<PartId>(unmanaged_path);
+	    TopologyView{g}.parts().template find_key<PartId>(unmanaged_path);
 	assert(unmanaged_pid_ptr);
 	const PartId unmanaged_pid = *unmanaged_pid_ptr;
 
@@ -1466,14 +1470,14 @@ static void test_part_provision_and_release_contract() {
 	assert(view.part_env_id(*hole_pid) == env_id);
 
 	const pxr::SdfPath stud_path =
-	    g.topology().parts().template key_of<pxr::SdfPath>(*stud_pid);
+	    TopologyView{g}.parts().template key_of<pxr::SdfPath>(*stud_pid);
 	const pxr::SdfPath hole_path =
-	    g.topology().parts().template key_of<pxr::SdfPath>(*hole_pid);
+	    TopologyView{g}.parts().template key_of<pxr::SdfPath>(*hole_pid);
 	const auto *stored_stud =
-	    g.topology().parts().template find_value<UsdPartWrapper<BrickPart>>(
+	    TopologyView{g}.parts().template find_value<UsdPartWrapper<BrickPart>>(
 	        *stud_pid);
 	const auto *stored_hole =
-	    g.topology().parts().template find_value<UsdPartWrapper<BrickPart>>(
+	    TopologyView{g}.parts().template find_value<UsdPartWrapper<BrickPart>>(
 	        *hole_pid);
 	assert(stored_stud && stored_hole);
 	assert(stored_stud->wrapped() == stud_part);
@@ -1483,16 +1487,16 @@ static void test_part_provision_and_release_contract() {
 	assert(other_env_pid);
 	assert(view.part_env_id(*other_env_pid) == other_env_id);
 	const pxr::SdfPath other_env_path =
-	    g.topology().parts().template key_of<pxr::SdfPath>(*other_env_pid);
+	    TopologyView{g}.parts().template key_of<pxr::SdfPath>(*other_env_pid);
 	assert(stage->GetPrimAtPath(other_env_path).IsValid());
 	assert(view.release_part(*other_env_pid));
-	assert(!g.topology().parts().contains(*other_env_pid));
+	assert(!TopologyView{g}.parts().contains(*other_env_pid));
 	assert(!stage->GetPrimAtPath(other_env_path).IsValid());
 
 	auto not_owned = view.release_part(unmanaged_pid);
 	assert(!not_owned);
 	assert(not_owned.error() == ReleasePartError::NotOwned);
-	assert(g.topology().parts().contains(unmanaged_pid));
+	assert(TopologyView{g}.parts().contains(unmanaged_pid));
 	assert(stage->GetPrimAtPath(unmanaged_path).IsValid());
 
 	ConnectionSegment segment{};
@@ -1501,15 +1505,15 @@ static void test_part_provision_and_release_contract() {
 	                              AlignPolicy::None);
 	assert(connected);
 	const pxr::SdfPath connection_path =
-	    g.topology().connection_segments().template key_of<pxr::SdfPath>(
+	    TopologyView{g}.connection_segments().template key_of<pxr::SdfPath>(
 	        *connected);
 	assert(stage->GetPrimAtPath(connection_path).IsValid());
 
 	auto released = view.release_part(*stud_pid);
 	assert(released);
-	assert(!g.topology().parts().contains(*stud_pid));
-	assert(g.topology().parts().contains(*hole_pid));
-	assert(!g.topology().connection_segments().contains(*connected));
+	assert(!TopologyView{g}.parts().contains(*stud_pid));
+	assert(TopologyView{g}.parts().contains(*hole_pid));
+	assert(!TopologyView{g}.connection_segments().contains(*connected));
 	assert(!stage->GetPrimAtPath(stud_path).IsValid());
 	assert(stage->GetPrimAtPath(hole_path).IsValid());
 	assert(!stage->GetPrimAtPath(connection_path).IsValid());
@@ -1523,7 +1527,7 @@ static void test_part_provision_and_release_contract() {
 	assert(*replacement_pid != *stud_pid);
 	assert(view.part_env_id(*replacement_pid) == env_id);
 	const auto *stored_replacement =
-	    g.topology().parts().template find_value<UsdPartWrapper<BrickPart>>(
+	    TopologyView{g}.parts().template find_value<UsdPartWrapper<BrickPart>>(
 	        *replacement_pid);
 	assert(stored_replacement);
 	assert(stored_replacement->wrapped() == stud_part);
@@ -1589,9 +1593,9 @@ static void test_unrealized_helpers_for_managed_connection_only() {
 	G g(stage);
 
 	// No realized topology yet.
-	assert(g.topology().parts().size() == 0);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 0);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 
 	auto unresolved_endpoints = g.unresolved_endpoint_paths();
 	auto unreal_conns = g.unrealized_connection_paths();
@@ -1667,9 +1671,9 @@ static void test_release_part_with_unrealized_connection() {
 
 	// initial_sync: part_path is realized, hole_path is not; the connection
 	// is therefore unrealized.
-	assert(g.topology().parts().size() == 1);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 1);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 
 	auto unresolved_endpoints_before = g.unresolved_endpoint_paths();
 	auto unreal_conns_before = g.unrealized_connection_paths();
@@ -1681,7 +1685,7 @@ static void test_release_part_with_unrealized_connection() {
 
 	// Now release the realized part through the whole-topology view.
 	const PartId *pid =
-	    g.topology().parts().template find_key<PartId>(part_path);
+	    TopologyView{g}.parts().template find_key<PartId>(part_path);
 	assert(pid);
 	V view{g};
 	auto removed = view.release_part(*pid);
@@ -1693,9 +1697,9 @@ static void test_release_part_with_unrealized_connection() {
 
 	// No realized topology and no unrealized bookkeeping left that
 	// refers to the removed part or connection.
-	assert(g.topology().parts().size() == 0);
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.parts().size() == 0);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 
 	auto unresolved_endpoints_after = g.unresolved_endpoint_paths();
 	auto unreal_conns_after = g.unrealized_connection_paths();
@@ -1725,8 +1729,8 @@ static void test_connect_and_disconnect_realized_view_api() {
 	[[maybe_unused]] auto [ignored_pidA2, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB2, pathB] = *pathB_opt;
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};
@@ -1738,15 +1742,16 @@ static void test_connect_and_disconnect_realized_view_api() {
 	assert(connected.has_value());
 	ConnSegId csid = *connected;
 	const pxr::SdfPath &connPath =
-	    g.topology().connection_segments().template key_of<pxr::SdfPath>(csid);
+	    TopologyView{g}.connection_segments().template key_of<pxr::SdfPath>(
+	        csid);
 
 	// Graph topology should now have exactly one realized connection.
-	assert(g.topology().connection_segments().size() == 1);
-	assert(g.topology().connection_bundles().size() == 1);
+	assert(TopologyView{g}.connection_segments().size() == 1);
+	assert(TopologyView{g}.connection_bundles().size() == 1);
 
 	using PW = UsdPartWrapper<BrickPart>;
-	const PW *pA = g.topology().parts().find_value<PW>(*pidA);
-	const PW *pB = g.topology().parts().find_value<PW>(*pidB);
+	const PW *pA = TopologyView{g}.parts().find_value<PW>(*pidA);
+	const PW *pB = TopologyView{g}.parts().find_value<PW>(*pidB);
 	assert(pA && pB);
 	assert_brick_colliders(*pA, pathA);
 	assert_brick_colliders(*pB, pathB);
@@ -1764,11 +1769,11 @@ static void test_connect_and_disconnect_realized_view_api() {
 
 	assert(!stage->GetPrimAtPath(connPath).IsValid());
 	assert(!stage->GetRootLayer()->GetPrimAtPath(connPath));
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 
-	pA = g.topology().parts().find_value<PW>(*pidA);
-	pB = g.topology().parts().find_value<PW>(*pidB);
+	pA = TopologyView{g}.parts().find_value<PW>(*pidA);
+	pB = TopologyView{g}.parts().find_value<PW>(*pidB);
 	assert(pA && pB);
 	assert(pA->outgoings().size() == 0);
 	assert(pB->incomings().size() == 0);
@@ -1816,8 +1821,8 @@ static void test_connect_cross_env_returns_error_without_pose_changes() {
 	pxr::SdfPath pathA = std::get<1>(*addedA);
 	pxr::SdfPath pathB = std::get<1>(*addedB);
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	Eigen::Quaterniond qA(
@@ -1849,8 +1854,8 @@ static void test_connect_cross_env_returns_error_without_pose_changes() {
 	assert(SE3d{}.almost_equal(poseA_before, poseA_after));
 	assert(SE3d{}.almost_equal(poseB_before, poseB_after));
 
-	assert(g.topology().connection_segments().size() == 0);
-	assert(g.topology().connection_bundles().size() == 0);
+	assert(TopologyView{g}.connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_bundles().size() == 0);
 	assert(g.unrealized_connection_paths().empty());
 
 	std::size_t connection_prim_count = 0;
@@ -1906,8 +1911,8 @@ static void test_rejected_aligned_connect_preserves_poses() {
 	Transformd poseB_after = view.part_pose<Frame::EnvLocal>(pidB);
 	assert(SE3d{}.almost_equal(poseA_before, poseA_after));
 	assert(SE3d{}.almost_equal(poseB_before, poseB_after));
-	assert(g.topology().connection_segments().empty());
-	assert(g.topology().connection_bundles().empty());
+	assert(TopologyView{g}.connection_segments().empty());
+	assert(TopologyView{g}.connection_bundles().empty());
 	assert(g.unrealized_connection_paths().empty());
 
 	std::size_t connection_prim_count = 0;
@@ -1942,8 +1947,8 @@ static void test_connect_align_move_hole_component() {
 	[[maybe_unused]] auto [ignored_pidA3, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB3, pathB] = *pathB_opt;
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	// Give the stud's connected component (A) a non-trivial env-local pose.
@@ -1980,8 +1985,7 @@ static void test_connect_align_move_hole_component() {
 	// The env-local transform between A and B must match the gain-graph
 	// prediction {}^{A}T_B.
 	auto T_A_B_opt =
-	    TopologyView{g.topology()}.lookup_topology_transform<PartId>(*pidA,
-	                                                                 *pidB);
+	    TopologyView{g}.lookup_topology_transform<PartId>(*pidA, *pidB);
 	assert(T_A_B_opt.has_value());
 	const Transformd &T_A_B_graph = *T_A_B_opt;
 
@@ -2019,8 +2023,8 @@ static void test_connect_align_move_stud_component() {
 	[[maybe_unused]] auto [ignored_pidA4, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB4, pathB] = *pathB_opt;
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	// Give the hole's connected component (B) a non-trivial env-local pose.
@@ -2055,8 +2059,7 @@ static void test_connect_align_move_stud_component() {
 	// Stud's env pose must agree with the gain-graph:
 	// {}^{env}T_A_expected = {}^{env}T_B * ({}^{A}T_B)^{-1}
 	auto T_A_B_opt =
-	    TopologyView{g.topology()}.lookup_topology_transform<PartId>(*pidA,
-	                                                                 *pidB);
+	    TopologyView{g}.lookup_topology_transform<PartId>(*pidA, *pidB);
 	assert(T_A_B_opt.has_value());
 	const Transformd &T_A_B_graph = *T_A_B_opt;
 	Transformd T_env_A_expected =
@@ -2089,8 +2092,8 @@ static void test_connect_align_policy_none_preserves_env_poses() {
 	[[maybe_unused]] auto [ignored_pidA5, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB5, pathB] = *pathB_opt;
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	// Give both components distinct env-local poses while they are still
@@ -2170,7 +2173,7 @@ static void test_disconnect_errors_leave_state_unchanged() {
 	// but disconnect reports NotOwned because the prim is not in a managed
 	// group.
 	const ConnSegId *unmanaged_csid =
-	    g2.topology().connection_segments().template find_key<ConnSegId>(
+	    TopologyView{g2}.connection_segments().template find_key<ConnSegId>(
 	        unmanaged_conn);
 	assert(unmanaged_csid);
 	auto not_owned = TopologyView{g2}.disconnect(*unmanaged_csid);
@@ -2193,7 +2196,7 @@ static void test_usd_graph_view_set_component_pose_env_local_single_part() {
 	assert(path_opt.has_value());
 	[[maybe_unused]] auto [ignored_pid_single, path] = *path_opt;
 
-	const PartId *pid = g.topology().parts().find_key<PartId>(path);
+	const PartId *pid = TopologyView{g}.parts().find_key<PartId>(path);
 	assert(pid);
 
 	// Desired env-local pose for the anchor (in meters).
@@ -2248,7 +2251,7 @@ static void test_usd_graph_pose_preserves_float_orient_precision() {
 	SetAttr<pxr::VtTokenArray>(part_spec, pxr::UsdGeomTokens->xformOpOrder,
 	                           {xformOpOrient});
 	const PartId *current_pid =
-	    g.topology().parts().template find_key<PartId>(path);
+	    TopologyView{g}.parts().template find_key<PartId>(path);
 	assert(current_pid && *current_pid == pid);
 
 	Transformd target{
@@ -2315,8 +2318,8 @@ test_usd_graph_view_set_component_pose_env_local_two_parts_connected() {
 	[[maybe_unused]] auto [ignored_pidA6, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB6, pathB] = *pathB_opt;
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	// Connect stud(A) to hole(B) with default ConnectionSegment,
@@ -2378,8 +2381,7 @@ test_usd_graph_view_set_component_pose_env_local_two_parts_connected() {
 	// And that B's env pose matches the gain-graph prediction:
 	// {}^{env}T_B_expected = {}^{env}T_A * {}^{A}T_B
 	auto T_A_B_opt =
-	    TopologyView{g.topology()}.lookup_topology_transform<PartId>(*pidA,
-	                                                                 *pidB);
+	    TopologyView{g}.lookup_topology_transform<PartId>(*pidA, *pidB);
 	assert(T_A_B_opt.has_value());
 	Transformd T_env_B_expected = SE3d{}.project(T_env_A_expected * *T_A_B_opt);
 	Transformd T_env_B_expected_stage =
@@ -2411,7 +2413,7 @@ static void test_usd_graph_view_part_pose_env_local_single_part() {
 	assert(path_opt.has_value());
 	[[maybe_unused]] auto [ignored_pid_pose, path] = *path_opt;
 
-	const PartId *pid = g.topology().parts().find_key<PartId>(path);
+	const PartId *pid = TopologyView{g}.parts().find_key<PartId>(path);
 	assert(pid);
 
 	V view{g};
@@ -2443,8 +2445,8 @@ static void test_usd_graph_view_part_pose_env_local_two_parts_connected() {
 	[[maybe_unused]] auto [ignored_pidA7, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB7, pathB] = *pathB_opt;
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	// Connect A and B with default ConnectionSegment.
@@ -2486,8 +2488,7 @@ static void test_usd_graph_view_part_pose_env_local_two_parts_connected() {
 
 	// B: pose must match T_env_A * {}^{A}T_B from the gain graph.
 	auto T_A_B_opt =
-	    TopologyView{g.topology()}.lookup_topology_transform<PartId>(*pidA,
-	                                                                 *pidB);
+	    TopologyView{g}.lookup_topology_transform<PartId>(*pidA, *pidB);
 	assert(T_A_B_opt.has_value());
 	Transformd T_env_B_expected = SE3d{}.project(T_env_A * *T_A_B_opt);
 	const auto &[qB_read, tB_read] = T_env_B_read;
@@ -2526,7 +2527,7 @@ static void test_usd_graph_view_env_origin_and_pose_frames() {
 	assert(path_opt.has_value());
 	[[maybe_unused]] auto [ignored_pid_view_pose, path] = *path_opt;
 
-	const PartId *pid = g.topology().parts().find_key<PartId>(path);
+	const PartId *pid = TopologyView{g}.parts().find_key<PartId>(path);
 	assert(pid);
 
 	V view{g};
@@ -2586,8 +2587,8 @@ static void test_usd_graph_view_set_part_pose_moves_only_one_part() {
 	[[maybe_unused]] auto [ignored_pidA_view_part, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB_view_part, pathB] = *pathB_opt;
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	V view{g};
@@ -2643,8 +2644,8 @@ static void test_usd_graph_view_set_component_pose_world() {
 	[[maybe_unused]] auto [ignored_pidA_view_component, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB_view_component, pathB] = *pathB_opt;
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	V view{g};
@@ -2655,8 +2656,7 @@ static void test_usd_graph_view_set_component_pose_world() {
 	assert(connected.has_value());
 
 	auto T_A_B_opt =
-	    TopologyView{g.topology()}.lookup_topology_transform<PartId>(*pidA,
-	                                                                 *pidB);
+	    TopologyView{g}.lookup_topology_transform<PartId>(*pidA, *pidB);
 	assert(T_A_B_opt.has_value());
 
 	Eigen::Quaterniond q_env_A(
@@ -2697,9 +2697,9 @@ static void test_usd_graph_view_connect_disconnect_and_errors() {
 	[[maybe_unused]] auto [ignored_pidB_view_conn, pathB] = *pathB_opt;
 	[[maybe_unused]] auto [ignored_pidC_view_conn, pathC] = *pathC_opt;
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
-	const PartId *pidC = g.topology().parts().find_key<PartId>(pathC);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
+	const PartId *pidC = TopologyView{g}.parts().find_key<PartId>(pathC);
 	assert(pidA && pidB && pidC);
 
 	V view{g};
@@ -2720,14 +2720,15 @@ static void test_usd_graph_view_connect_disconnect_and_errors() {
 	assert(conn_seen);
 
 	const pxr::SdfPath &conn_path =
-	    g.topology().connection_segments().template key_of<pxr::SdfPath>(csid);
+	    TopologyView{g}.connection_segments().template key_of<pxr::SdfPath>(
+	        csid);
 	assert(stage->GetPrimAtPath(conn_path).IsValid());
 
 	auto duplicate = view.connect(stud_if, hole_if, cs, AlignPolicy::None);
 	assert(!duplicate.has_value());
 	assert(duplicate.error() == ConnectError::AlreadyConnected);
 	assert(stage->GetPrimAtPath(conn_path).IsValid());
-	assert(g.topology().connection_segments().size() == 1);
+	assert(TopologyView{g}.connection_segments().size() == 1);
 
 	assert(view.disconnect(csid));
 	assert(!stage->GetPrimAtPath(conn_path).IsValid());
@@ -2738,7 +2739,7 @@ static void test_usd_graph_view_connect_disconnect_and_errors() {
 	    view.connect(stud_if, other_hole_if, cs, AlignPolicy::None);
 	assert(!cross_env.has_value());
 	assert(cross_env.error() == ConnectError::InconsistentEnv);
-	assert(g.topology().connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_segments().size() == 0);
 }
 
 static void test_usd_graph_view_connect_allows_consistent_cycle_edge() {
@@ -2772,16 +2773,16 @@ static void test_usd_graph_view_connect_allows_consistent_cycle_edge() {
 	assert(view.connect({pidB, BrickPart::StudId}, {pidC, BrickPart::HoleId},
 	                    cs, AlignPolicy::None)
 	           .has_value());
-	assert(TopologyView{g.topology()}.is_connected(pidA, pidC));
+	assert(TopologyView{g}.is_connected(pidA, pidC));
 
 	auto cycle_edge =
 	    view.connect({pidA, BrickPart::StudId}, {pidC, BrickPart::HoleId}, cs,
 	                 AlignPolicy::None);
 	assert(cycle_edge.has_value());
-	assert(g.topology().connection_segments().size() == 3);
+	assert(TopologyView{g}.connection_segments().size() == 3);
 
 	const pxr::SdfPath &conn_path =
-	    g.topology().connection_segments().template key_of<pxr::SdfPath>(
+	    TopologyView{g}.connection_segments().template key_of<pxr::SdfPath>(
 	        *cycle_edge);
 	assert(stage->GetPrimAtPath(conn_path).IsValid());
 }
@@ -2837,7 +2838,7 @@ static void test_usd_graph_view_connect_preserves_topology_errors() {
 	                 no_overlap, AlignPolicy::None);
 	assert(!zero_overlap.has_value());
 	assert(zero_overlap.error() == ConnectError::NoOverlap);
-	assert(g.topology().connection_segments().size() == 0);
+	assert(TopologyView{g}.connection_segments().size() == 0);
 
 	assert(view.connect({pidA, BrickPart::StudId}, {pidB, BrickPart::HoleId},
 	                    cs, AlignPolicy::None)
@@ -2878,12 +2879,12 @@ static void test_raw_allocator_projection_waits_for_outer_change_block() {
 		path = std::move(allocated_path);
 		assert(colliders.size() == 2);
 		assert(layer->GetPrimAtPath(path));
-		assert(g.topology().parts().empty());
+		assert(TopologyView{g}.parts().empty());
 	}
 
 	assert(stage->GetPrimAtPath(path));
-	assert(g.topology().parts().size() == 1);
-	assert(g.topology().parts().template find_key<PartId>(path));
+	assert(TopologyView{g}.parts().size() == 1);
+	assert(TopologyView{g}.parts().template find_key<PartId>(path));
 }
 
 static void test_managed_allocation_avoids_loaded_layer_collisions() {
@@ -2919,7 +2920,7 @@ static void test_managed_allocation_avoids_loaded_layer_collisions() {
 	assert(stage->GetPrimAtPath(weak_path));
 	assert(stage->GetPrimAtPath(path));
 	G g{stage};
-	assert(g.topology().parts().size() == 2);
+	assert(TopologyView{g}.parts().size() == 2);
 }
 
 static void test_part_root_rejects_non_rigid_and_reset_xforms() {
@@ -2954,39 +2955,39 @@ static void test_part_root_rejects_non_rigid_and_reset_xforms() {
 	}
 
 	G g(stage);
-	assert(g.topology().parts().empty());
+	assert(TopologyView{g}.parts().empty());
 	pxr::UsdPrim parent_prim = stage->GetPrimAtPath(parent_path);
 	auto matrix_attr = parent_prim.GetAttribute(matrix_op);
 	pxr::GfMatrix4d identity{1.0};
 	assert(matrix_attr.Set(identity));
-	assert(g.topology().parts().size() == 1);
+	assert(TopologyView{g}.parts().size() == 1);
 
 	pxr::UsdGeomXformable parent_xform{parent_prim};
 	assert(parent_xform.SetResetXformStack(true));
-	assert(g.topology().parts().empty());
+	assert(TopologyView{g}.parts().empty());
 	assert(parent_xform.SetResetXformStack(false));
-	assert(g.topology().parts().size() == 1);
+	assert(TopologyView{g}.parts().size() == 1);
 
 	pxr::GfMatrix4d shear{1.0};
 	shear[0][1] = 0.25;
 	assert(matrix_attr.Set(shear));
-	assert(g.topology().parts().empty());
+	assert(TopologyView{g}.parts().empty());
 	assert(matrix_attr.Set(identity));
-	assert(g.topology().parts().size() == 1);
+	assert(TopologyView{g}.parts().size() == 1);
 
 	pxr::GfMatrix4d reflection{1.0};
 	reflection[0][0] = -1.0;
 	assert(matrix_attr.Set(reflection));
-	assert(g.topology().parts().empty());
+	assert(TopologyView{g}.parts().empty());
 	assert(matrix_attr.Set(identity));
-	assert(g.topology().parts().size() == 1);
+	assert(TopologyView{g}.parts().size() == 1);
 
 	pxr::GfMatrix4d perspective{1.0};
 	perspective[0][3] = 0.1;
 	assert(matrix_attr.Set(perspective));
-	assert(g.topology().parts().empty());
+	assert(TopologyView{g}.parts().empty());
 	assert(matrix_attr.Set(identity));
-	assert(g.topology().parts().size() == 1);
+	assert(TopologyView{g}.parts().size() == 1);
 }
 
 static void test_projection_eligibility_matches_default_traversal() {
@@ -3000,13 +3001,13 @@ static void test_projection_eligibility_matches_default_traversal() {
 	part_spec->SetSpecifier(pxr::SdfSpecifierClass);
 
 	G g(stage);
-	assert(!g.topology().parts().template find_key<PartId>(part_path));
+	assert(!TopologyView{g}.parts().template find_key<PartId>(part_path));
 
 	part_spec->SetSpecifier(pxr::SdfSpecifierDef);
-	assert(g.topology().parts().template find_key<PartId>(part_path));
+	assert(TopologyView{g}.parts().template find_key<PartId>(part_path));
 
 	part_spec->SetSpecifier(pxr::SdfSpecifierClass);
-	assert(!g.topology().parts().template find_key<PartId>(part_path));
+	assert(!TopologyView{g}.parts().template find_key<PartId>(part_path));
 	assert(g.unresolved_endpoint_paths().empty());
 }
 
@@ -3021,16 +3022,16 @@ static void test_collider_order_is_part_identity() {
 
 	ColliderIdentityGraph g(stage);
 	const PartId *initial =
-	    g.topology().parts().template find_key<PartId>(part_path);
+	    TopologyView{g}.parts().template find_key<PartId>(part_path);
 	assert(initial);
 	PartId initial_pid = *initial;
 	SetAttr<bool>(part_spec, pxr::TfToken("test:reverseColliders"), true);
 
 	const PartId *reordered =
-	    g.topology().parts().template find_key<PartId>(part_path);
+	    TopologyView{g}.parts().template find_key<PartId>(part_path);
 	assert(reordered && *reordered != initial_pid);
 	const auto *wrapper =
-	    g.topology().parts().template find_value<UsdPartWrapper<BrickPart>>(
+	    TopologyView{g}.parts().template find_value<UsdPartWrapper<BrickPart>>(
 	        *reordered);
 	assert(wrapper && wrapper->colliders().size() == 2);
 	assert(wrapper->colliders().front().first == BrickPart::StudId);
@@ -3100,7 +3101,7 @@ test_env_roots_changed_info_updates_world_pose_without_part_id_churn() {
 	assert(translate.Set(as<pxr::GfVec3d>(metrics.from_m(updated_origin))));
 
 	const PartId *updated_pid =
-	    g.topology().parts().template find_key<PartId>(part_path);
+	    TopologyView{g}.parts().template find_key<PartId>(part_path);
 	assert(updated_pid && *updated_pid == pid);
 	Transformd updated_T_world_env{Eigen::Quaterniond::Identity(),
 	                               updated_origin};
@@ -3131,7 +3132,7 @@ static void test_meters_per_unit_refreshes_cached_pose_without_id_churn() {
 
 	G g(stage);
 	const PartId *pid_ptr =
-	    g.topology().parts().template find_key<PartId>(part_path);
+	    TopologyView{g}.parts().template find_key<PartId>(part_path);
 	assert(pid_ptr);
 	PartId pid = *pid_ptr;
 	double old_mpu = MetricSystem{stage}.mpu();
@@ -3141,7 +3142,7 @@ static void test_meters_per_unit_refreshes_cached_pose_without_id_churn() {
 	double new_mpu = old_mpu * 2.0;
 	assert(stage->SetMetadata(pxr::TfToken("metersPerUnit"), new_mpu));
 	const PartId *refreshed_pid =
-	    g.topology().parts().template find_key<PartId>(part_path);
+	    TopologyView{g}.parts().template find_key<PartId>(part_path);
 	assert(refreshed_pid && *refreshed_pid == pid);
 	assert(std::abs(TopologyView{g}.part_pose<Frame::EnvLocal>(pid).second.x() -
 	                2.0 * new_mpu) < 1e-9);
@@ -3158,12 +3159,12 @@ static void test_managed_part_release_preserves_unmanaged_connection_spec() {
 	pxr::SdfPath conn_path{"/World/UnmanagedPreservedConnection"};
 	author_connection(AuthoringContext{stage}, conn_path, part_a->second,
 	                  BrickPart::StudId, part_b->second, BrickPart::HoleId, {});
-	assert(g.topology().connection_segments().size() == 1);
+	assert(TopologyView{g}.connection_segments().size() == 1);
 
 	V view{g};
 	assert(view.release_part(part_a->first));
 	assert(stage->GetPrimAtPath(conn_path));
-	assert(g.topology().connection_segments().empty());
+	assert(TopologyView{g}.connection_segments().empty());
 	assert(contains_path(g.unrealized_connection_paths(), conn_path));
 	assert(contains_path(g.unresolved_endpoint_paths(), part_a->second));
 }
@@ -3193,13 +3194,14 @@ static void test_topology_blocked_connections_retry_on_notice() {
 			assert(view.disconnect(*primary));
 			assert(
 			    contains_path(g.unrealized_connection_paths(), duplicate_path));
-			assert(!g.topology()
+			assert(!TopologyView{g}
 			            .connection_segments()
 			            .template find_key<ConnSegId>(duplicate_path));
 		}
 		assert(g.unrealized_connection_paths().empty());
-		assert(g.topology().connection_segments().template find_key<ConnSegId>(
-		    duplicate_path));
+		assert(
+		    TopologyView{g}.connection_segments().template find_key<ConnSegId>(
+		        duplicate_path));
 	}
 
 	{
@@ -3232,13 +3234,14 @@ static void test_topology_blocked_connections_retry_on_notice() {
 			assert(view.disconnect(*bc));
 			assert(contains_path(g.unrealized_connection_paths(),
 			                     inconsistent_path));
-			assert(!g.topology()
+			assert(!TopologyView{g}
 			            .connection_segments()
 			            .template find_key<ConnSegId>(inconsistent_path));
 		}
 		assert(g.unrealized_connection_paths().empty());
-		assert(g.topology().connection_segments().template find_key<ConnSegId>(
-		    inconsistent_path));
+		assert(
+		    TopologyView{g}.connection_segments().template find_key<ConnSegId>(
+		        inconsistent_path));
 	}
 }
 
@@ -3309,7 +3312,7 @@ struct Hooks {
 	void on_part_removing(GHT::PartEntry entry) {
 		++removing_calls;
 		PartId pid = entry.template key<PartId>();
-		removing_alive_in_store = g->topology().parts().contains(pid);
+		removing_alive_in_store = TopologyView{*g}.parts().contains(pid);
 		entry.visit([&](auto &pw) {
 			removing_has_any_connections =
 			    (!pw.incomings().empty() || !pw.outgoings().empty());
@@ -3391,8 +3394,8 @@ static void test_graph_calls_are_synchronous_inside_outer_change_block() {
 		assert(added_a && added_b);
 		pid_a = *added_a;
 		pid_b = *added_b;
-		path_a = g.topology().parts().template key_of<pxr::SdfPath>(pid_a);
-		path_b = g.topology().parts().template key_of<pxr::SdfPath>(pid_b);
+		path_a = TopologyView{g}.parts().template key_of<pxr::SdfPath>(pid_a);
+		path_b = TopologyView{g}.parts().template key_of<pxr::SdfPath>(pid_b);
 		view.set_part_pose<Frame::EnvLocal>(pid_a, pose_a);
 		auto connected =
 		    view.connect({pid_a, BrickPart::StudId}, {pid_b, BrickPart::HoleId},
@@ -3400,11 +3403,11 @@ static void test_graph_calls_are_synchronous_inside_outer_change_block() {
 		assert(connected);
 		csid = *connected;
 		conn_path =
-		    g.topology().connection_segments().template key_of<pxr::SdfPath>(
+		    TopologyView{g}.connection_segments().template key_of<pxr::SdfPath>(
 		        csid);
 
-		assert(g.topology().parts().size() == 2);
-		assert(g.topology().connection_segments().size() == 1);
+		assert(TopologyView{g}.parts().size() == 2);
+		assert(TopologyView{g}.connection_segments().size() == 1);
 		assert(SE3d{}.almost_equal(view.part_pose<Frame::EnvLocal>(pid_a),
 		                           pose_a));
 		assert(layer->GetPrimAtPath(path_a));
@@ -3418,9 +3421,9 @@ static void test_graph_calls_are_synchronous_inside_outer_change_block() {
 	assert(stage->GetPrimAtPath(path_a));
 	assert(stage->GetPrimAtPath(path_b));
 	assert(stage->GetPrimAtPath(conn_path));
-	assert(g.topology().parts().template key_of<PartId>(path_a) == pid_a);
-	assert(g.topology().parts().template key_of<PartId>(path_b) == pid_b);
-	assert(g.topology().connection_segments().template key_of<ConnSegId>(
+	assert(TopologyView{g}.parts().template key_of<PartId>(path_a) == pid_a);
+	assert(TopologyView{g}.parts().template key_of<PartId>(path_b) == pid_b);
+	assert(TopologyView{g}.connection_segments().template key_of<ConnSegId>(
 	           conn_path) == csid);
 	assert(hooks.added_calls == 2);
 	assert(hooks.removing_calls == 0);
@@ -3458,8 +3461,8 @@ static void test_usd_graph_hooks_part_added_and_get_set() {
 	auto [pidA_added, pathA] = *pathA_opt;
 	auto [pidB_added, pathB] = *pathB_opt;
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	// Hooks must have observed both part additions.
@@ -3490,8 +3493,8 @@ static void test_usd_graph_hooks_connection_lifecycle() {
 	[[maybe_unused]] auto [ignored_pidA8, pathA] = *pathA_opt;
 	[[maybe_unused]] auto [ignored_pidB8, pathB] = *pathB_opt;
 
-	const PartId *pidA = g.topology().parts().find_key<PartId>(pathA);
-	const PartId *pidB = g.topology().parts().find_key<PartId>(pathB);
+	const PartId *pidA = TopologyView{g}.parts().find_key<PartId>(pathA);
+	const PartId *pidB = TopologyView{g}.parts().find_key<PartId>(pathB);
 	assert(pidA && pidB);
 
 	InterfaceRef stud_if{*pidA, BrickPart::StudId};

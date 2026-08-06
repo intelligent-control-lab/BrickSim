@@ -857,10 +857,10 @@ static void test_removal_writeback_binds_retried_usd_connection() {
 
 	TestBridge::UsdGraph usd_graph{stage};
 	const ConnSegId *primary_usd_csid =
-	    usd_graph.topology().connection_segments().find_key<ConnSegId>(
+	    TopologyView{usd_graph}.connection_segments().find_key<ConnSegId>(
 	        primary_path);
 	assert(primary_usd_csid != nullptr);
-	assert(usd_graph.topology().connection_segments().find_key<ConnSegId>(
+	assert(TopologyView{usd_graph}.connection_segments().find_key<ConnSegId>(
 	           duplicate_path) == nullptr);
 	assert(std::ranges::contains(usd_graph.unrealized_connection_paths(),
 	                             duplicate_path));
@@ -921,8 +921,9 @@ static void test_removal_writeback_binds_retried_usd_connection() {
 			assert(!stage->GetPrimAtPath(primary_path));
 			assert(stage->GetPrimAtPath(duplicate_path));
 			const ConnSegId *duplicate_usd_csid =
-			    usd_graph.topology().connection_segments().find_key<ConnSegId>(
-			        duplicate_path);
+			    TopologyView{usd_graph}
+			        .connection_segments()
+			        .find_key<ConnSegId>(duplicate_path);
 			assert(duplicate_usd_csid != nullptr);
 			const TestBridge::PhysicsConnSegId *duplicate_physics_csid =
 			    bridge.connection_mapping()
