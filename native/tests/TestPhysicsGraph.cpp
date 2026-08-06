@@ -318,6 +318,25 @@ static void test_bind_unbind_scene() {
 	assert(!g.unbind_physx_scene());
 }
 
+// Profiling is published only after a complete pre/simulate/post lifecycle.
+static void test_step_profiling() {
+	PhysicsGraphFixture fx;
+	fx.graph.breakage_checker().thresholds.Enabled = false;
+
+	assert(!fx.graph.last_step_profiling().has_value());
+
+	fx.graph.do_pre_step();
+	fx.env.scene->simulate(1.0f / 60.0f);
+	fx.env.scene->fetchResults(true);
+	fx.graph.do_post_step();
+
+	std::optional<PhysicsStepProfiling> profiling =
+	    fx.graph.last_step_profiling();
+	assert(profiling.has_value());
+	assert(profiling->step == 0);
+	assert(profiling->elapsed >= std::chrono::steady_clock::duration::zero());
+}
+
 // Verify that topology hooks wire up constraints and adjacency correctly.
 static void test_topology_and_constraints() {
 	PhysicsGraphFixture fx;
@@ -943,6 +962,7 @@ static void test_removal_writeback_binds_retried_usd_connection() {
 
 int main() {
 	test_bind_unbind_scene();
+	test_step_profiling();
 	test_topology_and_constraints();
 	test_topology_modification_during_simulation_step();
 	test_filter_callback_pairFound();

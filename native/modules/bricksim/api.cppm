@@ -813,17 +813,18 @@ export void update_part_prototypes() {
 
 export using PhysicsStepProfiling = bricksim::PhysicsStepProfiling;
 
-export PhysicsStepProfiling get_last_step_profiling() {
+export std::optional<PhysicsStepProfiling> get_last_step_profiling() {
 	auto *physics_graph = lego_world().physics_graph();
 	if (!physics_graph) {
-		throw std::runtime_error("Physics graph is not available");
+		return std::nullopt;
 	}
 	return physics_graph->last_step_profiling();
 }
 
 export std::string repr_physics_step_profiling(const PhysicsStepProfiling &p) {
-	return std::format("PhysicsStepProfiling(sim_time={}, step_time={:.3f} ms)",
-	                   p.sim_time, p.step_time * 1000.0);
+	return std::format(
+	    "PhysicsStepProfiling(step={}, elapsed={:.3f} ms)", p.step,
+	    std::chrono::duration<double, std::milli>{p.elapsed}.count());
 }
 
 } // namespace bricksim::api

@@ -65,9 +65,13 @@ def _install_viewport_fps_patch() -> None:
         except Exception:
             stats.append("BrickSim Last Frame Time: n/a")
         else:
-            stats.append(
-                f"BrickSim Last Frame Time: {profiling.step_time * 1000.0:.2f} ms"
-            )
+            if profiling is None:
+                stats.append("BrickSim Last Frame Time: n/a")
+            else:
+                stats.append(
+                    "BrickSim Last Frame Time: "
+                    f"{profiling.elapsed * 1000.0:.2f} ms"
+                )
         return stats
 
     setattr(ViewportFPS, "skip_update", patched_skip_update)

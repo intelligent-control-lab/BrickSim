@@ -802,20 +802,24 @@ Warning:
 	    R"doc(Profiling information for a completed physics simulation step.
 
 Attributes:
-    sim_time: Zero-based native simulation-step index.
-    step_time: Native pre-step processing time in seconds recorded for the
-        completed step. PhysX simulation and post-step processing are not
-        included.)doc")
-	    .def_readonly("sim_time", &PhysicsStepProfiling::sim_time)
-	    .def_readonly("step_time", &PhysicsStepProfiling::step_time)
+    step: Zero-based native simulation-step index.
+    elapsed: Total synchronous PhysicsGraph processing time for the completed
+        step in seconds. The PhysX simulation interval is not included.)doc")
+	    .def_readonly("step", &PhysicsStepProfiling::step)
+	    .def_property_readonly(
+	        "elapsed",
+	        [](const PhysicsStepProfiling &profiling) -> double {
+		        return std::chrono::duration<double>{profiling.elapsed}.count();
+	        })
 	    .def("__repr__", &repr_physics_step_profiling);
 
 	m.def("get_last_step_profiling", &get_last_step_profiling,
 	      R"doc(Get profiling information for the last physics simulation step.
 
 Returns:
-    Profiling values for the most recently completed step.
+    Profiling values for the most recently completed step, or ``None`` if no
+    physics graph is active or the first step has not completed.
 
 Raises:
-    RuntimeError: If no physics graph is active.)doc");
+    RuntimeError: If no stage is attached.)doc");
 }

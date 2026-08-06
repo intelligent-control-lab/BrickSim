@@ -30,35 +30,14 @@ import bricksim.vendor;
 
 namespace bricksim {
 
-using PartValidationQueue = std::unordered_set<PartId>;
+using ProfilingClock = std::chrono::steady_clock;
 
 export struct PhysicsStepProfiling {
-	std::int64_t sim_time{};
-	double step_time{};
-
-	void reset() {
-		*this = {};
-	}
-
-	class PhysicsStepProfilingCounter {
-	  private:
-		PhysicsStepProfiling *p;
-		std::chrono::time_point<std::chrono::high_resolution_clock> start_time;
-
-	  public:
-		PhysicsStepProfilingCounter(PhysicsStepProfiling *p)
-		    : p(p), start_time(std::chrono::high_resolution_clock::now()) {}
-		~PhysicsStepProfilingCounter() {
-			auto end_time = std::chrono::high_resolution_clock::now();
-			p->step_time +=
-			    std::chrono::duration<double>(end_time - start_time).count();
-		}
-	};
-
-	PhysicsStepProfilingCounter counter() {
-		return PhysicsStepProfilingCounter(this);
-	}
+	std::int64_t step{};
+	ProfilingClock::duration elapsed{};
 };
+
+using PartValidationQueue = std::unordered_set<PartId>;
 
 export template <class Ps, class Hooks> class PhysicsGraph;
 
@@ -302,9 +281,8 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	}
 
 	void do_pre_step() {
-		current_step_profiling_.reset();
-		current_step_profiling_.sim_time = sim_time_;
-		auto _ = current_step_profiling_.counter();
+		current_step_elapsed_ = ProfilingClock::duration::zero();
+		auto t0 = ProfilingClock::now();
 
 		for (PartId pid : parts_to_validate_) {
 			validate_part_actor(pid);
@@ -334,6 +312,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		// Do not check in_simulation_step_ here because sometimes do_post_step is not called,
 		// e.g. when Isaaclab is resumed from pause
 		in_simulation_step_ = true;
+		current_step_elapsed_ += ProfilingClock::now() - t0;
 	}
 
 	void do_post_step() {
@@ -341,47 +320,50 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 			throw std::runtime_error(
 			    "do_post_step called without matching do_pre_step");
 		}
-		{
-			auto _ = current_step_profiling_.counter();
+		auto t0 = ProfilingClock::now();
 
-			auto pending_assemblies = detection_buffer_.consume_assemblies();
-			detection_buffer_.swap_debug_info_buffers();
-			TopologyView topology_view{topology_};
-			breakage_monitor_.capture_post_step_state(
-			    topology_view, constraint_scheduler_.constraints());
-			in_simulation_step_ = false;
-			auto pending_disassemblies =
-			    breakage_monitor_.compute_breakages(topology_view, sim_time_);
+		auto pending_assemblies = detection_buffer_.consume_assemblies();
+		detection_buffer_.swap_debug_info_buffers();
+		TopologyView topology_view{topology_};
+		breakage_monitor_.capture_post_step_state(
+		    topology_view, constraint_scheduler_.constraints());
+		in_simulation_step_ = false;
+		auto pending_disassemblies =
+		    breakage_monitor_.compute_breakages(topology_view, sim_time_);
 
-			for (ConnSegId csid : pending_disassemblies) {
-				std::expected<void, DisconnectError> disassembly_result =
-				    disassemble_connection(csid);
-				if (!disassembly_result.has_value()) [[unlikely]] {
-					log_error("Failed to disconnect connection segment {} "
-					          "during disassembly",
-					          csid);
-				}
+		for (ConnSegId csid : pending_disassemblies) {
+			std::expected<void, DisconnectError> disassembly_result =
+			    disassemble_connection(csid);
+			if (!disassembly_result.has_value()) [[unlikely]] {
+				log_error("Failed to disconnect connection segment {} "
+				          "during disassembly",
+				          csid);
 			}
-			for (const auto &seed : pending_assemblies) {
-				for (const auto &induced :
-				     compute_assembly_closure(topology_view, seed)) {
-					const auto &[csref, conn_seg] = induced;
-					const auto &[stud_ifref, hole_ifref] = csref;
-					const auto &[stud_pid, stud_ifid] = stud_ifref;
-					const auto &[hole_pid, hole_ifid] = hole_ifref;
-					std::expected<ConnSegId, ConnectError> connection_result =
-					    assemble_connection(csref, conn_seg);
-					if (!connection_result.has_value()) {
-						log_error("Failed to connect {} #{} to {} #{} during "
-						          "assembly",
-						          stud_pid, stud_ifid, hole_pid, hole_ifid);
-						continue;
-					}
-				}
-			}
-			last_step_profiling_ = current_step_profiling_;
-			sim_time_++;
 		}
+		for (const auto &seed : pending_assemblies) {
+			for (const auto &induced :
+			     compute_assembly_closure(topology_view, seed)) {
+				const auto &[csref, conn_seg] = induced;
+				const auto &[stud_ifref, hole_ifref] = csref;
+				const auto &[stud_pid, stud_ifid] = stud_ifref;
+				const auto &[hole_pid, hole_ifid] = hole_ifref;
+				std::expected<ConnSegId, ConnectError> connection_result =
+				    assemble_connection(csref, conn_seg);
+				if (!connection_result.has_value()) {
+					log_error("Failed to connect {} #{} to {} #{} during "
+					          "assembly",
+					          stud_pid, stud_ifid, hole_pid, hole_ifid);
+					continue;
+				}
+			}
+		}
+
+		current_step_elapsed_ += ProfilingClock::now() - t0;
+		last_step_profiling_ = PhysicsStepProfiling{
+		    .step = sim_time_,
+		    .elapsed = current_step_elapsed_,
+		};
+		sim_time_++;
 	}
 
 	bool bind_physx_scene(physx::PxScene *px_scene) {
@@ -415,7 +397,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		return sim_time_;
 	}
 
-	PhysicsStepProfiling last_step_profiling() const {
+	std::optional<PhysicsStepProfiling> last_step_profiling() const {
 		return last_step_profiling_;
 	}
 
@@ -442,8 +424,8 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	bool in_simulation_step_{false};
 	std::int64_t sim_time_{};
 
-	PhysicsStepProfiling current_step_profiling_{};
-	PhysicsStepProfiling last_step_profiling_{};
+	ProfilingClock::duration current_step_elapsed_{};
+	std::optional<PhysicsStepProfiling> last_step_profiling_;
 
 	// Requires structural operations to occur outside an active simulation
 	// step, before they can mutate the embedded topology.
