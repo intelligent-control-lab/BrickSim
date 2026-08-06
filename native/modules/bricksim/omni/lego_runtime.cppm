@@ -1,7 +1,6 @@
 export module bricksim.omni.lego_runtime;
 
 import std;
-import bricksim.core.parts;
 import bricksim.core.brick_part;
 import bricksim.physx.assembly;
 import bricksim.physx.breakage;
@@ -17,7 +16,7 @@ namespace bricksim {
 
 export class LegoRuntime {
   public:
-	using Parts = PartList<BrickPart>;
+	using Parts = type_list<BrickPart>;
 	using PartAuthors = type_list<PrototypeBrickAuthor>;
 	using PartParsers = type_list<BrickParser>;
 	using World = LegoWorld<Parts, PartAuthors, PartParsers>;

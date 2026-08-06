@@ -70,7 +70,7 @@ export class PhysicsShapeMapping {
 		PartId pid = entry.template key<PartId>();
 		physx::PxRigidDynamic *actor =
 		    entry.template key<physx::PxRigidDynamic *>();
-		entry.visit([&](const PartWrapperWithShape auto &pw) {
+		entry.visit([&](const auto &pw) {
 			for (const auto &[ifid, shape] : pw.interface_shapes()) {
 				if (shape == nullptr) {
 					throw std::runtime_error(std::format(
@@ -96,7 +96,7 @@ export class PhysicsShapeMapping {
 
 	void remove_part(const PartEntryForShapeMapping auto &entry) {
 		PartId pid = entry.template key<PartId>();
-		entry.visit([&](const PartWrapperWithShape auto &pw) {
+		entry.visit([&](const auto &pw) {
 			for (const auto &[if_id, shape] : pw.interface_shapes()) {
 				InterfaceRef ifref{pid, if_id};
 				if (to_add_.erase(ifref)) {

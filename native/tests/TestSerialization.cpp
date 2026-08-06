@@ -226,7 +226,7 @@ static void test_json_topology_roundtrip_and_optional_fields() {
 
 // -------------------- TopologySerializer with LegoGraph --------------------
 
-using PartsGraph = PartList<BrickPart>;
+using PartsGraph = type_list<BrickPart>;
 using GraphG = LegoGraph<PartsGraph>;
 
 template <class V, class S>
@@ -662,7 +662,7 @@ test_compute_structure_transforms_without_root_hint_skips_other_components() {
 
 // -------------------- TopologySerializer with UsdGraph --------------------
 
-using PartsUsd = PartList<BrickPart>;
+using PartsUsd = type_list<BrickPart>;
 using PartAuthors = type_list<PrototypeBrickAuthor>;
 using PartParsers = type_list<BrickParser>;
 using UsdGraphG = UsdGraph<PartsUsd, PartAuthors, PartParsers>;

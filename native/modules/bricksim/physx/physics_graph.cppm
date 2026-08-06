@@ -239,8 +239,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	// remain externally owned. Throws if the actor is null, is already
 	// registered, or registration occurs during a simulation step.
 	template <class P>
-	    requires(in_pack<std::remove_cvref_t<P>, Ps...> &&
-	             std::constructible_from<std::remove_cvref_t<P>, P>)
+	    requires in_pack<std::remove_cvref_t<P>, Ps...>
 	PartId register_part(physx::PxRigidDynamic *actor,
 	                     std::vector<InterfaceShapePair> interface_shapes,
 	                     P &&part) {

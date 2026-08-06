@@ -32,7 +32,7 @@ using namespace bricksim;
 
 namespace {
 
-using Parts = PartList<BrickPart>;
+using Parts = type_list<BrickPart>;
 using PartAuthors = type_list<PrototypeBrickAuthor>;
 using PartParsers = type_list<BrickParser>;
 using G = UsdGraph<Parts, PartAuthors, PartParsers>;

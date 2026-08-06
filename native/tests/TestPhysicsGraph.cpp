@@ -62,7 +62,7 @@ using TopologyGraph = TestGraph::TopologyGraph;
 using TestTopologyView = TopologyView<TestGraph>;
 using TestConstTopologyView = TopologyView<const TestGraph>;
 using TestBridge =
-    UsdPhysicsBridge<PartList<BrickPart>, type_list<PrototypeBrickAuthor>,
+    UsdPhysicsBridge<type_list<BrickPart>, type_list<PrototypeBrickAuthor>,
                      type_list<BrickParser>>;
 
 static_assert(TestGraph::HasOnAssembledHook);
@@ -365,8 +365,10 @@ static void test_topology_and_constraints() {
 	bool alignment_rejected = false;
 	try {
 		ConnectionSegment conn_seg;
-		(void)topology_view.connect(csref.first, csref.second, conn_seg,
-		                            AlignPolicy::MoveHoleComponent);
+		auto connect_result =
+		    topology_view.connect(csref.first, csref.second, conn_seg,
+		                          AlignPolicy::MoveHoleComponent);
+		assert(connect_result.has_value());
 	} catch (const std::invalid_argument &) {
 		alignment_rejected = true;
 	}
@@ -390,8 +392,9 @@ static void test_topology_modification_during_simulation_step() {
 		    {fx.pidB, BrickPart::HoleId},
 		};
 		ConnectionSegment conn_seg;
-		(void)topology_view.connect(csref.first, csref.second, conn_seg,
-		                            AlignPolicy::None);
+		auto connect_result = topology_view.connect(
+		    csref.first, csref.second, conn_seg, AlignPolicy::None);
+		assert(connect_result.has_value());
 	} catch (const std::logic_error &) {
 		modification_rejected = true;
 	}

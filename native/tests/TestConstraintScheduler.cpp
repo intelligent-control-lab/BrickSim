@@ -6,6 +6,7 @@ import bricksim.core.parts;
 import bricksim.core.custom_part;
 import bricksim.core.units;
 import bricksim.core.connections;
+import bricksim.utils.type_list;
 import bricksim.utils.transforms;
 import bricksim.utils.unordered_pair;
 import bricksim.physx.constraint_scheduler;
@@ -19,7 +20,7 @@ namespace {
 
 // ----------------- Common helpers -----------------
 
-using G = LegoGraph<PartList<CustomPart>>;
+using G = LegoGraph<type_list<CustomPart>>;
 using View = TopologyView<G>;
 
 struct ConstraintEvents {

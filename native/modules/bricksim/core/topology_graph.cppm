@@ -64,7 +64,7 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 	static constexpr bool IsLegoGraph = true;
 
 	using DynamicGraph = DynamicGraphType;
-	using PartTypeList = PartList<Ps...>;
+	using PartTypeList = type_list<Ps...>;
 	using WrappedPartList = type_list<PartWrapper<Ps>...>;
 	using PartExtraKeys = type_list<PEKs...>;
 	using PartKeys = type_list<PartId, DgVertexId, PEKs...>;
@@ -475,7 +475,7 @@ class LegoGraph<type_list<Ps...>, PartWrapper, type_list<PEKs...>,
 		}
 
 		// Remove connections
-		entry.visit([&]<PartLike P>(PartWrapper<P> &pw) {
+		entry.visit([&](auto &pw) {
 			// Call disconnecting for all connection segments involving this part
 			if constexpr (HasOnDisconnectingHook) {
 				if (hooks_) {

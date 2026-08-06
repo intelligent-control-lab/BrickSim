@@ -4,6 +4,7 @@ import bricksim.core.connection_edit_capabilities;
 import bricksim.core.topology_graph;
 import bricksim.core.parts;
 import bricksim.core.custom_part;
+import bricksim.utils.type_list;
 import bricksim.utils.transforms;
 import bricksim.core.connections;
 
@@ -27,7 +28,7 @@ static InterfaceSpec hole(InterfaceId id) {
 }
 
 int main() {
-	using G = LegoGraph<PartList<CustomPart>>;
+	using G = LegoGraph<type_list<CustomPart>>;
 	G g;
 
 	// One part with both stud and hole

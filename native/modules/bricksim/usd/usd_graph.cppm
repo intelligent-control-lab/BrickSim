@@ -269,7 +269,7 @@ class UsdGraph<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>, Hooks> {
   private:
 	// Authors and immediately projects one managed part at identity
 	// environment-local pose.
-	template <PartLike P>
+	template <class P>
 	    requires AuthoredPartTypes::template
 	contains<P> PartId provision_part(EnvId env_id, P part) {
 		if (!env_records_.contains(env_id)) {
@@ -1277,8 +1277,7 @@ class PartProvisioner<TopologyView<G>, EnvSelection> {
 
 	template <class P>
 	    requires(
-	        G::AuthoredPartTypes::template contains<std::remove_cvref_t<P>> &&
-	        std::constructible_from<std::remove_cvref_t<P>, P>)
+	        G::AuthoredPartTypes::template contains<std::remove_cvref_t<P>>)
 	std::expected<PartId, ProvisionPartError> provision_part(P &&part) const {
 		PartId pid = g_->provision_part(env_id_, std::forward<P>(part));
 		return pid;

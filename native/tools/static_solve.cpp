@@ -9,6 +9,7 @@ import bricksim.core.topology_selection;
 import bricksim.core.connections;
 import bricksim.serialization;
 import bricksim.physx.breakage;
+import bricksim.utils.type_list;
 import bricksim.utils.transforms;
 import bricksim.vendor;
 
@@ -19,7 +20,7 @@ static void eprintln(std::format_string<Args...> fmt, Args &&...args) {
 
 using namespace bricksim;
 
-using Parts = PartList<BrickPart>;
+using Parts = type_list<BrickPart>;
 using Serializer = TopologySerializer<BrickSerializer>;
 using Graph = LegoGraph<Parts>;
 

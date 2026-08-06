@@ -2,7 +2,6 @@ export module bricksim.core.parts;
 
 import std;
 import bricksim.core.units;
-import bricksim.utils.type_list;
 import bricksim.utils.transforms;
 import bricksim.utils.concepts;
 import bricksim.utils.bbox;
@@ -71,10 +70,6 @@ concept PartLike = requires(const P &p, InterfaceId ifid, FaceId fid) {
 	{ p.faces() } -> FaceSpecRange;
 	{ p.com() } -> std::convertible_to<Eigen::Vector3d>;
 	{ p.inertia_tensor() } -> std::convertible_to<Eigen::Matrix3d>;
-} && std::equality_comparable<P>;
-
-export template <class... Ps>
-    requires((PartLike<Ps> && ...) && unique_types<Ps...> && sizeof...(Ps) > 0)
-using PartList = type_list<Ps...>;
+} && std::copyable<P> && std::equality_comparable<P>;
 
 } // namespace bricksim

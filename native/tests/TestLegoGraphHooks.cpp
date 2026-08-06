@@ -34,11 +34,11 @@ static InterfaceSpec mk_hole(InterfaceId id, BrickUnit L, BrickUnit W,
 
 struct Hooks;
 
-using G =
-    LegoGraph<PartList<CustomPart>, SimplePartWrapper, type_list<>, type_list<>,
-              type_list<>, SimpleWrapper<ConnectionSegment>, type_list<>,
-              type_list<>, type_list<>, SimpleWrapper<ConnectionBundle>,
-              Hooks>; // single-type graph (CustomPart)
+using G = LegoGraph<type_list<CustomPart>, SimplePartWrapper, type_list<>,
+                    type_list<>, type_list<>, SimpleWrapper<ConnectionSegment>,
+                    type_list<>, type_list<>, type_list<>,
+                    SimpleWrapper<ConnectionBundle>,
+                    Hooks>; // single-type graph (CustomPart)
 
 struct Hooks {
 	using PW = SimplePartWrapper<CustomPart>;

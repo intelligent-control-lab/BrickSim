@@ -131,8 +131,8 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 			if (!px_actor) {
 				return;
 			}
-			entry.visit([&]<PartLike P>(const UsdPartWrapper<P> &wrapper) {
-				owner_->bind_part(usd_pid, wrapper, px_actor);
+			entry.visit([&](const auto &pw) {
+				owner_->bind_part(usd_pid, pw, px_actor);
 			});
 		}
 
@@ -494,7 +494,7 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		return base->is<physx::PxRigidDynamic>();
 	}
 
-	template <PartLike P>
+	template <class P>
 	bool bind_part(PartId usd_pid, const UsdPartWrapper<P> &usd_pw,
 	               physx::PxRigidDynamic *px_actor) {
 		// Bind a USD part to PhysicsGraph. The corresponding actor must already exist.
@@ -545,15 +545,14 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 			}
 		};
 		TopologyView physics_view{*physics_graph_};
-		physics_view.parts().visit(
-		    physics_pid, [&]<PartLike P>(const PhysicsPartWrapper<P> &pw) {
-			    for (ConnSegId csid : pw.outgoings()) {
-				    remove_conn_entry(csid);
-			    }
-			    for (ConnSegId csid : pw.incomings()) {
-				    remove_conn_entry(csid);
-			    }
-		    });
+		physics_view.parts().visit(physics_pid, [&](const auto &pw) {
+			for (ConnSegId csid : pw.outgoings()) {
+				remove_conn_entry(csid);
+			}
+			for (ConnSegId csid : pw.incomings()) {
+				remove_conn_entry(csid);
+			}
+		});
 		// Then, remove the part itself
 		physics_graph_->unregister_part(physics_pid);
 		// Finally, remove from mapping
@@ -698,9 +697,8 @@ class UsdPhysicsBridge<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 			return;
 		}
 		PartId usd_pid = usd_part->template key<PartId>();
-		usd_part->visit([&]<PartLike P>(const UsdPartWrapper<P> &pw) {
-			bind_part(usd_pid, pw, px_actor);
-		});
+		usd_part->visit(
+		    [&](const auto &pw) { bind_part(usd_pid, pw, px_actor); });
 	}
 
 	void

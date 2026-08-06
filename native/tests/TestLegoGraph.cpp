@@ -46,10 +46,10 @@ static InterfaceSpec mk_hole(InterfaceId id, BrickUnit L, BrickUnit W,
 	    .id = id, .type = InterfaceType::Hole, .L = L, .W = W, .pose = pose};
 }
 
-using G = LegoGraph<PartList<CustomPart>>; // single-type graph (CustomPart)
-using PartProvisionerGraph = LegoGraph<PartList<BrickPart>>;
+using G = LegoGraph<type_list<CustomPart>>; // single-type graph (CustomPart)
+using PartProvisionerGraph = LegoGraph<type_list<BrickPart>>;
 using KeyedPartProvisionerGraph =
-    LegoGraph<PartList<BrickPart>, SimplePartWrapper, type_list<std::string>,
+    LegoGraph<type_list<BrickPart>, SimplePartWrapper, type_list<std::string>,
               type_list<std::hash<std::string>>, type_list<std::equal_to<>>>;
 using PartProvisionerView = TopologyView<PartProvisionerGraph>;
 using ConstPartProvisionerView = TopologyView<const PartProvisionerGraph>;
@@ -84,9 +84,10 @@ struct MoveOnlyConnSegWrapper {
 static_assert(ConnSegWrapperLike<MoveOnlyConnSegWrapper>);
 
 using KeyedMoveOnlyGraph =
-    LegoGraph<PartList<CustomPart>, SimplePartWrapper, type_list<>, type_list<>,
-              type_list<>, MoveOnlyConnSegWrapper, type_list<std::string>,
-              type_list<std::hash<std::string>>, type_list<std::equal_to<>>>;
+    LegoGraph<type_list<CustomPart>, SimplePartWrapper, type_list<>,
+              type_list<>, type_list<>, MoveOnlyConnSegWrapper,
+              type_list<std::string>, type_list<std::hash<std::string>>,
+              type_list<std::equal_to<>>>;
 
 static_assert(!std::is_copy_constructible_v<G::PreparedConnection>);
 static_assert(std::is_move_constructible_v<G::PreparedConnection>);
