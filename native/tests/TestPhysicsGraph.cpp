@@ -357,23 +357,18 @@ static void test_topology_and_constraints() {
 	assert(topology_view.connection_segments().empty());
 	assert(fx.hooks.disassembled_events.empty());
 
-	// Runtime component alignment has no PhysicsGraph contract yet.
+	// PhysicsGraph records runtime topology but does not author component
+	// alignment, so the alignment policy is deliberately ignored.
 	ConnSegRef csref{
 	    {fx.pidA, BrickPart::StudId},
 	    {fx.pidB, BrickPart::HoleId},
 	};
-	bool alignment_rejected = false;
-	try {
-		ConnectionSegment conn_seg;
-		auto connect_result =
-		    topology_view.connect(csref.first, csref.second, conn_seg,
-		                          AlignPolicy::MoveHoleComponent);
-		assert(connect_result.has_value());
-	} catch (const std::invalid_argument &) {
-		alignment_rejected = true;
-	}
-	assert(alignment_rejected);
-	assert(topology_view.connection_segments().empty());
+	ConnectionSegment conn_seg;
+	std::expected<ConnSegId, ConnectError> connect_result =
+	    topology_view.connect(csref.first, csref.second, conn_seg,
+	                          AlignPolicy::MoveHoleComponent);
+	assert(connect_result.has_value());
+	assert(topology_view.connection_segments().size() == 1);
 }
 
 // Owner-aware connection edits must be rejected before the embedded topology

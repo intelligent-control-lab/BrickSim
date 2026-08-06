@@ -590,13 +590,9 @@ class TopologyView<G>
 
 	std::expected<ConnSegId, ConnectError>
 	connect(const InterfaceRef &stud_if, const InterfaceRef &hole_if,
-	        const ConnectionSegment &conn_seg, AlignPolicy align_policy) const
+	        const ConnectionSegment &conn_seg, AlignPolicy) const
 	    requires(!std::is_const_v<G>)
 	{
-		if (align_policy != AlignPolicy::None) {
-			throw std::invalid_argument(
-			    "PhysicsGraph does not support connection alignment");
-		}
 		g_->require_not_in_simulation_step();
 		return g_->topology_.connect(stud_if, hole_if, conn_seg);
 	}
