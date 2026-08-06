@@ -30,8 +30,6 @@ import bricksim.vendor;
 
 namespace bricksim {
 
-constexpr bool EnableBreakage = true;
-
 using PartValidationQueue = std::unordered_set<PartId>;
 
 export struct PhysicsStepProfiling {
@@ -355,15 +353,13 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 			auto pending_disassemblies =
 			    breakage_monitor_.compute_breakages(topology_view, sim_time_);
 
-			if constexpr (EnableBreakage) {
-				for (ConnSegId csid : pending_disassemblies) {
-					std::expected<void, DisconnectError> disassembly_result =
-					    disassemble_connection(csid);
-					if (!disassembly_result.has_value()) [[unlikely]] {
-						log_error("Failed to disconnect connection segment {} "
-						          "during disassembly",
-						          csid);
-					}
+			for (ConnSegId csid : pending_disassemblies) {
+				std::expected<void, DisconnectError> disassembly_result =
+				    disassemble_connection(csid);
+				if (!disassembly_result.has_value()) [[unlikely]] {
+					log_error("Failed to disconnect connection segment {} "
+					          "during disassembly",
+					          csid);
 				}
 			}
 			for (const auto &seed : pending_assemblies) {
