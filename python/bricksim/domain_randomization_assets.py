@@ -2,7 +2,6 @@
 
 import json
 from dataclasses import dataclass
-from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -302,27 +301,3 @@ def load_domain_randomization_catalog(
         ),
         scenes=profile.scenes,
     )
-
-
-def verify_domain_randomization_assets(profile_name: str) -> int:
-    """Verify the SHA-256 digests required by one installed profile.
-
-    Args:
-        profile_name: `starter` or `expanded`.
-
-    Returns:
-        Number of verified HDRI and PBR texture files.
-
-    Raises:
-        RuntimeError: If an installed asset differs from its lockfile digest.
-    """
-    asset_root, manifest_path = _resolve_asset_paths(profile_name)
-    profile = _load_profile(manifest_path, profile_name)
-    locked_paths = _load_locked_paths(asset_root)
-    required_keys = _required_asset_keys(profile)
-    for asset_key in sorted(required_keys):
-        path, expected_digest = locked_paths[asset_key]
-        digest = sha256(path.read_bytes()).hexdigest()
-        if digest != expected_digest:
-            raise RuntimeError(f"SHA-256 mismatch: {path}")
-    return len(required_keys)
