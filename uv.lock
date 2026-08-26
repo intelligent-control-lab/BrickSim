@@ -326,6 +326,8 @@ stablelego = [
 [package.metadata]
 requires-dist = [
     { name = "accelerate" },
+    { name = "bricksim-domain-randomization-assets-expanded", marker = "extra == 'domain-randomization-expanded'", specifier = "==0.1.0" },
+    { name = "bricksim-domain-randomization-assets-starter", marker = "extra == 'domain-randomization-starter'", specifier = "==0.1.0" },
     { name = "gurobipy", marker = "extra == 'stablelego'", specifier = "==12.0.3" },
     { name = "gymnasium", specifier = "==1.2.0" },
     { name = "isaaclab", marker = "extra == 'all'", specifier = "==2.3.2.post1" },
@@ -339,7 +341,7 @@ requires-dist = [
     { name = "torch", specifier = ">=2.7" },
     { name = "tqdm" },
 ]
-provides-extras = ["isaacsim", "isaaclab", "all", "stablelego"]
+provides-extras = ["isaacsim", "isaaclab", "all", "domain-randomization-starter", "domain-randomization-expanded", "stablelego"]
 
 [[package]]
 name = "bricksim-dev"
