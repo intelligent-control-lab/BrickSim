@@ -4,6 +4,10 @@ Isaac Sim 5.1 extension for simulating LEGO bricks and their assembly. This repo
 
 This project is written in C++26 (with modules) and Python 3.11. The project is mostly C++.
 
+## About the research paper
+- `../BrickSim_paper`, if exists, is the location of the source of the BrickSim paper.
+- `paper-v1` git tag, if exists, is the revision of code used in the paper.
+
 ## ExecPlans
 - When writing complex features or significant refactors, use an ExecPlan (as described in .agents/PLANS.md) from design to implementation.
 - When a task is updated/finished, add/update the relevant docs and update the relevant ExecPlan.
