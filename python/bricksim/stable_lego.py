@@ -74,26 +74,52 @@ def run_stable_lego(
     brick_library: dict | None = None,
     print_log: bool = False,
 ):
-    """Run StableLego static analysis for one LEGO structure.
+    """Run static analysis with the lowest brick layer resting on the ground.
+
+    Args:
+        lego_structure: Nonempty legolization structure with consecutive brick
+            keys starting at "1". Positions use studs for x/y and brick layers
+            for z, with nonnegative coordinates. Metadata keys are skipped.
+            The input is not modified.
+        g: Gravitational acceleration in m/s².
+        T: Clutch force threshold expressed as an equivalent mass in grams.
+        brick_unit_height: Brick layer height in meters.
+        brick_unit_length: Stud pitch in meters.
+        world_dim: Grid shape (x, y, z), covering the original input coordinates.
+        alpha: Weight for the sum of per-brick maximum downward forces.
+        beta: Weight for the sum of downward forces at all connections.
+        brick_library: Brick dimensions in studs and masses in kg, keyed by
+            brick type ID. Uses the bundled library when omitted.
+        print_log: Whether to print solver logs and summary statistics.
 
     Returns:
-        Stability heatmap, number of variables, number of constraints, total
-        runtime, and solver runtime.
+        Score grid of shape world_dim at the original input coordinates,
+        variable count, constraint count, model construction plus solve time
+        in seconds, and solver time in seconds. Scores at or above 1 indicate
+        instability; empty cells have score 0.
     """
     # Setup ###############
     if brick_library is None:
         brick_library = load_default_lego_library()
     g_ = g  # N/kg
     threshold_force = T / 1000 * g_  # N
-    brick_unit_height = brick_unit_height  # mm
-    brick_unit_length = brick_unit_length  # mm
+    brick_unit_height = brick_unit_height  # m
+    brick_unit_length = brick_unit_length  # m
+    ground_z = min(
+        brick["z"] for key, brick in lego_structure.items() if key.isdigit()
+    )
+    # Use a private copy with ground at zero and one-based internal brick layers.
+    lego_structure = lego_structure.copy()
     for key in lego_structure.keys():
         try:
             int(key)
         except Exception:
             print(f"Warning: Non-integer key {key} found in lego structure. Skipping.")
             continue
-        lego_structure[key]["z"] += 1
+        lego_structure[key] = {
+            **lego_structure[key],
+            "z": lego_structure[key]["z"] - ground_z + 1,
+        }
     world_grid = _construct_world_grid(lego_structure, world_dim, brick_library)
     n_bricks = len(lego_structure)
     t_start = time.time()
@@ -932,6 +958,8 @@ def run_stable_lego(
         brick_x = brick["x"]
         brick_y = brick["y"]
         brick_z = brick["z"] - 1
+        # Keep the returned heatmap aligned with the caller's coordinates.
+        heatmap_z = brick_z + ground_z
         min_c = threshold_force
 
         for i in range(brick_x, brick_x + h):
@@ -951,11 +979,11 @@ def run_stable_lego(
                     or torque_abs_sum_2[int(key) - 1].X > 0
                     or min_c <= 0
                 ):
-                    heatmap_color[i, j, brick_z, 0] = 1
-                    heatmap_color[i, j, brick_z, 1] = 1
-                    heatmap_color[i, j, brick_z, 2] = 1
+                    heatmap_color[i, j, heatmap_z, 0] = 1
+                    heatmap_color[i, j, heatmap_z, 1] = 1
+                    heatmap_color[i, j, heatmap_z, 2] = 1
                 else:
-                    heatmap_color[i, j, brick_z, 0] = 1 - min_c / threshold_force
+                    heatmap_color[i, j, heatmap_z, 0] = 1 - min_c / threshold_force
     if print_log:
         print("Obj Val:", model.objVal)
         print("Eq obj Val:", eq_obj.X)
