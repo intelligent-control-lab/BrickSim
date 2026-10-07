@@ -622,6 +622,11 @@ export class OsqpSolver {
 	                                const VectorXd &v) const {
 		osqp::OSQPSettings settings = build_settings_();
 		settings.rho = 1.0;
+		// At or above capacity, the relaxed capacity rows leave a feasible set
+		// only about epsilon wide, or empty within the relaxation's tolerance.
+		// Multipliers then grow large, and the duality gap test would need
+		// residuals far below eps_abs/eps_rel. Terminate on residuals only.
+		settings.check_dualgap = 0;
 		osqp::OSQPCscMatrix P_csc = osqp_csc_from_eigen(P_opt_);
 		osqp::OSQPCscMatrix C_csc = osqp_csc_from_eigen(C_opt_);
 		VectorXd l = build_l_opt_(b);
