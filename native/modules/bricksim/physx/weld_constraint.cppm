@@ -106,7 +106,9 @@ static PxU32 prepareLockedAxes(Px1DConstraint *rows, const PxQuat &qA,
 	return 6;
 }
 
-static PxU32
+// Export the callback identity so the GPU host writeback patch only handles
+// this six-row rigid weld shader.
+export PxU32
 WeldSolverPrep(Px1DConstraint *constraints, PxVec3p &body0WorldOffset,
                [[maybe_unused]] PxU32 maxConstraints,
                [[maybe_unused]] PxConstraintInvMassScale &invMassScale,

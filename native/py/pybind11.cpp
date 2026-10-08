@@ -1,4 +1,5 @@
 import bricksim.compat.physx_maprange_patch_v107;
+import bricksim.compat.physx_tgs_writeback_patch_v107;
 import bricksim.api;
 
 #include <unistd.h>
