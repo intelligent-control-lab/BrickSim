@@ -157,15 +157,23 @@ export class PhysicsBreakageMonitor {
 			    rb_b->getGlobalPose() * rb_b->getCMassLocalPose();
 			physx::PxVec3 F0_W, tau0_W_atP;
 			constraint->getForce(F0_W, tau0_W_atP);
-			physx::PxVec3 P_W = bB2w.transform(weld_data->childLocal).p;
-			physx::PxVec3 com0_W = bA2w.p;
-			physx::PxVec3 r0_W = P_W - com0_W;
-			physx::PxVec3 tau0_W_atCOM0 = tau0_W_atP + r0_W.cross(F0_W);
+			// Like the solver, form levers from world anchor points.
+			const physx::PxVec3 parent_anchor =
+			    bA2w.transform(weld_data->parentLocal.p);
+			const physx::PxVec3 child_anchor =
+			    bB2w.transform(weld_data->childLocal.p);
+			physx::PxVec3 tau0_W_atCOM0 =
+			    tau0_W_atP + (child_anchor - bA2w.p).cross(F0_W);
 			physx::PxVec3 F1_W = -F0_W;
-			physx::PxVec3 tau1_W_atP = -tau0_W_atP;
-			physx::PxVec3 com1_W = bB2w.p;
-			physx::PxVec3 r1_W = P_W - com1_W;
-			physx::PxVec3 tau1_W_atCOM1 = tau1_W_atP + r1_W.cross(F1_W);
+			// Each actor has its own anchor; the anchors can differ during drift
+			// correction. A shared world point would invent a couple on body 1.
+			// tau1 = -tau0 + (rA - rB) x F = -reported + (gap - rB) x F, where
+			// gap = parent anchor - child anchor. Using the small gap avoids
+			// cancelling large float32 moments about body 0.
+			physx::PxVec3 tau1_W_atCOM1 =
+			    -tau0_W_atP +
+			    (parent_anchor - child_anchor - (child_anchor - bB2w.p))
+			        .cross(F0_W);
 			info_a.linear_impulse -= F0_W * dt;
 			info_a.angular_impulse -= tau0_W_atCOM0 * dt;
 			info_b.linear_impulse -= F1_W * dt;
