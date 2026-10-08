@@ -20,6 +20,8 @@ namespace bricksim {
 // Captures one part's rigid state in PhysX/stage units across a simulation
 // step. Values are converted to SI only when constructing breakage inputs.
 struct PartRigidInfo {
+	// Retain the mass frame used by solver preparation before poses advance.
+	physx::PxTransform pre_step_mass_pose{physx::PxIdentity};
 	physx::PxVec3 com_pos{physx::PxZero};
 	physx::PxQuat body_rot{physx::PxIdentity};
 	physx::PxVec3 linear_velocity{physx::PxZero};
@@ -73,8 +75,9 @@ export class PhysicsBreakageMonitor {
 			    std::get<physx::PxRigidDynamic *>(keys);
 			PartRigidInfo info;
 			physx::PxTransform pose = actor->getGlobalPose();
+			info.pre_step_mass_pose = pose * actor->getCMassLocalPose();
 			info.body_rot = pose.q;
-			info.com_pos = pose.transform(actor->getCMassLocalPose().p);
+			info.com_pos = info.pre_step_mass_pose.p;
 			info.linear_velocity = actor->getLinearVelocity();
 			info.angular_velocity = actor->getAngularVelocity();
 			// Pre-fill impulses with negative momentum
@@ -151,12 +154,12 @@ export class PhysicsBreakageMonitor {
 			PartRigidInfo &info_a = part_rigid_info_map_.at(pid_a);
 			PartRigidInfo &info_b = part_rigid_info_map_.at(pid_b);
 			physx::PxReal dt = getPxSceneElapsedTime(constraint->getScene());
-			physx::PxTransform bA2w =
-			    rb_a->getGlobalPose() * rb_a->getCMassLocalPose();
-			physx::PxTransform bB2w =
-			    rb_b->getGlobalPose() * rb_b->getCMassLocalPose();
+			const physx::PxTransform &bA2w = info_a.pre_step_mass_pose;
+			const physx::PxTransform &bB2w = info_b.pre_step_mass_pose;
 			physx::PxVec3 F0_W, tau0_W_atP;
 			constraint->getForce(F0_W, tau0_W_atP);
+			// Raw writeback uses preparation geometry. Keep post-step body state
+			// above for the optimizer, but translate with the original mass poses.
 			// Like the solver, form levers from world anchor points.
 			const physx::PxVec3 parent_anchor =
 			    bA2w.transform(weld_data->parentLocal.p);
