@@ -526,6 +526,8 @@ export struct BreakageSolution {
 
 	// ||b - b*|| / max(||b||, floor)
 	double slack_fraction{};
+	// ||b||; not serialized, a debug dump stores b itself
+	double load_norm{};
 };
 
 export void to_json(nlohmann::ordered_json &j,
@@ -547,6 +549,25 @@ export void from_json(const nlohmann::ordered_json &j,
 	j.at("info").get_to(solution.info);
 	j.at("slack_fraction").get_to(solution.slack_fraction);
 }
+
+// Statistics of one connected component's breakage solve in a simulation
+// step, for diagnostics
+export struct BreakageSolveRecord {
+	int num_parts{};
+	int num_clutches{};
+	BreakageSolverInfo info{};
+	double load_norm{};
+	double slack_fraction{};
+	// Largest clutch relaxation and utilization; zero unless converged
+	double max_overload{};
+	double max_utilization{};
+	// The component was still in its breakage cooldown
+	bool cooling_down{};
+	// Connections selected to break
+	int num_breaks{};
+	// Input preparation and solve
+	std::chrono::steady_clock::duration elapsed{};
+};
 
 export struct BreakageDebugDump {
 	BreakageThresholds thresholds{};
@@ -928,6 +949,7 @@ export class BreakageChecker {
 		}
 
 		BreakageSolution sol;
+		sol.load_norm = b.norm();
 
 		if (!thresholds.Enabled) {
 			return sol;

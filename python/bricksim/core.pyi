@@ -222,9 +222,29 @@ def get_sync_to_usd() -> bool: ...
 
 def update_part_prototypes() -> None: ...
 
+class BreakageSolveRecord:
+    def __repr__(self) -> str: ...
+    num_parts: int
+    num_clutches: int
+    converged: bool
+    passes: int
+    radial_converged: bool
+    radial_change: float
+    newton_iterations: int
+    line_search_evaluations: int
+    residual: float
+    load_norm: float
+    slack_fraction: float
+    max_overload: float
+    max_utilization: float
+    cooling_down: bool
+    num_breaks: int
+    elapsed: float
+
 class PhysicsStepProfiling:
     def __repr__(self) -> str: ...
     step: int
     elapsed: float
+    breakage_solves: list[BreakageSolveRecord]
 
 def get_last_step_profiling() -> PhysicsStepProfiling | None: ...

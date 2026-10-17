@@ -35,6 +35,8 @@ using ProfilingClock = std::chrono::steady_clock;
 export struct PhysicsStepProfiling {
 	std::int64_t step{};
 	ProfilingClock::duration elapsed{};
+	// One per connected component with breakage state
+	std::vector<BreakageSolveRecord> breakage_solves{};
 };
 
 using PartValidationQueue = std::unordered_set<PartId>;
@@ -362,6 +364,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 		last_step_profiling_ = PhysicsStepProfiling{
 		    .step = sim_time_,
 		    .elapsed = current_step_elapsed_,
+		    .breakage_solves = breakage_monitor_.last_solves(),
 		};
 		sim_time_++;
 	}

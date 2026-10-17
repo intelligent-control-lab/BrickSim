@@ -798,6 +798,74 @@ reauthored and then rebuilt from USD. Rebuilding resets transient physics state.
 Warning:
     This function must not be called inside a caller-owned ``SdfChangeBlock``.)doc");
 
+	pybind11::class_<BreakageSolveRecord>(
+	    m, "BreakageSolveRecord",
+	    R"doc(Statistics of one connected component's breakage solve in a step.
+
+Attributes:
+    num_parts: Parts in the component.
+    num_clutches: Clutch connections in the component.
+    converged: Whether every Newton solve reached its tolerance. A solve that
+        did not converge yields no utilization and breaks nothing.
+    passes: Newton solves with frozen friction-limit normal forces.
+    radial_converged: Whether the last pass left the normal forces of
+        slipping contact points unchanged.
+    radial_change: Largest normal-force change of a slipping contact point in
+        the last pass, in units of the preload.
+    newton_iterations: Newton iterations summed over the passes.
+    line_search_evaluations: Line-search evaluations summed over the passes.
+    residual: Largest final equilibrium-gradient component.
+    load_norm: Euclidean norm of the solver load vector.
+    slack_fraction: Norm of the load's net-wrench part relative to
+        ``max(load_norm, slack_fraction_b_floor)``.
+    max_overload: Largest clutch relaxation in units of friction coefficient
+        times preload; zero unless converged.
+    max_utilization: Largest clutch utilization; zero unless converged.
+    cooling_down: Whether the component was in its breakage cooldown.
+    num_breaks: Connections selected to break.
+    elapsed: Input preparation and solve time in seconds.)doc")
+	    .def_readonly("num_parts", &BreakageSolveRecord::num_parts)
+	    .def_readonly("num_clutches", &BreakageSolveRecord::num_clutches)
+	    .def_property_readonly("converged",
+	                           [](const BreakageSolveRecord &r) -> bool {
+		                           return r.info.converged;
+	                           })
+	    .def_property_readonly(
+	        "passes",
+	        [](const BreakageSolveRecord &r) -> int { return r.info.passes; })
+	    .def_property_readonly("radial_converged",
+	                           [](const BreakageSolveRecord &r) -> bool {
+		                           return r.info.radial_converged;
+	                           })
+	    .def_property_readonly("radial_change",
+	                           [](const BreakageSolveRecord &r) -> double {
+		                           return r.info.radial_change;
+	                           })
+	    .def_property_readonly("newton_iterations",
+	                           [](const BreakageSolveRecord &r) -> int {
+		                           return r.info.newton_iterations;
+	                           })
+	    .def_property_readonly("line_search_evaluations",
+	                           [](const BreakageSolveRecord &r) -> int {
+		                           return r.info.line_search_evaluations;
+	                           })
+	    .def_property_readonly("residual",
+	                           [](const BreakageSolveRecord &r) -> double {
+		                           return r.info.residual;
+	                           })
+	    .def_readonly("load_norm", &BreakageSolveRecord::load_norm)
+	    .def_readonly("slack_fraction", &BreakageSolveRecord::slack_fraction)
+	    .def_readonly("max_overload", &BreakageSolveRecord::max_overload)
+	    .def_readonly("max_utilization", &BreakageSolveRecord::max_utilization)
+	    .def_readonly("cooling_down", &BreakageSolveRecord::cooling_down)
+	    .def_readonly("num_breaks", &BreakageSolveRecord::num_breaks)
+	    .def_property_readonly(
+	        "elapsed",
+	        [](const BreakageSolveRecord &r) -> double {
+		        return std::chrono::duration<double>{r.elapsed}.count();
+	        })
+	    .def("__repr__", &repr_breakage_solve_record);
+
 	pybind11::class_<PhysicsStepProfiling>(
 	    m, "PhysicsStepProfiling",
 	    R"doc(Profiling information for a completed physics simulation step.
@@ -805,13 +873,16 @@ Warning:
 Attributes:
     step: Zero-based native simulation-step index.
     elapsed: Total synchronous PhysicsGraph processing time for the completed
-        step in seconds. The PhysX simulation interval is not included.)doc")
+        step in seconds. The PhysX simulation interval is not included.
+    breakage_solves: Breakage solves of the step, one per connected component
+        with breakage state. Empty while breakage is disabled.)doc")
 	    .def_readonly("step", &PhysicsStepProfiling::step)
 	    .def_property_readonly(
 	        "elapsed",
 	        [](const PhysicsStepProfiling &profiling) -> double {
 		        return std::chrono::duration<double>{profiling.elapsed}.count();
 	        })
+	    .def_readonly("breakage_solves", &PhysicsStepProfiling::breakage_solves)
 	    .def("__repr__", &repr_physics_step_profiling);
 
 	m.def("get_last_step_profiling", &get_last_step_profiling,

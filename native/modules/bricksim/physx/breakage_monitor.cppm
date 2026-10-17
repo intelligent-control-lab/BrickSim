@@ -189,19 +189,37 @@ export class PhysicsBreakageMonitor {
 	std::vector<ConnSegId> compute_breakages(const View &view,
 	                                         std::int64_t sim_time) {
 		std::vector<ConnSegId> result;
+		last_solves_.clear();
 		for (const auto &[cc_id, _] : component_index_.data()) {
 			PhysicsComponentData &cc_data = component_index_.data_at(cc_id);
 			if (!cc_data.breakage_system || !cc_data.breakage_state) {
 				continue;
 			}
+			auto t0 = std::chrono::steady_clock::now();
 			BreakageSystem &sys = *cc_data.breakage_system;
 			BreakageState &state = *cc_data.breakage_state;
 			BreakageInput in =
 			    prepare_breakage_input<BreakageInput>(view, cc_data);
 			BreakageSolution sol = checker_.solve(sys, in, state);
+			if (!checker_.thresholds.Enabled) {
+				continue;
+			}
+			BreakageSolveRecord &record =
+			    last_solves_.emplace_back(BreakageSolveRecord{
+			        .num_parts = sys.num_parts(),
+			        .num_clutches = sys.num_clutches(),
+			        .info = sol.info,
+			        .load_norm = sol.load_norm,
+			        .slack_fraction = sol.slack_fraction,
+			        .elapsed = std::chrono::steady_clock::now() - t0,
+			    });
 			if (sol.utilization.size() == 0) {
 				continue;
 			}
+			if (sol.overload.size() > 0) {
+				record.max_overload = sol.overload.maxCoeff();
+			}
+			record.max_utilization = sol.utilization.maxCoeff();
 			for (int i = 0; i < sol.utilization.size(); ++i) {
 				ConnSegId csid = sys.clutch_ids()[i];
 				auto &csw = view.connection_segment_at(csid);
@@ -210,13 +228,21 @@ export class PhysicsBreakageMonitor {
 			int break_cooldown_timesteps =
 			    std::round(checker_.thresholds.BreakageCooldownTime / in.dt);
 			if (sim_time < cc_data.updated_at + break_cooldown_timesteps) {
+				record.cooling_down = true;
 				continue;
 			}
 			std::vector<ConnSegId> to_break =
 			    select_conns_to_break(view, *cc_data.breakage_system, sol);
+			record.num_breaks = static_cast<int>(to_break.size());
 			result.append_range(to_break);
 		}
 		return result;
+	}
+
+	// Solves of the last compute_breakages call, one per component with
+	// breakage state; empty while breakage is disabled
+	const std::vector<BreakageSolveRecord> &last_solves() const noexcept {
+		return last_solves_;
 	}
 
   private:
@@ -224,6 +250,7 @@ export class PhysicsBreakageMonitor {
 	PhysicsComponentIndex &component_index_;
 	BreakageChecker &checker_;
 	PartRigidInfoMap part_rigid_info_map_;
+	std::vector<BreakageSolveRecord> last_solves_;
 
 	// Constructs one row-per-part breakage input in SI units. Step inputs also
 	// include the accumulated impulses and PhysX scene elapsed time.

@@ -811,6 +811,24 @@ export void update_part_prototypes() {
 	lego_world().update_part_prototypes();
 }
 
+export using BreakageSolveRecord = bricksim::BreakageSolveRecord;
+
+export std::string repr_breakage_solve_record(const BreakageSolveRecord &r) {
+	return std::format(
+	    "BreakageSolveRecord(num_parts={}, num_clutches={}, converged={}, "
+	    "passes={}, radial_converged={}, radial_change={:.3e}, "
+	    "newton_iterations={}, line_search_evaluations={}, residual={:.3e}, "
+	    "load_norm={:.3e}, slack_fraction={:.3e}, max_overload={:.3e}, "
+	    "max_utilization={:.4f}, cooling_down={}, num_breaks={}, "
+	    "elapsed={:.3f} ms)",
+	    r.num_parts, r.num_clutches, r.info.converged, r.info.passes,
+	    r.info.radial_converged, r.info.radial_change, r.info.newton_iterations,
+	    r.info.line_search_evaluations, r.info.residual, r.load_norm,
+	    r.slack_fraction, r.max_overload, r.max_utilization, r.cooling_down,
+	    r.num_breaks,
+	    std::chrono::duration<double, std::milli>{r.elapsed}.count());
+}
+
 export using PhysicsStepProfiling = bricksim::PhysicsStepProfiling;
 
 export std::optional<PhysicsStepProfiling> get_last_step_profiling() {

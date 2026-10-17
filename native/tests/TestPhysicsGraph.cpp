@@ -335,6 +335,34 @@ static void test_step_profiling() {
 	assert(profiling.has_value());
 	assert(profiling->step == 0);
 	assert(profiling->elapsed >= std::chrono::steady_clock::duration::zero());
+	assert(profiling->breakage_solves.empty());
+}
+
+// Each component with breakage state records its solve in the step profile.
+static void test_step_profiling_breakage_solves() {
+	PhysicsGraphFixture fx;
+	fx.graph.breakage_checker().thresholds.Enabled = true;
+
+	fx.graph.do_pre_step();
+	fx.env.scene->simulate(1.0f / 60.0f);
+	fx.env.scene->fetchResults(true);
+	fx.graph.do_post_step();
+
+	std::optional<PhysicsStepProfiling> profiling =
+	    fx.graph.last_step_profiling();
+	assert(profiling.has_value());
+	assert(profiling->breakage_solves.size() == 1);
+	const BreakageSolveRecord &record = profiling->breakage_solves.front();
+	assert(record.num_parts == 2);
+	assert(record.num_clutches == 1);
+	assert(record.info.converged);
+	assert(record.info.passes >= 1);
+	assert(record.load_norm >= 0.0);
+	// The component was built in this step, so it is still cooling down.
+	assert(record.cooling_down);
+	assert(record.num_breaks == 0);
+	assert(record.max_utilization >= 0.0);
+	assert(record.elapsed >= std::chrono::steady_clock::duration::zero());
 }
 
 // Verify that topology hooks wire up constraints and adjacency correctly.
@@ -963,6 +991,7 @@ static void test_removal_writeback_binds_retried_usd_connection() {
 int main() {
 	test_bind_unbind_scene();
 	test_step_profiling();
+	test_step_profiling_breakage_solves();
 	test_topology_and_constraints();
 	test_topology_modification_during_simulation_step();
 	test_filter_callback_pairFound();
