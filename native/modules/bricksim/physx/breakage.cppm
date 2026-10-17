@@ -963,8 +963,18 @@ export class BreakageChecker {
 		// A debug dump holds the state before the solve. Without DebugDump only
 		// the first error is dumped, so later solves need no copy.
 		std::unique_ptr<BreakageState> prev_state;
-		if (parameters.DebugDump || !dumped_on_error_) {
+		if (parameters.Enabled && (parameters.DebugDump || !dumped_on_error_)) {
 			prev_state = std::make_unique<BreakageState>(state);
+		}
+
+		// The state also follows the parts while breakage is disabled, so that
+		// the first load after enabling it covers one step.
+		state.q_W_CC_prev = q_W_CC_curr;
+		state.v_W_prev = std::move(v_W_curr);
+		state.L_prev = std::move(L_curr);
+		if (!state.check_shape(sys)) {
+			throw std::runtime_error(
+			    "BreakageChecker::solve: invalid state after update");
 		}
 
 		BreakageSolution sol;
@@ -979,14 +989,6 @@ export class BreakageChecker {
 		sol.unbalanced_fraction =
 		    result.unbalanced_load.norm() /
 		    std::max(b.norm(), UnbalancedFractionLoadFloor);
-
-		state.q_W_CC_prev = q_W_CC_curr;
-		state.v_W_prev = std::move(v_W_curr);
-		state.L_prev = std::move(L_curr);
-		if (!state.check_shape(sys)) {
-			throw std::runtime_error(
-			    "BreakageChecker::solve: invalid state after update");
-		}
 
 		if (sol.info.converged) {
 			sol.relaxation = std::move(result.relaxation);

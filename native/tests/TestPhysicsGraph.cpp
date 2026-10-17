@@ -415,6 +415,24 @@ static void test_contact_model_change_reaches_existing_assembly() {
 	assert(record.max_relaxation > OverloadTolerance);
 }
 
+// While breakage is disabled the previous-step state follows the parts, so
+// after re-enabling the load comes from the last step alone. In free fall it
+// is zero; a state from before the disabled steps would add the momentum
+// gained meanwhile, five times the weight of each brick.
+static void test_disabled_breakage_keeps_previous_state() {
+	PhysicsGraphFixture fx;
+	detach_lower_boxes(fx);
+	BreakageParameters &parameters = fx.graph.breakage_checker().parameters;
+	parameters.Enabled = false;
+	for (int step = 0; step < 5; ++step) {
+		simulate_step(fx);
+	}
+	parameters.Enabled = true;
+	simulate_step(fx);
+	double weight = (fx.actorA->getMass() + fx.actorB->getMass()) * 9.81;
+	assert(last_solve(fx).load_norm < 1e-3 * weight);
+}
+
 // Verify that topology hooks wire up constraints and adjacency correctly.
 static void test_topology_and_constraints() {
 	PhysicsGraphFixture fx;
@@ -1042,6 +1060,7 @@ int main() {
 	test_bind_unbind_scene();
 	test_step_profiling();
 	test_step_profiling_breakage_solves();
+	test_disabled_breakage_keeps_previous_state();
 	test_contact_model_change_reaches_existing_assembly();
 	test_topology_and_constraints();
 	test_topology_modification_during_simulation_step();
