@@ -30,7 +30,12 @@ class BreakageSolverInfoDump(TypedDict):
     friction limits frozen; ``radial_converged`` tells whether the normal force
     of the slipping contact points stopped changing, by at most
     ``radial_change`` (in units of ``preloaded_force``). ``residual`` is the
-    largest equilibrium residual at the end.
+    largest equilibrium residual at the end. ``relaxation_iterations`` counts
+    the active sets whose limit (the exact minimal relaxation) was computed,
+    ``relaxation_converged`` tells whether every pass's relaxation was
+    certified minimal, and ``relaxation_residual`` is the largest relative
+    violation of the optimality conditions; dumps of the merged-penalty solver
+    lack these three.
     """
 
     converged: bool
@@ -40,6 +45,9 @@ class BreakageSolverInfoDump(TypedDict):
     newton_iterations: int
     line_search_evaluations: int
     residual: float
+    relaxation_iterations: NotRequired[int]
+    relaxation_converged: NotRequired[bool]
+    relaxation_residual: NotRequired[float]
 
 
 class BreakageSolverStateJson(TypedDict):

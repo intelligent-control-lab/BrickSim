@@ -815,6 +815,14 @@ Attributes:
     newton_iterations: Newton iterations summed over the passes.
     line_search_evaluations: Line-search evaluations summed over the passes.
     residual: Largest final equilibrium-gradient component.
+    relaxation_iterations: Active sets whose limit (the exact minimal
+        relaxation) was computed, summed over the passes; zero when no
+        contact point slipped.
+    relaxation_converged: Whether every pass's relaxation was certified
+        minimal; otherwise a pass kept the merged penalty solution.
+    relaxation_residual: Largest violation of the optimality conditions of
+        an accepted limit (or of the best rejected one), relative to the
+        slides, friction limits and preload.
     load_norm: Euclidean norm of the solver load vector.
     slack_fraction: Norm of the load's net-wrench part relative to
         ``max(load_norm, slack_fraction_b_floor)``.
@@ -852,6 +860,18 @@ Attributes:
 	    .def_property_readonly("residual",
 	                           [](const BreakageSolveRecord &r) -> double {
 		                           return r.info.residual;
+	                           })
+	    .def_property_readonly("relaxation_iterations",
+	                           [](const BreakageSolveRecord &r) -> int {
+		                           return r.info.relaxation_iterations;
+	                           })
+	    .def_property_readonly("relaxation_converged",
+	                           [](const BreakageSolveRecord &r) -> bool {
+		                           return r.info.relaxation_converged;
+	                           })
+	    .def_property_readonly("relaxation_residual",
+	                           [](const BreakageSolveRecord &r) -> double {
+		                           return r.info.relaxation_residual;
 	                           })
 	    .def_readonly("load_norm", &BreakageSolveRecord::load_norm)
 	    .def_readonly("slack_fraction", &BreakageSolveRecord::slack_fraction)

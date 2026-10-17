@@ -8,11 +8,16 @@ import bricksim.vendor;
 namespace bricksim {
 
 using Eigen::Dynamic;
+using Eigen::HouseholderQR;
 using Eigen::Index;
+using Eigen::Lower;
 using Eigen::Map;
 using Eigen::Matrix;
 using Eigen::Matrix2d;
 using Eigen::Matrix3d;
+using Eigen::MatrixXd;
+using Eigen::Ref;
+using Eigen::SelfAdjointEigenSolver;
 using Eigen::SimplicialLDLT;
 using Eigen::SparseMatrix;
 using Eigen::Triplet;
@@ -30,13 +35,15 @@ using Vector6d = Matrix<double, 6, 1>;
 using Vector12d = Matrix<double, 12, 1>;
 
 // A clutch is overloaded iff its relaxation v (in units of mu PreloadedForce)
-// exceeds this. On 1,390 recorded impact solves real overloads were at least
-// 5e-3; holding clutches have zero exact relaxation, and the penalty below
-// gives them up to 1e-4.
+// exceeds this. On 1,390 recorded impact solves the overloads were at least
+// 5e-3; holding clutches have zero relaxation.
 export constexpr double OverloadTolerance = 1e-3;
-// Penalty of the relaxation, rho / ((mu F_ref)^2 w_t): v approaches the
-// minimal relaxation as this grows. On the recorded impact solves 1e6 gave
-// overloads within 2e-4 of it, and within 4e-3 (0.07%) with FrictionHardening.
+// Penalty of the relaxation in the merged potential, rho / ((mu F_ref)^2 w_t).
+// The merged solution approaches the lexicographic one (minimal relaxation,
+// then minimal energy) as this grows; its active set is the starting point of
+// the exact limit below. On the recorded impact solves the merged overloads
+// were within 4e-3 of the minimal relaxation, and holding clutches got up to
+// 1e-4.
 constexpr double RelaxationPenalty = 1e6;
 // Pass limit of the frozen-normal-force iteration. On the recorded impact
 // solves all converged within 8 passes; at the limit the last pass is used.
@@ -64,6 +71,37 @@ constexpr int MaxLineSearchEvaluations = 30;
 // pull-out frames. It changes forces by about 1e-9 times the elastic
 // excess.
 constexpr double FrictionHardening = 1e-9;
+// Lexicographic relaxation. The minimal relaxation (Stage 2) and the minimal
+// energy at it (Stage 3) are the limit rho -> infinity of the merged
+// solution. On the active set of a merged solution (the regions of the
+// contact points, the closed walls and face vertices, the relaxed clutches)
+// the limit solves a linear system, and a certificate of the optimality
+// conditions on that active set makes the result exact.
+//
+// The kernel of the active set's stiffness (the collapse mechanisms) comes
+// from block inverse iteration on its factorization shifted by this,
+// relative to the largest diagonal entry.
+constexpr double KernelShift = 1e-12;
+constexpr int KernelIterations = 3;
+// Ritz values at most this times the largest diagonal entry span the
+// kernel. The softest elastic mode on the recorded solves was 6.5e-8 of it.
+constexpr double KernelTolerance = 1e-10;
+// Iterative refinement of the elastic displacement against the shift, which
+// would otherwise bias soft elastic modes by shift / stiffness
+constexpr int RefinementSteps = 2;
+// The limit is accepted if the optimality conditions on its active set hold
+// to this, relative to the slides, friction limits and preload.
+constexpr double CertificateTolerance = 1e-7;
+// Penalties (relative, as RelaxationPenalty) of further merged solves when
+// the first active set fails the certificate. Near collapse the small
+// relaxation of the merged solve can open contacts that the exact answer
+// keeps closed; a larger penalty removes that.
+constexpr std::array<double, 2> EscalatedPenalties{1e8, 1e10};
+// Last exact attempt: Stage 3 at zero relaxation, accepted if Newton
+// converges within this many iterations and the hardening carries at most
+// this force (N), so zero relaxation is feasible to that accuracy.
+constexpr int ZeroRelaxationIterations = 30;
+constexpr double ZeroRelaxationExcess = 1e-7;
 
 // A link joins two parts: a clutch (stud part i, hole part j) or a face
 // contact (part i, whose face normal points to part j). Its transform maps the
@@ -199,6 +237,16 @@ export struct BreakageSolverInfo {
 	// Largest gradient component at the end (N, or N m divided by the
 	// rotation scale): the equilibrium residual
 	double residual{0.0};
+	// Active sets whose limit was computed, summed over the passes (zero when
+	// no contact point slipped)
+	int relaxation_iterations{0};
+	// Every pass's relaxation is certified minimal; otherwise a pass kept its
+	// merged solution
+	bool relaxation_converged{true};
+	// Largest violation of the optimality conditions of an accepted limit (or
+	// of the best rejected one), relative to the slides, friction limits and
+	// preload
+	double relaxation_residual{0.0};
 
 	std::string to_string() const {
 		return std::format("Converged: {}\n"
@@ -207,10 +255,14 @@ export struct BreakageSolverInfo {
 		                   "Radial change: {}\n"
 		                   "Newton iterations: {}\n"
 		                   "Line search evaluations: {}\n"
-		                   "Residual: {}",
+		                   "Residual: {}\n"
+		                   "Relaxation iterations: {}\n"
+		                   "Relaxation converged: {}\n"
+		                   "Relaxation residual: {}",
 		                   converged, passes, radial_converged, radial_change,
-		                   newton_iterations, line_search_evaluations,
-		                   residual);
+		                   newton_iterations, line_search_evaluations, residual,
+		                   relaxation_iterations, relaxation_converged,
+		                   relaxation_residual);
 	}
 };
 
@@ -223,6 +275,9 @@ export void to_json(nlohmann::ordered_json &j, const BreakageSolverInfo &info) {
 	    {"newton_iterations", info.newton_iterations},
 	    {"line_search_evaluations", info.line_search_evaluations},
 	    {"residual", info.residual},
+	    {"relaxation_iterations", info.relaxation_iterations},
+	    {"relaxation_converged", info.relaxation_converged},
+	    {"relaxation_residual", info.relaxation_residual},
 	};
 }
 
@@ -235,6 +290,12 @@ export void from_json(const nlohmann::ordered_json &j,
 	j.at("newton_iterations").get_to(info.newton_iterations);
 	j.at("line_search_evaluations").get_to(info.line_search_evaluations);
 	j.at("residual").get_to(info.residual);
+	// Absent in dumps of the merged solver
+	if (j.contains("relaxation_iterations")) {
+		j.at("relaxation_iterations").get_to(info.relaxation_iterations);
+		j.at("relaxation_converged").get_to(info.relaxation_converged);
+		j.at("relaxation_residual").get_to(info.relaxation_residual);
+	}
 }
 
 struct SolverWorkspace {
@@ -328,6 +389,19 @@ export struct BreakageSolverResult {
 //      the friction force, is the elastic force projected onto the triangle.
 //      The maximization over v_k is the dual of the minimal relaxation with a
 //      penalty: v_k is the clutch's overload and grows with its total slip.
+//   3. If any clutch relaxed, the exact lexicographic result: the minimal
+//      relaxation (Stage 2), then the minimal-energy forces at it (Stage 3).
+//      Both are the limit rho -> infinity of step 2's solution. On its active
+//      set the gradient is affine, g = H_e q + C v + r0 (H_e the stiffness
+//      with the regions fixed, C the coupling of the relaxed clutches), and
+//      q = rho q2 + q3 + ... gives H_e q2 = 0 (q2 a collapse mechanism),
+//      v = C^T q2 and H_e q3 + C v + r0 = 0, solved with a kernel basis N of
+//      H_e: (N^T C C^T N) z = -N^T r0, q2 = N z. The result is accepted if
+//      the optimality conditions hold on the active set (a certificate);
+//      the forces are then the affine model's at q3. Otherwise merged
+//      solves with larger penalties supply further active sets, then
+//      Stage 3 at zero relaxation is tried; if all fail, the pass keeps
+//      step 2's solution and reports it as not certified.
 // Newton's method with an exact line search minimizes Pi; the Hessian has a
 // fixed sparsity pattern per topology.
 export class BreakageSolver {
@@ -412,15 +486,20 @@ export class BreakageSolver {
 		Evaluation ev;
 		BreakageSolverInfo &info = result.info;
 		info.converged = true;
+		Potential merged{.rho = rho_};
 		for (info.passes = 1;; ++info.passes) {
 			VectorXd caps = mu * normal_force;
-			bool solved = newton_(q, caps, b_star, load_scale, ws, ev, info);
+			bool solved = newton_(q, caps, b_star, load_scale, merged,
+			                      MaxNewtonIterations, ws, ev, info);
 			if (!solved) {
 				info.converged = false;
 				log_warn("BreakageSolver: Newton did not converge, residual "
 				         "{:.3e} after {} iterations",
 				         info.residual, info.newton_iterations);
 				break;
+			}
+			if (g.num_clutches > 0 && ev.relaxation.maxCoeff() > 0.0) {
+				lexicographic_(q, caps, b_star, load_scale, ws, ev, info);
 			}
 			if (!model_.coulomb) {
 				info.radial_converged = true;
@@ -435,10 +514,10 @@ export class BreakageSolver {
 				     f < g.clutch_point_offsets[k + 1]; ++f) {
 					double cap_new =
 					    mu * ev.normal_force(f) + mu_F * ev.relaxation(k);
-					bool slipping =
-					    ev.slipping[f] ||
-					    friction_(ev.slides[f](0), ev.slides[f](2), cap_new)
-					        .slipping;
+					bool slipping = ev.slipping[f] ||
+					                friction_(ev.slides[f](0), ev.slides[f](2),
+					                          cap_new, FrictionHardening)
+					                    .slipping;
 					if (slipping) {
 						info.radial_change = std::max(
 						    info.radial_change,
@@ -493,6 +572,12 @@ export class BreakageSolver {
 		Vector2d cap_gradient{Vector2d::Zero()};
 		// The force depends on the limit: the point slips
 		bool slipping{false};
+		// Where the projection lies: 0 inside the triangle, 1 + edge, 4 +
+		// vertex (the segment model uses 1 for F_a = 0 and 6 for F_a = c)
+		int region{0};
+		// Distance of the elastic force from the triangle, in coordinates
+		// scaled by W^(-1/2)
+		double distance{0.0};
 	};
 
 	// Per-point and per-clutch results of one evaluation of the gradient
@@ -502,8 +587,32 @@ export class BreakageSolver {
 		VectorXd normal_force{};
 		std::vector<Vector2d> friction_force{};
 		std::vector<char> slipping{};
+		std::vector<signed char> region{};
+		std::vector<double> distance{};
 		VectorXd face_force{};
 		VectorXd relaxation{};
+		// Derivative of each clutch's generalized force (in its link frame)
+		// with respect to its relaxation; set with the Hessian
+		std::vector<Vector6d> coupling{};
+	};
+
+	// Variant of the potential: each clutch's relaxation either maximized
+	// with the penalty rho or fixed (Stage 3), and the friction hardening
+	struct Potential {
+		double rho{};
+		double hardening{FrictionHardening};
+		const VectorXd *relaxation{nullptr};
+	};
+
+	// Limit of a merged solution on its active set
+	struct Limit {
+		bool certified{false};
+		// Largest relative violation of the optimality conditions
+		double violation{std::numeric_limits<double>::infinity()};
+		VectorXd relaxation{};
+		// Micro-displacements of the elastic part q3 and of the mechanism q2
+		VectorXd elastic{};
+		VectorXd mechanism{};
 	};
 
 	BreakageGeometry geometry_;
@@ -647,22 +756,26 @@ export class BreakageSolver {
 	// friction limit cap. In coordinates y = W^(-1/2) e (W = diag(w_a, w_t)),
 	// the friction potential is |y|^2 / 2 - dist(y, T)^2 / 2 for the scaled
 	// triangle T, and the scaled force is the projection of y onto T.
-	FrictionResponse friction_(double e_a, double e_t, double cap) const {
+	FrictionResponse friction_(double e_a, double e_t, double cap,
+	                           double hardening) const {
 		double c = std::max(cap, min_cap_);
 		FrictionResponse r;
 		if (!model_.circumferential) {
 			// Segment 0 <= F_a <= c, with the hardening of the triangle case
-			double k = FrictionHardening;
+			double k = hardening;
 			double y = e_a / s_a_;
 			double p = std::clamp(y, 0.0, c * s_a_);
 			bool inside = y > 0.0 && y <= c * s_a_;
 			r.force(0) = (p + k * (y - p)) / s_a_;
 			r.stiffness(0, 0) = (inside ? 1.0 : k) / (s_a_ * s_a_);
+			r.region = y <= 0.0 ? 1 : 0;
+			r.distance = std::abs(y - p);
 			if (y > c * s_a_) {
 				r.cap_slope = (1.0 - k) * (s_a_ * y - c * s_a_ * s_a_);
 				r.cap_curvature = -(1.0 - k) * s_a_ * s_a_;
 				r.cap_gradient(0) = 1.0 - k;
 				r.slipping = true;
+				r.region = 6;
 			}
 			return r;
 		}
@@ -706,10 +819,12 @@ export class BreakageSolver {
 			// F_a = 0 does not depend on the limit
 			r.slipping = edge.offset > 0.0;
 		}
+		r.region = region;
+		r.distance = region > 0 ? std::sqrt(best) : 0.0;
 		// Hardening: the minimizing slip shrinks by 1 / (1 + epsilon), so the
 		// force gains k = epsilon / (1 + epsilon) of the excess y - p and the
 		// derivatives with respect to the limit scale by 1 - k.
-		double k = FrictionHardening;
+		double k = hardening;
 		p += k * (y - p);
 		jacobian = (1.0 - k) * jacobian + k * Matrix2d::Identity();
 		r.cap_slope *= 1.0 - k;
@@ -729,9 +844,10 @@ export class BreakageSolver {
 	// linear in v, so Newton's method from v = 0 increases monotonically to the
 	// root.
 	double relaxation_(int k, const std::vector<Vector3d> &slides,
-	                   const VectorXd &caps) const {
+	                   const VectorXd &caps, const Potential &potential) const {
 		const BreakageGeometry &g = geometry_;
 		double mu_F = model_.friction_coefficient * model_.preloaded_force;
+		double rho = potential.rho;
 		double v = 0.0;
 		for (int iteration = 0; iteration < 100; ++iteration) {
 			double slope = 0.0;
@@ -739,15 +855,16 @@ export class BreakageSolver {
 			for (int f = g.clutch_point_offsets[k];
 			     f < g.clutch_point_offsets[k + 1]; ++f) {
 				FrictionResponse r =
-				    friction_(slides[f](0), slides[f](2), caps(f) + mu_F * v);
+				    friction_(slides[f](0), slides[f](2), caps(f) + mu_F * v,
+				              potential.hardening);
 				slope += r.cap_slope;
 				curvature += r.cap_curvature;
 			}
-			double derivative = mu_F * slope - rho_ * v;
+			double derivative = mu_F * slope - rho * v;
 			if (derivative <= 0.0) {
 				break;
 			}
-			double step = derivative / (rho_ - mu_F * mu_F * curvature);
+			double step = derivative / (rho - mu_F * mu_F * curvature);
 			v += step;
 			if (step <= 1e-15 * std::max(1.0, v)) {
 				break;
@@ -759,7 +876,8 @@ export class BreakageSolver {
 	// Generalized force (6) of clutch link k at relative micro-displacement u,
 	// its derivative if hessian is set, and the per-point results in ev.
 	Vector6d clutch_response_(int k, const Vector6d &u, const VectorXd &caps,
-	                          Matrix6d *hessian, Evaluation &ev) const {
+	                          const Potential &potential, Matrix6d *hessian,
+	                          Evaluation &ev) const {
 		const BreakageGeometry &g = geometry_;
 		double mu_F = model_.friction_coefficient * model_.preloaded_force;
 		double k_r = 1.0 / model_.radial_compliance;
@@ -768,7 +886,9 @@ export class BreakageSolver {
 		for (int f = begin; f < end; ++f) {
 			ev.slides[f] = point_rows_[f] * u;
 		}
-		double v = relaxation_(k, ev.slides, caps);
+		double v = potential.relaxation
+		               ? (*potential.relaxation)(k)
+		               : relaxation_(k, ev.slides, caps, potential);
 		ev.relaxation(k) = v;
 		Vector6d force = Vector6d::Zero();
 		Vector6d coupling = Vector6d::Zero();
@@ -777,10 +897,13 @@ export class BreakageSolver {
 			const Vector3d &e = ev.slides[f];
 			double overlap = model_.radial_compliance * g.preload(f) + e(1);
 			double normal = k_r * std::max(0.0, overlap);
-			FrictionResponse r = friction_(e(0), e(2), caps(f) + mu_F * v);
+			FrictionResponse r =
+			    friction_(e(0), e(2), caps(f) + mu_F * v, potential.hardening);
 			ev.normal_force(f) = normal;
 			ev.friction_force[f] = r.force;
 			ev.slipping[f] = r.slipping;
+			ev.region[f] = static_cast<signed char>(r.region);
+			ev.distance[f] = r.distance;
 			const Matrix3x6d &C = point_rows_[f];
 			force += C.transpose() * Vector3d{r.force(0), normal, r.force(1)};
 			if (hessian) {
@@ -796,10 +919,13 @@ export class BreakageSolver {
 				curvature += r.cap_curvature;
 			}
 		}
-		if (hessian && v > 0.0) {
+		if (hessian) {
 			coupling *= mu_F;
-			*hessian += coupling * coupling.transpose() /
-			            (rho_ - mu_F * mu_F * curvature);
+			ev.coupling[k] = coupling;
+			if (!potential.relaxation && v > 0.0) {
+				*hessian += coupling * coupling.transpose() /
+				            (potential.rho - mu_F * mu_F * curvature);
+			}
 		}
 		return force;
 	}
@@ -834,8 +960,8 @@ export class BreakageSolver {
 	// Gradient of Pi at q (all parts) into ev, and the Hessian over the free
 	// degrees of freedom into hessian if set.
 	void evaluate_(const VectorXd &q, const VectorXd &caps,
-	               const VectorXd &b_star, SparseMatrix<double> *hessian,
-	               Evaluation &ev) const {
+	               const VectorXd &b_star, const Potential &potential,
+	               SparseMatrix<double> *hessian, Evaluation &ev) const {
 		const BreakageGeometry &g = geometry_;
 		ev.gradient = b_star;
 		if (hessian) {
@@ -849,7 +975,7 @@ export class BreakageSolver {
 			int index = static_cast<int>(l);
 			Vector6d force =
 			    index < g.num_clutches
-			        ? clutch_response_(index, u, caps, H_ptr, ev)
+			        ? clutch_response_(index, u, caps, potential, H_ptr, ev)
 			        : face_response_(index - g.num_clutches, u, H_ptr, ev);
 			Vector12d generalized = link.transform.transpose() * force;
 			ev.gradient.segment<6>(6 * link.part_i) += generalized.head<6>();
@@ -875,7 +1001,8 @@ export class BreakageSolver {
 	// relative micro-displacements u0 at q and du along d.
 	double slope_(double alpha, const std::vector<Vector6d> &u0,
 	              const std::vector<Vector6d> &du, const VectorXd &caps,
-	              double load_slope, Evaluation &ev) const {
+	              const Potential &potential, double load_slope,
+	              Evaluation &ev) const {
 		const BreakageGeometry &g = geometry_;
 		double slope = load_slope;
 		for (std::size_t l = 0; l < g.links.size(); ++l) {
@@ -883,31 +1010,42 @@ export class BreakageSolver {
 			int index = static_cast<int>(l);
 			Vector6d force =
 			    index < g.num_clutches
-			        ? clutch_response_(index, u, caps, nullptr, ev)
+			        ? clutch_response_(index, u, caps, potential, nullptr, ev)
 			        : face_response_(index - g.num_clutches, u, nullptr, ev);
 			slope += du[l].dot(force);
 		}
 		return slope;
 	}
 
-	// Minimizes Pi for the frozen limits caps from q; ev holds the results at
-	// the returned q. Returns whether the gradient reached the tolerance.
-	bool newton_(VectorXd &q, const VectorXd &caps, const VectorXd &b_star,
-	             double load_scale, SolverWorkspace &ws, Evaluation &ev,
-	             BreakageSolverInfo &info) const {
+	// Sizes the per-point and per-clutch results of ev.
+	void resize_(Evaluation &ev) const {
 		const BreakageGeometry &g = geometry_;
-		int num_points = g.num_clutch_points();
-		ev.slides.resize(static_cast<std::size_t>(num_points));
-		ev.normal_force.resize(num_points);
-		ev.friction_force.resize(static_cast<std::size_t>(num_points));
-		ev.slipping.resize(static_cast<std::size_t>(num_points));
+		auto num_points = static_cast<std::size_t>(g.num_clutch_points());
+		ev.slides.resize(num_points);
+		ev.normal_force.resize(g.num_clutch_points());
+		ev.friction_force.resize(num_points);
+		ev.slipping.resize(num_points);
+		ev.region.resize(num_points);
+		ev.distance.resize(num_points);
 		ev.face_force.resize(g.num_face_vertices());
 		ev.relaxation.resize(g.num_clutches);
+		ev.coupling.resize(static_cast<std::size_t>(g.num_clutches));
+	}
+
+	// Minimizes the potential for the frozen limits caps from q; ev holds the
+	// results at the returned q. Returns whether the gradient reached the
+	// tolerance within max_iterations.
+	bool newton_(VectorXd &q, const VectorXd &caps, const VectorXd &b_star,
+	             double load_scale, const Potential &potential,
+	             int max_iterations, SolverWorkspace &ws, Evaluation &ev,
+	             BreakageSolverInfo &info) const {
+		const BreakageGeometry &g = geometry_;
+		resize_(ev);
 		std::vector<Vector6d> u0(g.links.size());
 		std::vector<Vector6d> du(g.links.size());
 		VectorXd d = VectorXd::Zero(num_dofs_);
 		for (int iteration = 0;; ++iteration) {
-			evaluate_(q, caps, b_star, &ws.hessian, ev);
+			evaluate_(q, caps, b_star, potential, &ws.hessian, ev);
 			VectorXd gradient = ev.gradient.tail(num_free_);
 			info.residual = gradient.cwiseAbs().maxCoeff();
 			double tolerance =
@@ -916,7 +1054,7 @@ export class BreakageSolver {
 			if (info.residual <= tolerance) {
 				return true;
 			}
-			if (iteration == MaxNewtonIterations) {
+			if (iteration == max_iterations) {
 				return false;
 			}
 			++info.newton_iterations;
@@ -948,7 +1086,8 @@ export class BreakageSolver {
 			}
 			double load_slope = b_star.dot(d);
 			double alpha = 1.0;
-			double slope_1 = slope_(1.0, u0, du, caps, load_slope, ev);
+			double slope_1 =
+			    slope_(1.0, u0, du, caps, potential, load_slope, ev);
 			++info.line_search_evaluations;
 			if (slope_1 > 0.0) {
 				// Illinois regula falsi on [lo, hi] with slope(lo) < 0 < slope(hi)
@@ -964,7 +1103,8 @@ export class BreakageSolver {
 					    lo - slope_lo * (hi - lo) / (slope_hi - slope_lo);
 					a = std::clamp(a, lo + 1e-14 * (hi - lo),
 					               hi - 1e-14 * (hi - lo));
-					double slope_a = slope_(a, u0, du, caps, load_slope, ev);
+					double slope_a =
+					    slope_(a, u0, du, caps, potential, load_slope, ev);
 					++info.line_search_evaluations;
 					if (std::abs(slope_a) <= 1e-3 * std::abs(slope_0)) {
 						alpha = a;
@@ -993,6 +1133,459 @@ export class BreakageSolver {
 			}
 			q += alpha * d;
 		}
+	}
+
+	// Adds a link's generalized force (12) to out, a vector over the free
+	// degrees of freedom.
+	void scatter_(const BreakageLink &link, const Vector12d &generalized,
+	              Ref<VectorXd> out) const {
+		int offset_i = dof_offsets_[link.part_i];
+		int offset_j = dof_offsets_[link.part_j];
+		if (offset_i >= 0) {
+			out.segment<6>(offset_i) += generalized.head<6>();
+		}
+		if (offset_j >= 0) {
+			out.segment<6>(offset_j) += generalized.tail<6>();
+		}
+	}
+
+	// Elastic force of the active set's affine model for a point in region
+	// with scaled slides y and limit c, in scaled coordinates: y inside the
+	// triangle, its projection onto the edge's line, or the vertex.
+	Vector2d affine_projection_(int region, const Vector2d &y, double c) const {
+		if (region >= 4) {
+			return c * vertices_[region - 4];
+		}
+		if (region >= 1) {
+			const Edge &edge = edges_[region - 1];
+			return y - (edge.normal.dot(y) - c * edge.offset) * edge.normal;
+		}
+		return y;
+	}
+
+	// Slides of a point in coordinates scaled by W^(-1/2); the segment model
+	// has no circumferential force.
+	Vector2d scaled_(const Vector3d &e) const {
+		return {e(0) / s_a_, model_.circumferential ? e(2) / s_t_ : 0.0};
+	}
+
+	// Gradient of the active set's affine model (the regions, closed walls and
+	// face vertices of active) at zero displacement and zero relaxation, over
+	// the free degrees of freedom: b* plus the forces at zero slides with the
+	// limits caps.
+	VectorXd affine_constant_(const VectorXd &caps, const VectorXd &b_star,
+	                          const Evaluation &active) const {
+		const BreakageGeometry &g = geometry_;
+		VectorXd out = b_star.tail(num_free_);
+		for (int k = 0; k < g.num_clutches; ++k) {
+			Vector6d force = Vector6d::Zero();
+			for (int f = g.clutch_point_offsets[k];
+			     f < g.clutch_point_offsets[k + 1]; ++f) {
+				double c = std::max(caps(f), min_cap_);
+				Vector2d p =
+				    affine_projection_(active.region[f], Vector2d::Zero(), c);
+				double overlap = model_.radial_compliance * g.preload(f) +
+				                 active.slides[f](1);
+				double normal = overlap > 0.0 ? g.preload(f) : 0.0;
+				force += point_rows_[f].transpose() *
+				         Vector3d{p(0) / s_a_, normal, p(1) / s_t_};
+			}
+			const BreakageLink &link = g.links[k];
+			scatter_(link, link.transform.transpose() * force, out);
+		}
+		return out;
+	}
+
+	// Slides of every contact point and gaps of every face vertex for the
+	// micro-displacements x.
+	void slides_(const VectorXd &x, std::vector<Vector3d> &slides,
+	             VectorXd &gaps) const {
+		const BreakageGeometry &g = geometry_;
+		slides.resize(static_cast<std::size_t>(g.num_clutch_points()));
+		gaps.resize(g.num_face_vertices());
+		for (std::size_t l = 0; l < g.links.size(); ++l) {
+			const BreakageLink &link = g.links[l];
+			Vector6d u = link.transform * link_dofs_(link, x);
+			int index = static_cast<int>(l);
+			if (index < g.num_clutches) {
+				for (int f = g.clutch_point_offsets[index];
+				     f < g.clutch_point_offsets[index + 1]; ++f) {
+					slides[f] = point_rows_[f] * u;
+				}
+			} else {
+				int c = index - g.num_clutches;
+				for (int v = g.face_vertex_offsets[c];
+				     v < g.face_vertex_offsets[c + 1]; ++v) {
+					gaps(v) = vertex_rows_[v].dot(u);
+				}
+			}
+		}
+	}
+
+	// Limit of the merged solution at q, whose results are in active, on its
+	// active set (see the class comment). Overwrites active with the
+	// evaluation of the active set's stiffness, and ws's factorization.
+	Limit limit_(const VectorXd &q, const VectorXd &caps,
+	             const VectorXd &b_star, SolverWorkspace &ws,
+	             Evaluation &active) const {
+		const BreakageGeometry &g = geometry_;
+		Limit out;
+		VectorXd merged_relaxation = active.relaxation;
+		// The stiffness H_e: the regions at q without hardening and without
+		// the relaxation terms, and the couplings of the clutches
+		Potential fixed{
+		    .rho = rho_, .hardening = 0.0, .relaxation = &merged_relaxation};
+		evaluate_(q, caps, b_star, fixed, &ws.hessian, active);
+		SparseMatrix<double> stiffness = ws.hessian;
+		double *values = ws.hessian.valuePtr();
+		double diagonal_max = 1.0;
+		for (int pos : diagonal_positions_) {
+			diagonal_max = std::max(diagonal_max, values[pos]);
+		}
+		for (int pos : diagonal_positions_) {
+			values[pos] += KernelShift * diagonal_max;
+		}
+		ws.ldlt->factorize(ws.hessian);
+		if (ws.ldlt->info() != Eigen::Success) {
+			return out;
+		}
+		std::vector<int> relaxed;
+		for (int k = 0; k < g.num_clutches; ++k) {
+			if (merged_relaxation(k) > 0.0) {
+				relaxed.push_back(k);
+			}
+		}
+		auto num_relaxed = static_cast<Index>(relaxed.size());
+		MatrixXd coupling = MatrixXd::Zero(num_free_, num_relaxed);
+		for (Index j = 0; j < num_relaxed; ++j) {
+			const BreakageLink &link = g.links[relaxed[j]];
+			scatter_(link,
+			         link.transform.transpose() * active.coupling[relaxed[j]],
+			         coupling.col(j));
+		}
+		VectorXd constant = affine_constant_(caps, b_star, active);
+		// Kernel of H_e: block inverse iteration from the couplings, q and two
+		// fixed pseudo-random vectors, then Rayleigh-Ritz; small systems take
+		// all directions
+		MatrixXd block;
+		if (num_relaxed + 3 >= num_free_) {
+			block = MatrixXd::Identity(num_free_, num_free_);
+		} else {
+			block.resize(num_free_, num_relaxed + 3);
+			block.leftCols(num_relaxed) = coupling;
+			block.col(num_relaxed) = q.tail(num_free_);
+			for (Index i = 0; i < num_free_; ++i) {
+				for (Index j = 0; j < 2; ++j) {
+					double x = static_cast<double>((i + 1) * (j + 2)) *
+					           0.6180339887498949;
+					block(i, num_relaxed + 1 + j) = x - std::floor(x) - 0.5;
+				}
+			}
+			auto orthonormalize = [](MatrixXd &x) {
+				HouseholderQR<MatrixXd> qr(x);
+				x = qr.householderQ() * MatrixXd::Identity(x.rows(), x.cols());
+			};
+			orthonormalize(block);
+			for (int iteration = 0; iteration < KernelIterations; ++iteration) {
+				block = ws.ldlt->solve(block);
+				orthonormalize(block);
+			}
+		}
+		MatrixXd projected =
+		    block.transpose() * (stiffness.selfadjointView<Lower>() * block);
+		SelfAdjointEigenSolver<MatrixXd> ritz(projected);
+		Index kernel_size = 0;
+		while (kernel_size < ritz.eigenvalues().size() &&
+		       ritz.eigenvalues()(kernel_size) <=
+		           KernelTolerance * diagonal_max) {
+			++kernel_size;
+		}
+		MatrixXd kernel = block * ritz.eigenvectors().leftCols(kernel_size);
+		// Mechanism q2 = N z with (N^T C C^T N) z = -N^T r0, relaxation
+		// C^T q2; directions that move no relaxed clutch get z = 0
+		VectorXd mechanism = VectorXd::Zero(num_free_);
+		VectorXd relaxation = VectorXd::Zero(num_relaxed);
+		if (kernel_size > 0 && num_relaxed > 0) {
+			MatrixXd kernel_coupling = kernel.transpose() * coupling;
+			SelfAdjointEigenSolver<MatrixXd> normal(
+			    kernel_coupling * kernel_coupling.transpose());
+			double largest = normal.eigenvalues().cwiseAbs().maxCoeff();
+			VectorXd z = normal.eigenvectors().transpose() *
+			             (kernel.transpose() * constant);
+			for (Index i = 0; i < z.size(); ++i) {
+				double lambda = normal.eigenvalues()(i);
+				z(i) = lambda > 1e-14 * largest ? -z(i) / lambda : 0.0;
+			}
+			z = normal.eigenvectors() * z;
+			mechanism = kernel * z;
+			relaxation = kernel_coupling.transpose() * z;
+		}
+		// Elastic part q3: H_e q3 = -(r0 + C v), with refinement against the
+		// shift and without kernel components
+		VectorXd rhs = -(constant + coupling * relaxation);
+		VectorXd elastic = VectorXd::Zero(num_free_);
+		for (int step = 0; step <= RefinementSteps; ++step) {
+			VectorXd residual =
+			    rhs - stiffness.selfadjointView<Lower>() * elastic;
+			elastic += ws.ldlt->solve(residual);
+			if (kernel_size > 0) {
+				elastic -= kernel * (kernel.transpose() * elastic);
+			}
+		}
+		out.relaxation = VectorXd::Zero(g.num_clutches);
+		double most_negative = 0.0;
+		for (Index j = 0; j < num_relaxed; ++j) {
+			most_negative = std::min(most_negative, relaxation(j));
+			out.relaxation(relaxed[j]) = std::max(relaxation(j), 0.0);
+		}
+		out.elastic = VectorXd::Zero(num_dofs_);
+		out.elastic.tail(num_free_) = elastic;
+		out.mechanism = VectorXd::Zero(num_dofs_);
+		out.mechanism.tail(num_free_) = mechanism;
+		out.violation =
+		    std::max(certificate_(caps, out, active), -most_negative);
+		out.certified = out.violation <= CertificateTolerance;
+		return out;
+	}
+
+	// Largest violation of the optimality conditions of the limit on the
+	// active set of active (regions, closed walls and face vertices),
+	// relative to the slides, friction limits and preload. A point inside the
+	// triangle does not move in the mechanism and its elastic force lies in
+	// the triangle; a point on an edge moves along the edge's outward normal
+	// (or not at all, with its elastic force outside the edge) and projects
+	// onto the edge; a point at a vertex moves (or its elastic force lies)
+	// in the vertex's normal cone. Closed walls and face vertices do not move
+	// in the mechanism and press; open ones open (or stay, without pressure).
+	double certificate_(const VectorXd &caps, const Limit &limit,
+	                    const Evaluation &active) const {
+		const BreakageGeometry &g = geometry_;
+		double mu_F = model_.friction_coefficient * model_.preloaded_force;
+		std::vector<Vector3d> e3;
+		std::vector<Vector3d> e2;
+		VectorXd g3;
+		VectorXd g2;
+		slides_(limit.elastic, e3, g3);
+		slides_(limit.mechanism, e2, g2);
+		double tiny = std::numeric_limits<double>::min();
+		double s2 = tiny;
+		double s3 = tiny;
+		double e2_max = tiny;
+		double g2_max = tiny;
+		for (int k = 0; k < g.num_clutches; ++k) {
+			for (int f = g.clutch_point_offsets[k];
+			     f < g.clutch_point_offsets[k + 1]; ++f) {
+				double c = caps(f) + mu_F * limit.relaxation(k);
+				s2 = std::max(s2, scaled_(e2[f]).cwiseAbs().maxCoeff());
+				s3 = std::max({s3, scaled_(e3[f]).cwiseAbs().maxCoeff(), c});
+				e2_max = std::max(e2_max, e2[f].cwiseAbs().maxCoeff());
+			}
+		}
+		for (Index v = 0; v < g2.size(); ++v) {
+			g2_max = std::max(g2_max, std::abs(g2(v)));
+		}
+		double tol = CertificateTolerance;
+		double worst = 0.0;
+		auto put = [&worst](double violation) {
+			worst = std::max(worst, violation);
+		};
+		double F_ref = model_.preloaded_force;
+		for (int k = 0; k < g.num_clutches; ++k) {
+			for (int f = g.clutch_point_offsets[k];
+			     f < g.clutch_point_offsets[k + 1]; ++f) {
+				double c =
+				    std::max(caps(f) + mu_F * limit.relaxation(k), min_cap_);
+				Vector2d y3 = scaled_(e3[f]);
+				Vector2d y2 = scaled_(e2[f]);
+				int region = active.region[f];
+				if (region == 0) {
+					put(y2.cwiseAbs().maxCoeff() / s2);
+					for (const Edge &edge : edges_) {
+						put((edge.normal.dot(y3) - c * edge.offset) / s3);
+					}
+				} else if (region <= 3) {
+					const Edge &edge = edges_[region - 1];
+					double sigma = edge.normal.dot(y2);
+					put((y2 - sigma * edge.normal).cwiseAbs().maxCoeff() / s2);
+					put(-sigma / s2);
+					double excess = edge.normal.dot(y3) - c * edge.offset;
+					if (std::abs(sigma) <= tol * s2) {
+						put(-excess / s3);
+					}
+					Vector2d p = y3 - excess * edge.normal;
+					Vector2d a = c * vertices_[edge.start];
+					Vector2d d =
+					    c * (vertices_[edge.end] - vertices_[edge.start]);
+					double t = (p - a).dot(d) / d.squaredNorm();
+					put(std::max(-t, t - 1.0));
+				} else {
+					const Vector2d &vertex = vertices_[region - 4];
+					bool moves = y2.cwiseAbs().maxCoeff() > tol * s2;
+					Vector2d u = moves ? y2 : Vector2d{y3 - c * vertex};
+					double scale = moves ? s2 : s3;
+					for (const Vector2d &other : vertices_) {
+						put(u.dot(other - vertex) / scale);
+					}
+				}
+				bool closed = model_.radial_compliance * g.preload(f) +
+				                  active.slides[f](1) >
+				              0.0;
+				double normal =
+				    g.preload(f) + e3[f](1) / model_.radial_compliance;
+				if (closed) {
+					put(std::abs(e2[f](1)) / e2_max);
+					put(-normal / F_ref);
+				} else {
+					put(e2[f](1) / e2_max);
+					if (std::abs(e2[f](1)) <= tol * e2_max) {
+						put(normal / F_ref);
+					}
+				}
+			}
+		}
+		for (Index v = 0; v < g2.size(); ++v) {
+			if (active.face_force(v) > 0.0) {
+				put(std::abs(g2(v)) / g2_max);
+				put(g3(v) / (model_.face_compliance * F_ref));
+			} else {
+				put(-g2(v) / g2_max);
+				if (std::abs(g2(v)) <= tol * g2_max) {
+					put(-g3(v) / (model_.face_compliance * F_ref));
+				}
+			}
+		}
+		return worst;
+	}
+
+	// The results of an accepted limit in ev: the active set's forces at the
+	// elastic displacement with the limits raised by the relaxation, the
+	// slides of the elastic displacement, and its equilibrium residual.
+	void accept_(const Limit &limit, const VectorXd &caps,
+	             const VectorXd &b_star, const Evaluation &active,
+	             Evaluation &ev, BreakageSolverInfo &info) const {
+		const BreakageGeometry &g = geometry_;
+		double mu_F = model_.friction_coefficient * model_.preloaded_force;
+		resize_(ev);
+		ev.relaxation = limit.relaxation;
+		ev.gradient = b_star;
+		for (std::size_t l = 0; l < g.links.size(); ++l) {
+			const BreakageLink &link = g.links[l];
+			Vector6d u = link.transform * link_dofs_(link, limit.elastic);
+			int index = static_cast<int>(l);
+			Vector6d force = Vector6d::Zero();
+			if (index < g.num_clutches) {
+				for (int f = g.clutch_point_offsets[index];
+				     f < g.clutch_point_offsets[index + 1]; ++f) {
+					Vector3d e = point_rows_[f] * u;
+					ev.slides[f] = e;
+					double c = std::max(
+					    caps(f) + mu_F * limit.relaxation(index), min_cap_);
+					int region = active.region[f];
+					Vector2d p = affine_projection_(region, scaled_(e), c);
+					Vector2d friction{p(0) / s_a_, model_.circumferential
+					                                   ? p(1) / s_t_
+					                                   : 0.0};
+					bool closed = model_.radial_compliance * g.preload(f) +
+					                  active.slides[f](1) >
+					              0.0;
+					double normal =
+					    closed ? g.preload(f) + e(1) / model_.radial_compliance
+					           : 0.0;
+					ev.normal_force(f) = normal;
+					ev.friction_force[f] = friction;
+					ev.region[f] = static_cast<signed char>(region);
+					ev.distance[f] = 0.0;
+					// Edge 0 (F_a = 0) does not depend on the limit
+					ev.slipping[f] = region >= 2;
+					force += point_rows_[f].transpose() *
+					         Vector3d{friction(0), normal, friction(1)};
+				}
+			} else {
+				int c = index - g.num_clutches;
+				for (int v = g.face_vertex_offsets[c];
+				     v < g.face_vertex_offsets[c + 1]; ++v) {
+					double gap = vertex_rows_[v].dot(u);
+					double compression = active.face_force(v) > 0.0
+					                         ? -gap / model_.face_compliance
+					                         : 0.0;
+					ev.face_force(v) = compression;
+					force -= compression * vertex_rows_[v].transpose();
+				}
+			}
+			Vector12d generalized = link.transform.transpose() * force;
+			ev.gradient.segment<6>(6 * link.part_i) += generalized.head<6>();
+			ev.gradient.segment<6>(6 * link.part_j) += generalized.tail<6>();
+		}
+		info.residual = ev.gradient.tail(num_free_).cwiseAbs().maxCoeff();
+	}
+
+	// Largest friction force beyond its limit carried by the hardening, N.
+	double hardening_force_(const Evaluation &ev) const {
+		double distance = 0.0;
+		for (double d : ev.distance) {
+			distance = std::max(distance, d);
+		}
+		return FrictionHardening * distance / std::min(s_a_, s_t_);
+	}
+
+	// Replaces the merged solution in ev by the lexicographic one (see the
+	// class comment). q, the merged displacement, is left for the next pass.
+	void lexicographic_(const VectorXd &q, const VectorXd &caps,
+	                    const VectorXd &b_star, double load_scale,
+	                    SolverWorkspace &ws, Evaluation &ev,
+	                    BreakageSolverInfo &info) const {
+		double mu_F = model_.friction_coefficient * model_.preloaded_force;
+		double merged_residual = info.residual;
+		Evaluation active = ev;
+		VectorXd q_merged = q;
+		double rho = rho_;
+		double best = std::numeric_limits<double>::infinity();
+		for (std::size_t attempt = 0; attempt <= EscalatedPenalties.size();
+		     ++attempt) {
+			if (attempt > 0) {
+				double penalty = EscalatedPenalties[attempt - 1] * mu_F * mu_F *
+				                 model_.tangential_compliance;
+				q_merged *= penalty / rho;
+				rho = penalty;
+				Potential escalated{.rho = penalty,
+				                    .hardening =
+				                        FrictionHardening * rho_ / penalty};
+				if (!newton_(q_merged, caps, b_star, load_scale, escalated,
+				             MaxNewtonIterations, ws, active, info)) {
+					break;
+				}
+				// Nothing slips with this penalty: the solution is exact
+				if (active.relaxation.maxCoeff() <= 0.0) {
+					ev = std::move(active);
+					return;
+				}
+			}
+			++info.relaxation_iterations;
+			Limit limit = limit_(q_merged, caps, b_star, ws, active);
+			best = std::min(best, limit.violation);
+			if (limit.certified) {
+				accept_(limit, caps, b_star, active, ev, info);
+				info.relaxation_residual =
+				    std::max(info.relaxation_residual, limit.violation);
+				return;
+			}
+		}
+		// Stage 3 at zero relaxation
+		VectorXd zero = VectorXd::Zero(geometry_.num_clutches);
+		Potential stage3{.rho = rho_, .relaxation = &zero};
+		VectorXd q_zero = q;
+		if (newton_(q_zero, caps, b_star, load_scale, stage3,
+		            ZeroRelaxationIterations, ws, active, info) &&
+		    hardening_force_(active) <= ZeroRelaxationExcess) {
+			ev = std::move(active);
+			return;
+		}
+		info.relaxation_converged = false;
+		info.relaxation_residual = std::max(info.relaxation_residual, best);
+		info.residual = merged_residual;
+		log_warn("BreakageSolver: relaxation not certified minimal "
+		         "(optimality violation {:.2e}), using the merged solution",
+		         best);
 	}
 };
 

@@ -229,11 +229,39 @@ void test_normal_force_passes() {
 	}
 }
 
+// A 1x2 brick hangs under a 1x2 plate by both studs (one clutch), pulled at
+// its center of mass 30 degrees off the stud axis along x. At 3.0 N the
+// contact points on one side reach their friction limits and slip, but the
+// clutch holds: the minimal relaxation is exactly zero (a penalty on the
+// relaxation instead of minimizing it first gave 1.1e-6). Above about 3.7 N
+// it fails: 0.090 at 4.0 N. The loads come from a sweep of this case checked
+// against an exact force-form reference.
+void test_partial_slip_holds_without_relaxation() {
+	BreakageThresholds thresholds;
+	double angle = std::numbers::pi / 6.0;
+	Eigen::Vector3d direction{std::sin(angle), 0.0, -std::cos(angle)};
+	for (double pull : {3.0, 4.0}) {
+		LoadResult r = solve_load(
+		    thresholds, LoadCase{.stud_part = {1, 2, BrickHeightPerPlate},
+		                         .hole_part = {1, 2, 1},
+		                         .force = pull * direction});
+		if (pull < 3.5) {
+			assert(r.sol.overload(0) == 0.0);
+			assert(r.sol.utilization(0) >= 1.0 - 1e-6);
+			assert(r.cut.empty());
+		} else {
+			assert(std::abs(r.sol.overload(0) - 0.090) <= 1e-3);
+			assert(r.cut.size() == 1);
+		}
+	}
+}
+
 int main() {
 	test_single_stud_pull_out();
 	test_preload_scale();
 	test_corner_stud_pull_out();
 	test_side_push_at_stud_plane();
 	test_normal_force_passes();
+	test_partial_slip_holds_without_relaxation();
 	return 0;
 }

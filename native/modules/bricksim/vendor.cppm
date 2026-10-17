@@ -119,6 +119,7 @@ using Eigen::ComputeThinU;
 using Eigen::ComputeThinV;
 using Eigen::Dynamic;
 using Eigen::DynamicIndex;
+using Eigen::HouseholderQR;
 using Eigen::Index;
 using Eigen::Infinity;
 using Eigen::Isometry;

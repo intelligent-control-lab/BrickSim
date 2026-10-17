@@ -233,6 +233,9 @@ class BreakageSolveRecord:
     newton_iterations: int
     line_search_evaluations: int
     residual: float
+    relaxation_iterations: int
+    relaxation_converged: bool
+    relaxation_residual: float
     load_norm: float
     slack_fraction: float
     max_overload: float
