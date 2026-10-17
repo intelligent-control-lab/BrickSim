@@ -23,71 +23,96 @@ class BreakageThresholdsDump(TypedDict):
     breakage_cooldown_time: float
 
 
-class OsqpStepInfoDump(TypedDict):
-    """One OSQP solve info block written by ``osqp_info_to_json``."""
+class BreakageSolverInfoDump(TypedDict):
+    """Breakage solver info written by ``BreakageSolverInfo::to_json``.
 
-    status: str
-    status_val: int
-    status_polish: int
-    obj_val: float
-    dual_obj_val: float
-    prim_res: float
-    dual_res: float
-    duality_gap: float
-    iter: int
-    rho_updates: int
-    rho_estimate: float
-    setup_time: float
-    solve_time: float
-    update_time: float
-    polish_time: float
-    run_time: float
-    primdual_int: float
-    rel_kkt_error: float
-
-
-class OsqpInfoDump(TypedDict):
-    """Breakage solver info written by ``OsqpInfo::to_json``."""
+    The solver ran ``passes`` Newton solves with the normal forces in the
+    friction limits frozen; ``radial_converged`` tells whether the normal force
+    of the slipping contact points stopped changing, by at most
+    ``radial_change`` (in units of ``preloaded_force``). ``residual`` is the
+    largest equilibrium residual at the end.
+    """
 
     converged: bool
-    prj_converged: bool
-    prj_info: OsqpStepInfoDump
-    rlx_converged: bool
-    rlx_info: OsqpStepInfoDump
-    opt_converged: bool
-    opt_info: OsqpStepInfoDump
+    passes: int
+    radial_converged: bool
+    radial_change: float
+    newton_iterations: int
+    line_search_evaluations: int
+    residual: float
 
 
-class OsqpStateJson(TypedDict):
-    """Raw OSQP warm-start state written by ``OsqpState::to_json``."""
+class BreakageSolverStateJson(TypedDict):
+    """Raw solver state written by ``BreakageSolverState::to_json``."""
 
     has_state: bool
-    prj_sol: MatrixJson
-    prj_dual: MatrixJson
-    prj_rho: float
-    rlx_sol: MatrixJson
-    rlx_dual: MatrixJson
-    rlx_rho: float
-    opt_sol: MatrixJson
-    opt_dual: MatrixJson
-    opt_rho: float
+    q: MatrixJson
     slack: MatrixJson
 
 
-class OsqpStateDump(TypedDict):
-    """Decoded OSQP warm-start state written by ``OsqpState::to_json``."""
+class BreakageSolverStateDump(TypedDict):
+    """Decoded solver state: micro-displacements ``q`` (6 per part) and ``slack``."""
 
     has_state: bool
-    prj_sol: LoadedMatrix
-    prj_dual: LoadedMatrix
-    prj_rho: float
-    rlx_sol: LoadedMatrix
-    rlx_dual: LoadedMatrix
-    rlx_rho: float
-    opt_sol: LoadedMatrix
-    opt_dual: LoadedMatrix
-    opt_rho: float
+    q: LoadedMatrix
     slack: LoadedMatrix
+
+
+class BreakageContactModelDump(TypedDict):
+    """Contact laws written in ``BreakageSystem::to_json``."""
+
+    friction_coefficient: float
+    preloaded_force: float
+    axial_compliance: float
+    radial_compliance: float
+    tangential_compliance: float
+    face_compliance: float
+    coulomb: bool
+    circumferential: bool
+
+
+class BreakageGeometryJson(TypedDict):
+    """Raw geometry written by ``BreakageGeometry::to_json``.
+
+    Links are the clutches (index = clutch index) followed by the face
+    contacts. ``link_transforms`` holds per link the column-major 6 x 12 map
+    from the micro-displacements of its parts ``link_parts`` to their relative
+    micro-displacement in the link frame. Clutch ``k`` owns the contact points
+    ``clutch_point_offsets[k]`` to ``clutch_point_offsets[k + 1] - 1``, face
+    link ``num_clutches + c`` the vertices ``face_vertex_offsets[c]`` to
+    ``face_vertex_offsets[c + 1] - 1``; positions and normals are in the link
+    frame, preloads in N.
+    """
+
+    num_parts: int
+    num_clutches: int
+    link_parts: MatrixJson
+    link_transforms: MatrixJson
+    clutch_point_offsets: list[int]
+    point_positions: MatrixJson
+    point_normals: MatrixJson
+    preload: MatrixJson
+    face_vertex_offsets: list[int]
+    face_vertex_positions: MatrixJson
+    centers_of_mass: MatrixJson
+    rotation_scale: float
+
+
+class BreakageGeometryDump(TypedDict):
+    """Decoded geometry written by ``BreakageGeometry::to_json``."""
+
+    num_parts: int
+    num_clutches: int
+    link_parts: LoadedMatrix
+    link_transforms: LoadedMatrix
+    clutch_point_offsets: list[int]
+    point_positions: LoadedMatrix
+    point_normals: LoadedMatrix
+    preload: LoadedMatrix
+    face_vertex_offsets: list[int]
+    face_vertex_positions: LoadedMatrix
+    centers_of_mass: LoadedMatrix
+    rotation_scale: float
 
 
 class BreakageSystemJson(TypedDict):
@@ -95,16 +120,6 @@ class BreakageSystemJson(TypedDict):
 
     num_parts: int
     num_clutches: int
-    num_contact_vertices: int
-    num_vars: int
-    num_eq: int
-    num_ineq: int
-    num_relaxed_ineq: int
-    Q: MatrixJson
-    A: MatrixJson
-    G: MatrixJson
-    H: MatrixJson
-    V: MatrixJson
     part_ids: list[int]
     clutch_ids: list[int]
     total_mass: float
@@ -113,9 +128,8 @@ class BreakageSystemJson(TypedDict):
     c_CC: MatrixJson
     I_CC: MatrixJson
     L0: float
-    capacity_clutch_indices: list[int]
-    capacities: MatrixJson
-    clutch_whiten: MatrixJson
+    contact_model: BreakageContactModelDump
+    geometry: BreakageGeometryJson
 
 
 class BreakageSystemDump(TypedDict):
@@ -123,16 +137,6 @@ class BreakageSystemDump(TypedDict):
 
     num_parts: int
     num_clutches: int
-    num_contact_vertices: int
-    num_vars: int
-    num_eq: int
-    num_ineq: int
-    num_relaxed_ineq: int
-    Q: LoadedMatrix
-    A: LoadedMatrix
-    G: LoadedMatrix
-    H: LoadedMatrix
-    V: LoadedMatrix
     part_ids: list[int]
     clutch_ids: list[int]
     total_mass: float
@@ -141,9 +145,8 @@ class BreakageSystemDump(TypedDict):
     c_CC: LoadedMatrix
     I_CC: LoadedMatrix
     L0: float
-    capacity_clutch_indices: list[int]
-    capacities: LoadedMatrix
-    clutch_whiten: LoadedMatrix
+    contact_model: BreakageContactModelDump
+    geometry: BreakageGeometryDump
 
 
 class BreakageInputJson(TypedDict):
@@ -176,7 +179,7 @@ class BreakageStateJson(TypedDict):
     q_W_CC_prev: MatrixJson
     v_W_prev: MatrixJson
     L_prev: MatrixJson
-    solver_state: OsqpStateJson
+    solver_state: BreakageSolverStateJson
 
 
 class BreakageStateDump(TypedDict):
@@ -185,7 +188,7 @@ class BreakageStateDump(TypedDict):
     q_W_CC_prev: LoadedMatrix
     v_W_prev: LoadedMatrix
     L_prev: LoadedMatrix
-    solver_state: OsqpStateDump
+    solver_state: BreakageSolverStateDump
 
 
 class BreakageSolutionJson(TypedDict):
@@ -193,7 +196,8 @@ class BreakageSolutionJson(TypedDict):
 
     x: MatrixJson
     utilization: MatrixJson
-    info: OsqpInfoDump
+    overload: MatrixJson
+    info: BreakageSolverInfoDump
     slack_fraction: float
 
 
@@ -202,7 +206,8 @@ class BreakageSolutionDump(TypedDict):
 
     x: LoadedMatrix
     utilization: LoadedMatrix
-    info: OsqpInfoDump
+    overload: LoadedMatrix
+    info: BreakageSolverInfoDump
     slack_fraction: float
 
 
@@ -210,7 +215,7 @@ class BreakageDebugJson(TypedDict):
     """Raw debug dump written by ``BreakageDebugDump::to_json``.
 
     Keep in sync with native/modules/bricksim/physx/breakage.cppm and
-    native/modules/bricksim/physx/osqp.cppm.
+    native/modules/bricksim/physx/breakage_solver.cppm.
     """
 
     thresholds: BreakageThresholdsDump
@@ -237,19 +242,28 @@ class BreakageDebugDump(TypedDict):
 BreakageDebugPath: TypeAlias = str | Path
 
 
-def _decode_osqp_state(state: OsqpStateJson) -> OsqpStateDump:
+def _decode_solver_state(state: BreakageSolverStateJson) -> BreakageSolverStateDump:
     return {
         "has_state": state["has_state"],
-        "prj_sol": load_matrix(state["prj_sol"]),
-        "prj_dual": load_matrix(state["prj_dual"]),
-        "prj_rho": state["prj_rho"],
-        "rlx_sol": load_matrix(state["rlx_sol"]),
-        "rlx_dual": load_matrix(state["rlx_dual"]),
-        "rlx_rho": state["rlx_rho"],
-        "opt_sol": load_matrix(state["opt_sol"]),
-        "opt_dual": load_matrix(state["opt_dual"]),
-        "opt_rho": state["opt_rho"],
+        "q": load_matrix(state["q"]),
         "slack": load_matrix(state["slack"]),
+    }
+
+
+def _decode_geometry(geometry: BreakageGeometryJson) -> BreakageGeometryDump:
+    return {
+        "num_parts": geometry["num_parts"],
+        "num_clutches": geometry["num_clutches"],
+        "link_parts": load_matrix(geometry["link_parts"]),
+        "link_transforms": load_matrix(geometry["link_transforms"]),
+        "clutch_point_offsets": geometry["clutch_point_offsets"],
+        "point_positions": load_matrix(geometry["point_positions"]),
+        "point_normals": load_matrix(geometry["point_normals"]),
+        "preload": load_matrix(geometry["preload"]),
+        "face_vertex_offsets": geometry["face_vertex_offsets"],
+        "face_vertex_positions": load_matrix(geometry["face_vertex_positions"]),
+        "centers_of_mass": load_matrix(geometry["centers_of_mass"]),
+        "rotation_scale": geometry["rotation_scale"],
     }
 
 
@@ -257,16 +271,6 @@ def _decode_system(system: BreakageSystemJson) -> BreakageSystemDump:
     return {
         "num_parts": system["num_parts"],
         "num_clutches": system["num_clutches"],
-        "num_contact_vertices": system["num_contact_vertices"],
-        "num_vars": system["num_vars"],
-        "num_eq": system["num_eq"],
-        "num_ineq": system["num_ineq"],
-        "num_relaxed_ineq": system["num_relaxed_ineq"],
-        "Q": load_matrix(system["Q"]),
-        "A": load_matrix(system["A"]),
-        "G": load_matrix(system["G"]),
-        "H": load_matrix(system["H"]),
-        "V": load_matrix(system["V"]),
         "part_ids": system["part_ids"],
         "clutch_ids": system["clutch_ids"],
         "total_mass": system["total_mass"],
@@ -275,9 +279,8 @@ def _decode_system(system: BreakageSystemJson) -> BreakageSystemDump:
         "c_CC": load_matrix(system["c_CC"]),
         "I_CC": load_matrix(system["I_CC"]),
         "L0": system["L0"],
-        "capacity_clutch_indices": system["capacity_clutch_indices"],
-        "capacities": load_matrix(system["capacities"]),
-        "clutch_whiten": load_matrix(system["clutch_whiten"]),
+        "contact_model": system["contact_model"],
+        "geometry": _decode_geometry(system["geometry"]),
     }
 
 
@@ -298,7 +301,7 @@ def _decode_state(state: BreakageStateJson) -> BreakageStateDump:
         "q_W_CC_prev": load_matrix(state["q_W_CC_prev"]),
         "v_W_prev": load_matrix(state["v_W_prev"]),
         "L_prev": load_matrix(state["L_prev"]),
-        "solver_state": _decode_osqp_state(state["solver_state"]),
+        "solver_state": _decode_solver_state(state["solver_state"]),
     }
 
 
@@ -306,6 +309,7 @@ def _decode_solution(solution: BreakageSolutionJson) -> BreakageSolutionDump:
     return {
         "x": load_matrix(solution["x"]),
         "utilization": load_matrix(solution["utilization"]),
+        "overload": load_matrix(solution["overload"]),
         "info": solution["info"],
         "slack_fraction": solution["slack_fraction"],
     }
@@ -344,7 +348,7 @@ def load_breakage_debug_dump(path: BreakageDebugPath) -> BreakageDebugDump:
         from bricksim.utils.breakage_debug import load_breakage_debug_dump
 
         dbg = load_breakage_debug_dump("_local/breakage_debug_20251230_123540.json")
-        A = dbg["system"]["A"]          # scipy.sparse.csc_matrix
+        preload = dbg["system"]["geometry"]["preload"]  # np.ndarray, N
         q = dbg["input"]["q"]           # np.ndarray, shape (num_parts, 4)
         converged = dbg["solution"]["info"]["converged"]
         ```

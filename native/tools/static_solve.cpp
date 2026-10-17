@@ -9,6 +9,7 @@ import bricksim.core.topology_selection;
 import bricksim.core.connections;
 import bricksim.serialization;
 import bricksim.physx.breakage;
+import bricksim.physx.breakage_solver;
 import bricksim.utils.type_list;
 import bricksim.utils.transforms;
 import bricksim.vendor;
@@ -190,7 +191,7 @@ int main(int argc, char **argv) {
 	bool solved;
 	if (total_cc_count == 1) {
 		if (sol.utilization.size() > 0) {
-			stable = (sol.utilization.array() <= 1.0).all();
+			stable = (sol.overload.array() <= OverloadTolerance).all();
 			solved = true;
 		} else {
 			stable = false;
@@ -217,6 +218,14 @@ int main(int argc, char **argv) {
 		}
 	}
 	result["clutch_utilizations"] = utilizations;
+	nlohmann::ordered_json overloads;
+	if (sol.overload.size() > 0) {
+		for (int k = 0; k < sys.num_clutches(); ++k) {
+			ConnSegId csid = sys.clutch_ids().at(k);
+			overloads[std::to_string(csid)] = sol.overload(k);
+		}
+	}
+	result["clutch_overloads"] = overloads;
 	std::cout << result.dump(2) << std::endl;
 
 	return 0;

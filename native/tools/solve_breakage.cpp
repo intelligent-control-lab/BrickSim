@@ -20,6 +20,11 @@ BreakageDebugDump load_dump(const std::string &filepath) {
 void print_solution_info(const BreakageSolution &sol) {
 	std::println("Solution info: {}", sol.info.to_string());
 	std::println("slack_fraction: {:.6e}", sol.slack_fraction);
+	if (sol.overload.size() > 0) {
+		std::println("overload: {}",
+		             std::span{sol.overload.data(),
+		                       static_cast<std::size_t>(sol.overload.size())});
+	}
 }
 
 auto now() {

@@ -4,6 +4,7 @@ import std;
 import bricksim.core.topology_types;
 import bricksim.core.topology_capabilities;
 import bricksim.physx.breakage;
+import bricksim.physx.breakage_solver;
 import bricksim.utils.unordered_pair;
 import bricksim.vendor;
 
@@ -44,8 +45,8 @@ struct DSU {
 	}
 };
 
-constexpr bool contractible(double u) {
-	return u < 1.0;
+constexpr bool contractible(double overload) {
+	return overload <= OverloadTolerance;
 }
 
 struct SuperEdge {
@@ -78,8 +79,8 @@ ContractedGraph contract_graph(const TopologyViewCapability auto &view,
 	};
 	DSU dsu(sys.num_parts());
 	for (int i = 0; i < sys.num_clutches(); ++i) {
-		double utilization = sol.utilization(i);
-		if (!contractible(utilization)) {
+		double overload = sol.overload(i);
+		if (!contractible(overload)) {
 			continue;
 		}
 		ConnSegId csid = sys.clutch_ids()[i];
@@ -99,8 +100,8 @@ ContractedGraph contract_graph(const TopologyViewCapability auto &view,
 	std::unordered_map<SuperEdgeKey, SuperEdge> edges;
 	double global_max_w = -1.0;
 	for (int i = 0; i < sys.num_clutches(); ++i) {
-		double utilization = sol.utilization(i);
-		if (contractible(utilization)) {
+		double overload = sol.overload(i);
+		if (contractible(overload)) {
 			continue;
 		}
 		ConnSegId csid = sys.clutch_ids()[i];
@@ -115,8 +116,8 @@ ContractedGraph contract_graph(const TopologyViewCapability auto &view,
 		    edges.try_emplace(key, SuperEdge{.u = key.first, .v = key.second});
 		SuperEdge &edge = it->second;
 		edge.cap++;
-		edge.max_w = std::max(edge.max_w, utilization);
-		global_max_w = std::max(global_max_w, utilization);
+		edge.max_w = std::max(edge.max_w, overload);
+		global_max_w = std::max(global_max_w, overload);
 		edge.conns.push_back(csid);
 	}
 	ContractedGraph cg;
@@ -265,7 +266,8 @@ export std::vector<ConnSegId>
 select_conns_to_break(const TopologyViewCapability auto &view,
                       const BreakageSystem &sys, const BreakageSolution &sol) {
 	ContractedGraph cg = contract_graph(view, sys, sol);
-	if (cg.n <= 1 || cg.max_w < 1.0) {
+	// Only slipping clutches form edges.
+	if (cg.n <= 1) {
 		return {};
 	}
 	int best_cut = std::numeric_limits<int>::max();

@@ -7,7 +7,7 @@ import bricksim.core.topology_types;
 import bricksim.core.topology_capabilities;
 import bricksim.physx.face_overlap_detection;
 import bricksim.physx.polygon_clipping;
-import bricksim.physx.osqp;
+import bricksim.physx.breakage_solver;
 import bricksim.utils.transforms;
 import bricksim.utils.matrix_serialization;
 import bricksim.utils.logging;
@@ -16,9 +16,17 @@ import bricksim.vendor;
 namespace bricksim {
 
 constexpr bool EnableTorqueScaling = true;
-constexpr bool EnableClutchWhitening = true;
 constexpr bool EnableClutchTangentialFriction = true;
+// Clutch friction limit at each contact point: mu times the current normal
+// force F0 + F_r (Coulomb) when true, mu F0 (Tresca) when false. With the
+// current normal force, the solver repeats its solve with the normal forces
+// frozen at the previous result until they stop changing.
 constexpr bool EnableRealisticClutchFriction = true;
+// Iteration limit of the balanced-preload active set (build_system).
+constexpr int MaxPreloadIterations = 100;
+// Regularization of the balanced-preload least squares, relative to its O(1)
+// normal matrix; it pins the displacements no contact point resists.
+constexpr double PreloadRegularization = 1e-9;
 
 using Eigen::ComputeFullU;
 using Eigen::ComputeFullV;
@@ -27,12 +35,11 @@ using Eigen::Index;
 using Eigen::JacobiSVD;
 using Eigen::Map;
 using Eigen::Matrix;
-using Eigen::Matrix2d;
 using Eigen::Matrix3d;
 using Eigen::MatrixBase;
 using Eigen::Quaterniond;
 using Eigen::RowMajor;
-using Eigen::SelfAdjointEigenSolver;
+using Eigen::SimplicialLDLT;
 using Eigen::SparseMatrix;
 using Eigen::Triplet;
 using Eigen::Vector2d;
@@ -40,20 +47,14 @@ using Eigen::Vector3d;
 using Eigen::Vector4d;
 using Eigen::VectorXd;
 using Matrix3Xd = Matrix<double, 3, Dynamic>;
-using Matrix3x9d = Matrix<double, 3, 9>;
 using Matrix4x3d = Matrix<double, 4, 3>;
 using Matrix6d = Matrix<double, 6, 6>;
 using Matrix6x3d = Matrix<double, 6, 3>;
-using Matrix6x9d = Matrix<double, 6, 9>;
-using Matrix9d = Matrix<double, 9, 9>;
+using Matrix6x12d = Matrix<double, 6, 12>;
+using MatrixX2d = Matrix<double, Dynamic, 2>;
 using MatrixX3d = Matrix<double, Dynamic, 3>;
 using MatrixX4d = Matrix<double, Dynamic, 4>;
 using Vector6d = Matrix<double, 6, 1>;
-using Vector9d = Matrix<double, 9, 1>;
-
-using QpSolver = OsqpSolver;
-using QpSolverState = OsqpState;
-using QpSolverInfo = OsqpInfo;
 
 Transformd fit_se3(const MatrixX4d &q0, const MatrixX3d &t0,
                    const MatrixX4d &qx, const MatrixX3d &tx,
@@ -205,26 +206,6 @@ void add_block_triplets(std::vector<Triplet<double>> &out, int row0, int col0,
 	}
 }
 
-Matrix2d inv_sqrt_spd(const Matrix2d &C) {
-	SelfAdjointEigenSolver<Matrix2d> eig{C};
-	if (eig.info() != Eigen::Success) {
-		throw std::invalid_argument("inv_sqrt_spd: eigen decomposition failed");
-	}
-	Vector2d lambda = eig.eigenvalues();
-	Matrix2d U = eig.eigenvectors();
-	double lambda_max = lambda.maxCoeff();
-	if (!(lambda_max > 0.0)) {
-		throw std::invalid_argument("inv_sqrt_spd: non-positive matrix");
-	}
-	// Clamp to avoid extreme scaling if the contact patch is nearly degenerate.
-	double eps = 1e-12 * lambda_max;
-	lambda = lambda.cwiseMax(eps);
-	Matrix2d D = Matrix2d::Zero();
-	D(0, 0) = 1.0 / std::sqrt(lambda(0));
-	D(1, 1) = 1.0 / std::sqrt(lambda(1));
-	return U * D * U.transpose();
-}
-
 export struct BreakageThresholds {
 	bool Enabled{true};
 	double ContactRegularization{0.1};
@@ -280,17 +261,11 @@ export class BreakageSystem {
 	int num_clutches() const {
 		return num_clutches_;
 	}
+	int num_clutch_points() const {
+		return solver_->geometry().num_clutch_points();
+	}
 	int num_contact_vertices() const {
-		return num_contact_vertices_;
-	}
-	int num_vars() const {
-		return num_vars_;
-	}
-	int num_eq() const {
-		return num_eq_;
-	}
-	int num_ineq() const {
-		return num_ineq_;
+		return solver_->geometry().num_face_vertices();
 	}
 	std::span<const PartId> part_ids() const {
 		return pids_;
@@ -307,12 +282,12 @@ export class BreakageSystem {
 	const VectorXd &mass() const {
 		return mass_;
 	}
+	const BreakageGeometry &geometry() const {
+		return solver_->geometry();
+	}
 
 	bool check_shape() const {
 		return (num_parts_ > 0) && (num_clutches_ >= 0) &&
-		       (num_contact_vertices_ >= 0) &&
-		       (num_vars_ == num_contact_vertices_ + 9 * num_clutches_) &&
-		       (num_eq_ == 6 * num_parts_) && (num_ineq_ >= 0) &&
 		       (pids_.size() == static_cast<std::size_t>(num_parts_)) &&
 		       (pid_to_index_.size() == static_cast<std::size_t>(num_parts_)) &&
 		       (clutches_.size() == static_cast<std::size_t>(num_clutches_)) &&
@@ -322,15 +297,9 @@ export class BreakageSystem {
 		       (q_CC_.rows() == num_parts_) && (q_CC_.cols() == 4) &&
 		       (c_CC_.rows() == num_parts_) && (c_CC_.cols() == 3) &&
 		       (I_CC_.size() == static_cast<std::size_t>(num_parts_)) &&
-		       (L0_ > 0.0) && (Q_.rows() == num_vars_) &&
-		       (Q_.cols() == num_vars_) && (A_.rows() == num_eq_) &&
-		       (A_.cols() == num_vars_) && (G_.rows() == num_ineq_) &&
-		       (G_.cols() == num_vars_) && (H_.rows() == num_relaxed_ineq_) &&
-		       (H_.cols() == num_vars_) && (V_.rows() == num_relaxed_ineq_) &&
-		       (V_.cols() == num_clutches_) && (solver_.has_value()) &&
-		       (capacity_clutch_indices_.size() == capacities_.size()) &&
-		       (clutch_whiten_.size() ==
-		        static_cast<std::size_t>(num_clutches_));
+		       (L0_ > 0.0) && (solver_.has_value()) &&
+		       (solver_->geometry().num_parts == num_parts_) &&
+		       (solver_->geometry().num_clutches == num_clutches_);
 	}
 
   private:
@@ -340,11 +309,6 @@ export class BreakageSystem {
 
 	int num_parts_{};
 	int num_clutches_{};
-	int num_contact_vertices_{}; // sum_c |Vtx(contact_c)|
-	int num_vars_{};             // num_contact_vertices_ + 9 * num_clutches_
-	int num_eq_{};               // 6 * num_parts_
-	int num_ineq_{};             // sum_e |Vtx(\Omega_e)|
-	int num_relaxed_ineq_{};     // sum_k |Vtx(\Omega_k)|
 
 	std::vector<PartId> pids_{};
 	std::unordered_map<PartId, int> pid_to_index_{};
@@ -364,16 +328,8 @@ export class BreakageSystem {
 	// Characteristic length for regularization, in m
 	double L0_;
 
-	SparseMatrix<double> Q_{};
-	SparseMatrix<double> A_{};
-	SparseMatrix<double> G_{};
-	SparseMatrix<double> H_{};
-	SparseMatrix<double> V_{};
-	std::optional<QpSolver> solver_{};
-
-	std::vector<int> capacity_clutch_indices_;
-	std::vector<Vector9d> capacities_;
-	std::vector<Matrix2d> clutch_whiten_{};
+	BreakageContactModel model_{};
+	std::optional<BreakageSolver> solver_{};
 
 	auto I_CC_matrix() const {
 		return Map<const Matrix<double, Dynamic, 9, RowMajor>>{
@@ -386,46 +342,13 @@ export class BreakageSystem {
 		    reinterpret_cast<double *>(I_CC_.data()),
 		    static_cast<Index>(I_CC_.size()), 9};
 	}
-
-	auto capacities_matrix() const {
-		return Map<const Matrix<double, Dynamic, 9, RowMajor>>{
-		    reinterpret_cast<const double *>(capacities_.data()),
-		    static_cast<Index>(capacities_.size()), 9};
-	}
-
-	auto capacities_matrix() {
-		return Map<Matrix<double, Dynamic, 9, RowMajor>>{
-		    reinterpret_cast<double *>(capacities_.data()),
-		    static_cast<Index>(capacities_.size()), 9};
-	}
-
-	auto clutch_whiten_matrix() const {
-		return Map<const Matrix<double, Dynamic, 4, RowMajor>>{
-		    reinterpret_cast<const double *>(clutch_whiten_.data()),
-		    static_cast<Index>(clutch_whiten_.size()), 4};
-	}
-
-	auto clutch_whiten_matrix() {
-		return Map<Matrix<double, Dynamic, 4, RowMajor>>{
-		    reinterpret_cast<double *>(clutch_whiten_.data()),
-		    static_cast<Index>(clutch_whiten_.size()), 4};
-	}
 };
 
 export void to_json(nlohmann::ordered_json &j, const BreakageSystem &sys) {
+	const BreakageContactModel &m = sys.model_;
 	j = nlohmann::ordered_json{
 	    {"num_parts", sys.num_parts_},
 	    {"num_clutches", sys.num_clutches_},
-	    {"num_contact_vertices", sys.num_contact_vertices_},
-	    {"num_vars", sys.num_vars_},
-	    {"num_eq", sys.num_eq_},
-	    {"num_ineq", sys.num_ineq_},
-	    {"num_relaxed_ineq", sys.num_relaxed_ineq_},
-	    {"Q", matrix_to_json(sys.Q_)},
-	    {"A", matrix_to_json(sys.A_)},
-	    {"G", matrix_to_json(sys.G_)},
-	    {"H", matrix_to_json(sys.H_)},
-	    {"V", matrix_to_json(sys.V_)},
 	    {"part_ids", sys.pids_},
 	    {"clutch_ids", sys.clutches_},
 	    {"total_mass", sys.total_mass_},
@@ -434,26 +357,24 @@ export void to_json(nlohmann::ordered_json &j, const BreakageSystem &sys) {
 	    {"c_CC", matrix_to_json(sys.c_CC_)},
 	    {"I_CC", matrix_to_json(sys.I_CC_matrix())},
 	    {"L0", sys.L0_},
-	    {"capacity_clutch_indices", sys.capacity_clutch_indices_},
-	    {"capacities", matrix_to_json(sys.capacities_matrix())},
-	    {"clutch_whiten", matrix_to_json(sys.clutch_whiten_matrix())},
+	    {"contact_model",
+	     {
+	         {"friction_coefficient", m.friction_coefficient},
+	         {"preloaded_force", m.preloaded_force},
+	         {"axial_compliance", m.axial_compliance},
+	         {"radial_compliance", m.radial_compliance},
+	         {"tangential_compliance", m.tangential_compliance},
+	         {"face_compliance", m.face_compliance},
+	         {"coulomb", m.coulomb},
+	         {"circumferential", m.circumferential},
+	     }},
+	    {"geometry", sys.solver_->geometry()},
 	};
 }
 
 export void from_json(const nlohmann::ordered_json &j, BreakageSystem &sys) {
 	j.at("num_parts").get_to(sys.num_parts_);
 	j.at("num_clutches").get_to(sys.num_clutches_);
-	j.at("num_contact_vertices").get_to(sys.num_contact_vertices_);
-	j.at("num_vars").get_to(sys.num_vars_);
-	j.at("num_eq").get_to(sys.num_eq_);
-	j.at("num_ineq").get_to(sys.num_ineq_);
-	j.at("num_relaxed_ineq").get_to(sys.num_relaxed_ineq_);
-	sys.Q_ = json_to_matrix<SparseMatrix<double>>(j.at("Q"));
-	sys.A_ = json_to_matrix<SparseMatrix<double>>(j.at("A"));
-	sys.G_ = json_to_matrix<SparseMatrix<double>>(j.at("G"));
-	sys.H_ = json_to_matrix<SparseMatrix<double>>(j.at("H"));
-	sys.V_ = json_to_matrix<SparseMatrix<double>>(j.at("V"));
-	sys.solver_.emplace(sys.Q_, sys.A_, sys.G_, sys.H_, sys.V_);
 	j.at("part_ids").get_to(sys.pids_);
 	j.at("clutch_ids").get_to(sys.clutches_);
 	j.at("total_mass").get_to(sys.total_mass_);
@@ -464,15 +385,16 @@ export void from_json(const nlohmann::ordered_json &j, BreakageSystem &sys) {
 	sys.I_CC_matrix() =
 	    json_to_matrix<Matrix<double, Dynamic, 9, RowMajor>>(j.at("I_CC"));
 	j.at("L0").get_to(sys.L0_);
-	j.at("capacity_clutch_indices").get_to(sys.capacity_clutch_indices_);
-	sys.capacities_.resize(sys.capacity_clutch_indices_.size());
-	sys.capacities_matrix() =
-	    json_to_matrix<Matrix<double, Dynamic, 9, RowMajor>>(
-	        j.at("capacities"));
-	sys.clutch_whiten_.resize(static_cast<std::size_t>(sys.num_clutches_));
-	sys.clutch_whiten_matrix() =
-	    json_to_matrix<Matrix<double, Dynamic, 4, RowMajor>>(
-	        j.at("clutch_whiten"));
+	const nlohmann::ordered_json &m = j.at("contact_model");
+	m.at("friction_coefficient").get_to(sys.model_.friction_coefficient);
+	m.at("preloaded_force").get_to(sys.model_.preloaded_force);
+	m.at("axial_compliance").get_to(sys.model_.axial_compliance);
+	m.at("radial_compliance").get_to(sys.model_.radial_compliance);
+	m.at("tangential_compliance").get_to(sys.model_.tangential_compliance);
+	m.at("face_compliance").get_to(sys.model_.face_compliance);
+	m.at("coulomb").get_to(sys.model_.coulomb);
+	m.at("circumferential").get_to(sys.model_.circumferential);
+	sys.solver_.emplace(j.at("geometry").get<BreakageGeometry>(), sys.model_);
 
 	// Rebuild index maps
 	sys.pid_to_index_.clear();
@@ -571,7 +493,7 @@ export class BreakageState {
 	Quaterniond q_W_CC_prev{};
 	MatrixX3d v_W_prev{};
 	MatrixX3d L_prev{};
-	QpSolverState solver_state{};
+	BreakageSolverState solver_state{};
 };
 
 export void to_json(nlohmann::ordered_json &j, const BreakageState &state) {
@@ -591,11 +513,18 @@ export void from_json(const nlohmann::ordered_json &j, BreakageState &state) {
 }
 
 export struct BreakageSolution {
+	// Forces in N: the compressive force at each face vertex, then (F_a, F_r,
+	// F_t) of each clutch contact point on its stud part, F_r being the change
+	// of the normal force from the preload
 	VectorXd x{};
 	VectorXd utilization{};
-	QpSolverInfo info{};
+	// Relaxation v per clutch, in units of mu PreloadedForce: the increase of
+	// the friction limits of the clutch's contact points needed for
+	// equilibrium. The clutch slips iff it exceeds OverloadTolerance.
+	VectorXd overload{};
+	BreakageSolverInfo info{};
 
-	// ||A*x - b|| / max(||b||, floor)
+	// ||b - b*|| / max(||b||, floor)
 	double slack_fraction{};
 };
 
@@ -604,6 +533,7 @@ export void to_json(nlohmann::ordered_json &j,
 	j = nlohmann::ordered_json{
 	    {"x", matrix_to_json(solution.x)},
 	    {"utilization", matrix_to_json(solution.utilization)},
+	    {"overload", matrix_to_json(solution.overload)},
 	    {"info", solution.info},
 	    {"slack_fraction", solution.slack_fraction},
 	};
@@ -613,6 +543,7 @@ export void from_json(const nlohmann::ordered_json &j,
                       BreakageSolution &solution) {
 	solution.x = json_to_matrix<VectorXd>(j.at("x"));
 	solution.utilization = json_to_matrix<VectorXd>(j.at("utilization"));
+	solution.overload = json_to_matrix<VectorXd>(j.at("overload"));
 	j.at("info").get_to(solution.info);
 	j.at("slack_fraction").get_to(solution.slack_fraction);
 }
@@ -713,14 +644,42 @@ export class BreakageChecker {
 		if (sys.L0_ < 1e-3) {
 			sys.L0_ = 1e-3;
 		}
-		double inv_L0 = 1.0 / sys.L0_;
+		double rotation_scale = EnableTorqueScaling ? sys.L0_ : 1.0;
+		double inv_rotation_scale = 1.0 / rotation_scale;
 
-		std::vector<Triplet<double>> Q_triplets;
-		std::vector<Triplet<double>> A_triplets;
-		std::vector<Triplet<double>> G_triplets;
-		std::vector<Triplet<double>> H_triplets;
-		std::vector<Triplet<double>> V_triplets;
+		BreakageGeometry geometry;
+		geometry.num_parts = sys.num_parts_;
+		geometry.centers_of_mass = sys.c_CC_;
+		geometry.rotation_scale = rotation_scale;
+		geometry.clutch_point_offsets.push_back(0);
+		geometry.face_vertex_offsets.push_back(0);
 
+		// Map from the micro-displacements [q_i; q_j] of parts i and j to the
+		// micro-displacement of j relative to i at the origin o of the link
+		// frame T_CC_link, in link coordinates. A part p moves the point o by
+		// d_p + theta_p x (o - c_p) = d_p - [o - c_p]x q_rot,p / s.
+		auto make_link = [&](int index_i, int index_j,
+		                     const Transformd &T_CC_link) -> BreakageLink {
+			const auto &[q_CC_link, t_CC_link] = T_CC_link;
+			Matrix3d R_T = q_CC_link.toRotationMatrix().transpose();
+			BreakageLink link{.part_i = index_i, .part_j = index_j};
+			link.transform.setZero();
+			for (auto [col, index_p, sign] :
+			     {std::tuple{0, index_i, -1.0}, std::tuple{6, index_j, 1.0}}) {
+				Vector3d lever = t_CC_link - sys.c_CC_.row(index_p).transpose();
+				link.transform.block<3, 3>(0, col) = sign * R_T;
+				link.transform.block<3, 3>(0, col + 3) =
+				    -sign * inv_rotation_scale * R_T *
+				    lever.asSkewSymmetric().toDenseMatrix();
+				link.transform.block<3, 3>(3, col + 3) = sign * R_T;
+			}
+			return link;
+		};
+
+		// Face contacts: part i is the part of patch_u, whose face normal
+		// points to part j; vertices of the overlap polygon in patch_u's frame
+		std::vector<BreakageLink> face_links;
+		std::vector<Vector2d> face_vertices;
 		for_each_overlapping_face_pairs(
 		    topology_view, rep, [&](const auto &pair) {
 			    std::vector<Vector2d> intersection =
@@ -732,45 +691,30 @@ export class BreakageChecker {
 			    if (area < 1e-12) {
 				    return;
 			    }
-
-			    PartId pid_i = pair.patch_u.part_id();
-			    PartId pid_j = pair.patch_v.part_id();
-			    int index_i = sys.pid_to_index_.at(pid_i);
-			    int index_j = sys.pid_to_index_.at(pid_j);
-
-			    const Transformd &T_CC_fu = pair.patch_u.transform();
-			    const auto &[q_CC_fu, t_CC_fu] = T_CC_fu;
-			    Vector3d n_hat = q_CC_fu * Vector3d::UnitZ();
-			    Vector3d t_CC_com_i = sys.c_CC_.row(index_i);
-			    Vector3d t_CC_com_j = sys.c_CC_.row(index_j);
-
-			    for (const Vector2d &vtx : intersection) {
-				    int var_idx = static_cast<int>(sys.num_contact_vertices_++);
-				    Vector3d x_f =
-				        t_CC_fu + q_CC_fu * Vector3d{vtx.x(), vtx.y(), 0.0};
-				    Vector3d r_i = x_f - t_CC_com_i;
-				    Vector3d r_j = x_f - t_CC_com_j;
-				    Matrix<double, 6, 1> A_i_col;
-				    A_i_col.head<3>() = -n_hat;
-				    A_i_col.tail<3>() = -r_i.cross(n_hat);
-				    Matrix<double, 6, 1> A_j_col;
-				    A_j_col.head<3>() = n_hat;
-				    A_j_col.tail<3>() = r_j.cross(n_hat);
-				    if constexpr (EnableTorqueScaling) {
-					    A_i_col.tail<3>() *= inv_L0;
-					    A_j_col.tail<3>() *= inv_L0;
-				    }
-				    add_block_triplets(A_triplets, 6 * index_i, var_idx,
-				                       A_i_col);
-				    add_block_triplets(A_triplets, 6 * index_j, var_idx,
-				                       A_j_col);
-				    int ineq_idx = sys.num_ineq_++;
-				    G_triplets.emplace_back(ineq_idx, var_idx, 1.0);
-				    Q_triplets.emplace_back(var_idx, var_idx,
-				                            thresholds.ContactRegularization);
-			    }
+			    int index_i = sys.pid_to_index_.at(pair.patch_u.part_id());
+			    int index_j = sys.pid_to_index_.at(pair.patch_v.part_id());
+			    face_links.push_back(
+			        make_link(index_i, index_j, pair.patch_u.transform()));
+			    face_vertices.insert(face_vertices.end(), intersection.begin(),
+			                         intersection.end());
+			    geometry.face_vertex_offsets.push_back(
+			        static_cast<int>(face_vertices.size()));
 		    });
 
+		// Clutches: part i is the stud part and part j the hole part; the link
+		// frame has its origin at the middle of the overlap on the stud
+		// interface plane and z along the stud axis. Contact points are kept
+		// with their positions x_f and inward normals n_f in the CC frame for
+		// the balanced preload.
+		struct ClutchPoint {
+			int index_i;
+			int index_j;
+			Vector3d x_f;
+			Vector3d n_f;
+		};
+		std::vector<ClutchPoint> clutch_points;
+		std::vector<Vector2d> point_positions;
+		std::vector<Vector2d> point_normals;
 		for (typename std::remove_cvref_t<
 		         decltype(topology_view)>::ConnSegConstEntry cs_entry :
 		     cc_view.connection_segments()) {
@@ -797,172 +741,108 @@ export class BreakageChecker {
 			const Transformd &T_CC_i = T_CC_parts[index_i];
 			Transformd T_CC_centroid = T_CC_i * conn.T_stud_local;
 			const auto &[q_CC_centroid, t_CC_centroid] = T_CC_centroid;
-			Vector3d n_hat = q_CC_centroid * Vector3d::UnitZ();
-			const Vector3d &t_CC_com_i = sys.c_CC_.row(index_i);
-			const Vector3d &t_CC_com_j = sys.c_CC_.row(index_j);
-
-			Matrix6x9d A_i = Matrix6x9d::Zero();
-			Matrix6x9d A_j = Matrix6x9d::Zero();
-			Matrix9d Q_k = Matrix9d::Zero();
-
-			Matrix2d sum_pp = Matrix2d::Zero();
-			Vector2d sum_p = Vector2d::Zero();
-			int n_fp = 0;
+			geometry.links.push_back(
+			    make_link(index_i, index_j, T_CC_centroid));
 
 			for (ConnectionFrictionPoint fp :
 			     cs.friction_points(stud_spec, hole_spec, overlap)) {
 				Vector3d n_f_local{fp.n_local.x(), fp.n_local.y(), 0.0};
-				Vector3d n_f = q_CC_centroid * n_f_local;
 				Vector3d x_f_local{fp.p_local.x(), fp.p_local.y(), 0.0};
-				Vector3d x_f = q_CC_centroid * x_f_local + t_CC_centroid;
-				Vector3d t_f_local{-fp.n_local.y(), fp.n_local.x(), 0.0};
-				Vector3d t_f = q_CC_centroid * t_f_local;
-				auto r_i_skew = (x_f - t_CC_com_i).asSkewSymmetric();
-				auto r_j_skew = (x_f - t_CC_com_j).asSkewSymmetric();
-				Vector3d phi_f{1.0, fp.p_local.x(), fp.p_local.y()};
-				Matrix3d n_phi_T = n_f * phi_f.transpose();
-				double n_T_u = n_f_local.x();
-				double n_T_v = n_f_local.y();
-				Matrix3d t_phi_T = t_f * phi_f.transpose();
-				double t_T_u = t_f_local.x();
-				double t_T_v = t_f_local.y();
-				Matrix3x9d F;
-				F.block<3, 3>(0, 0) = n_hat * phi_f.transpose();
-				F.block<3, 3>(0, 3) = n_phi_T * n_T_u;
-				F.block<3, 3>(0, 6) = n_phi_T * n_T_v;
-				if constexpr (EnableClutchTangentialFriction) {
-					F.block<3, 3>(0, 3) += t_phi_T * t_T_u;
-					F.block<3, 3>(0, 6) += t_phi_T * t_T_v;
-				}
-				A_i.block<3, 9>(0, 0) += F;
-				A_j.block<3, 9>(0, 0) -= F;
-				A_i.block<3, 9>(3, 0) += r_i_skew * F;
-				A_j.block<3, 9>(3, 0) -= r_j_skew * F;
-				Vector6d k_f;
-				k_f.head<3>() = n_T_u * phi_f;
-				k_f.tail<3>() = n_T_v * phi_f;
-				Q_k.block<3, 3>(0, 0) += (phi_f * phi_f.transpose()) *
-				                         thresholds.ClutchAxialCompliance;
-				Q_k.block<6, 6>(3, 3) +=
-				    (k_f * k_f.transpose()) * thresholds.ClutchRadialCompliance;
-				if constexpr (EnableClutchTangentialFriction) {
-					Vector6d k_t_f;
-					k_t_f.head<3>() = t_T_u * phi_f;
-					k_t_f.tail<3>() = t_T_v * phi_f;
-					Q_k.block<6, 6>(3, 3) +=
-					    (k_t_f * k_t_f.transpose()) *
-					    thresholds.ClutchTangentialCompliance;
-				}
-
-				sum_p += fp.p_local;
-				sum_pp += fp.p_local * fp.p_local.transpose();
-				n_fp++;
+				clutch_points.push_back(
+				    {index_i, index_j,
+				     q_CC_centroid * x_f_local + t_CC_centroid,
+				     q_CC_centroid * n_f_local});
+				point_positions.push_back(fp.p_local);
+				point_normals.push_back(fp.n_local);
 			}
-
-			Vector2d mean_p = sum_p / static_cast<double>(n_fp);
-			Matrix2d Ck = (sum_pp / static_cast<double>(n_fp)) -
-			              mean_p * mean_p.transpose();
-			Matrix2d Wk = inv_sqrt_spd(Ck);
-			sys.clutch_whiten_.push_back(Wk);
-
-			if constexpr (EnableClutchWhitening) {
-				A_i.block<6, 2>(0, 1) *= Wk;
-				A_j.block<6, 2>(0, 1) *= Wk;
-				A_i.block<6, 2>(0, 4) *= Wk;
-				A_j.block<6, 2>(0, 4) *= Wk;
-				A_i.block<6, 2>(0, 7) *= Wk;
-				A_j.block<6, 2>(0, 7) *= Wk;
-			}
-
-			if constexpr (EnableTorqueScaling) {
-				A_i.block<3, 9>(3, 0) *= inv_L0;
-				A_j.block<3, 9>(3, 0) *= inv_L0;
-			}
-
-			if constexpr (EnableClutchWhitening) {
-				Matrix9d S = Matrix9d::Identity();
-				S.block<2, 2>(1, 1) = Wk;
-				S.block<2, 2>(4, 4) = Wk;
-				S.block<2, 2>(7, 7) = Wk;
-				Q_k = S.transpose() * Q_k * S;
-			}
-
-			int var_idx = sys.num_contact_vertices_ + 9 * index_k;
-			add_block_triplets(A_triplets, 6 * index_i, var_idx, A_i);
-			add_block_triplets(A_triplets, 6 * index_j, var_idx, A_j);
-			add_block_triplets(Q_triplets, var_idx, var_idx, Q_k);
-
-			std::vector<ConnectionFrictionPoint> fiction_points_hull =
-			    cs.friction_points_hull(stud_spec, hole_spec, overlap);
-			MatrixX3d G;
-			G.resize(fiction_points_hull.size(), 3);
-			for (Index i = 0; i < G.rows(); ++i) {
-				const auto &fp = fiction_points_hull[i];
-				Vector3d phi_f{1.0, fp.p_local.x(), fp.p_local.y()};
-				G.row(i) = phi_f;
-
-				auto push_friction_limit = [&](Vector9d e) {
-					sys.capacity_clutch_indices_.emplace_back(index_k);
-					sys.capacities_.emplace_back(e);
-					Vector9d h = e;
-					if constexpr (EnableClutchWhitening) {
-						h.segment<2>(1) = Wk.transpose() * h.segment<2>(1);
-						h.segment<2>(4) = Wk.transpose() * h.segment<2>(4);
-						h.segment<2>(7) = Wk.transpose() * h.segment<2>(7);
-					}
-					int relaxed_ineq_idx = sys.num_relaxed_ineq_++;
-					Matrix<double, 1, 9> h_T = h.transpose();
-					add_block_triplets(H_triplets, relaxed_ineq_idx, var_idx,
-					                   h_T);
-					V_triplets.emplace_back(relaxed_ineq_idx, index_k, 1.0);
-				};
-
-				if constexpr (EnableRealisticClutchFriction) {
-					Vector9d e = phi_f.replicate<3, 1>();
-					e.head<3>() /= thresholds.FrictionCoefficient *
-					               thresholds.PreloadedForce;
-					e.segment<3>(3) *=
-					    -fp.n_local.x() / thresholds.PreloadedForce;
-					e.tail<3>() *= -fp.n_local.y() / thresholds.PreloadedForce;
-					if constexpr (EnableClutchTangentialFriction) {
-						Vector9d e_t = Vector9d::Zero();
-						e_t.segment<3>(3) = -fp.n_local.y() * phi_f;
-						e_t.tail<3>() = fp.n_local.x() * phi_f;
-						e_t /= thresholds.FrictionCoefficient *
-						       thresholds.PreloadedForce;
-						push_friction_limit(e + e_t);
-						push_friction_limit(e - e_t);
-					} else {
-						push_friction_limit(e);
-					}
-				} else {
-					Vector9d e = Vector9d::Zero();
-					e.head<3>() = phi_f / (thresholds.FrictionCoefficient *
-					                       thresholds.PreloadedForce);
-					push_friction_limit(e);
-				}
-			}
-			if constexpr (EnableClutchWhitening) {
-				G.block(0, 1, G.rows(), 2) *= Wk;
-			}
-			int ineq_idx = sys.num_ineq_;
-			sys.num_ineq_ += static_cast<int>(G.rows());
-			add_block_triplets(G_triplets, ineq_idx, var_idx, G);
+			geometry.clutch_point_offsets.push_back(
+			    static_cast<int>(clutch_points.size()));
 		}
+		geometry.num_clutches = sys.num_clutches_;
+		geometry.links.insert(geometry.links.end(), face_links.begin(),
+		                      face_links.end());
+		auto to_rows = [](const std::vector<Vector2d> &points) -> MatrixX2d {
+			MatrixX2d rows(static_cast<Index>(points.size()), 2);
+			for (std::size_t i = 0; i < points.size(); ++i) {
+				rows.row(static_cast<Index>(i)) = points[i].transpose();
+			}
+			return rows;
+		};
+		geometry.point_positions = to_rows(point_positions);
+		geometry.point_normals = to_rows(point_normals);
+		geometry.face_vertex_positions = to_rows(face_vertices);
 
-		sys.num_vars_ = sys.num_contact_vertices_ + 9 * sys.num_clutches_;
-		sys.num_eq_ = 6 * sys.num_parts_;
-		sys.Q_.resize(sys.num_vars_, sys.num_vars_);
-		sys.A_.resize(sys.num_eq_, sys.num_vars_);
-		sys.G_.resize(sys.num_ineq_, sys.num_vars_);
-		sys.H_.resize(sys.num_relaxed_ineq_, sys.num_vars_);
-		sys.V_.resize(sys.num_relaxed_ineq_, sys.num_clutches_);
-		sys.Q_.setFromTriplets(Q_triplets.begin(), Q_triplets.end());
-		sys.A_.setFromTriplets(A_triplets.begin(), A_triplets.end());
-		sys.G_.setFromTriplets(G_triplets.begin(), G_triplets.end());
-		sys.H_.setFromTriplets(H_triplets.begin(), H_triplets.end());
-		sys.V_.setFromTriplets(V_triplets.begin(), V_triplets.end());
-		sys.solver_.emplace(sys.Q_, sys.A_, sys.G_, sys.H_, sys.V_);
+		// Balanced preload. Snap-fit gives every clutch contact point the same
+		// interference; the parts then shift by small rigid displacements until
+		// the contact forces balance. With equal contact stiffness, point f
+		// carries F_ref max(0, 1 + (B q)_f), F_ref = PreloadedForce, where
+		// (B q)_f = n_f . (xi_j(x_f) - xi_i(x_f)) is the change of interference in
+		// units of the interference, xi_p(x) = d_p + theta_p x (x - c_p) is the
+		// displacement of part p, and q stacks (d_p, L0 theta_p) per part. q
+		// minimizes the elastic energy sum_f max(0, 1 + (B q)_f)^2: each
+		// active-set iteration solves the least squares over the points in
+		// contact, until the contact set repeats. Symmetric studs keep F_ref; a
+		// lone corner stud has 0.854 F_ref at its walls and 1.207 F_ref at its
+		// tube.
+		int num_points = static_cast<int>(clutch_points.size());
+		std::vector<Triplet<double>> B_triplets;
+		for (int f = 0; f < num_points; ++f) {
+			const auto &[index_i, index_j, x_f, n_f] = clutch_points[f];
+			for (auto [index_p, sign] :
+			     {std::pair{index_i, -1.0}, std::pair{index_j, 1.0}}) {
+				Vector3d r_p = x_f - sys.c_CC_.row(index_p).transpose();
+				Vector6d B_p;
+				B_p.head<3>() = sign * n_f;
+				B_p.tail<3>() = sign * inv_rotation_scale * r_p.cross(n_f);
+				add_block_triplets(B_triplets, f, 6 * index_p, B_p.transpose());
+			}
+		}
+		SparseMatrix<double> B(num_points, 6 * sys.num_parts_);
+		B.setFromTriplets(B_triplets.begin(), B_triplets.end());
+		SparseMatrix<double> regularization(6 * sys.num_parts_,
+		                                    6 * sys.num_parts_);
+		regularization.setIdentity();
+		regularization *= PreloadRegularization;
+		VectorXd in_contact = VectorXd::Ones(num_points);
+		VectorXd interference = VectorXd::Ones(num_points);
+		for (int iteration = 0; num_points > 0; ++iteration) {
+			if (iteration == MaxPreloadIterations) {
+				throw std::runtime_error(
+				    "build_breakage_system: balanced preload did not converge");
+			}
+			SparseMatrix<double> B_active = in_contact.asDiagonal() * B;
+			SparseMatrix<double> normal_matrix =
+			    SparseMatrix<double>(B_active.transpose()) * B_active +
+			    regularization;
+			SimplicialLDLT<SparseMatrix<double>> ldlt{normal_matrix};
+			if (ldlt.info() != Eigen::Success) {
+				throw std::runtime_error(
+				    "build_breakage_system: balanced preload factorization "
+				    "failed");
+			}
+			VectorXd q = ldlt.solve(-(B_active.transpose() * in_contact));
+			interference = VectorXd::Ones(num_points) + B * q;
+			VectorXd in_contact_new =
+			    (interference.array() > 0.0).cast<double>().matrix();
+			if (in_contact_new == in_contact) {
+				break;
+			}
+			in_contact = std::move(in_contact_new);
+		}
+		geometry.preload =
+		    thresholds.PreloadedForce * interference.cwiseMax(0.0);
+
+		sys.model_ = BreakageContactModel{
+		    .friction_coefficient = thresholds.FrictionCoefficient,
+		    .preloaded_force = thresholds.PreloadedForce,
+		    .axial_compliance = thresholds.ClutchAxialCompliance,
+		    .radial_compliance = thresholds.ClutchRadialCompliance,
+		    .tangential_compliance = thresholds.ClutchTangentialCompliance,
+		    .face_compliance = thresholds.ContactRegularization,
+		    .coulomb = EnableRealisticClutchFriction,
+		    .circumferential = EnableClutchTangentialFriction,
+		};
+		sys.solver_.emplace(std::move(geometry), sys.model_);
 
 		if (!sys.check_shape()) {
 			throw std::runtime_error(
@@ -1053,7 +933,8 @@ export class BreakageChecker {
 			return sol;
 		}
 
-		sol.info = sys.solver_->solve(b, state.solver_state);
+		BreakageSolverResult result = sys.solver_->solve(b, state.solver_state);
+		sol.info = result.info;
 		sol.slack_fraction = state.solver_state.s().norm() /
 		                     std::max(b.norm(), thresholds.SlackFractionBFloor);
 
@@ -1066,40 +947,35 @@ export class BreakageChecker {
 		}
 
 		if (sol.info.converged) {
-			sol.x = state.solver_state.x();
-			if constexpr (EnableClutchWhitening) {
-				for (int k = 0; k < sys.num_clutches_; ++k) {
-					const Matrix2d &Wk = sys.clutch_whiten_.at(k);
-					int j0 = sys.num_contact_vertices_ + 9 * k;
-					// alpha slopes
-					Vector2d a_scaled = sol.x.segment<2>(j0 + 1);
-					sol.x.segment<2>(j0 + 1) = Wk * a_scaled;
-					// beta slopes
-					Vector2d b_scaled = sol.x.segment<2>(j0 + 4);
-					sol.x.segment<2>(j0 + 4) = Wk * b_scaled;
-					// gamma slopes
-					Vector2d c_scaled = sol.x.segment<2>(j0 + 7);
-					sol.x.segment<2>(j0 + 7) = Wk * c_scaled;
-				}
-			}
-			sol.utilization.setConstant(sys.num_clutches_, -1.0);
-			for (std::size_t idx = 0; idx < sys.capacities_.size(); ++idx) {
-				const Vector9d &c = sys.capacities_[idx];
-				int clutch_index = sys.capacity_clutch_indices_[idx];
-				const Vector9d &x = sol.x.segment<9>(sys.num_contact_vertices_ +
-				                                     9 * clutch_index);
-				double frc_used = c.head<3>().dot(x.head<3>());
-				double frc_cap = 1 - c.tail<6>().dot(x.tail<6>());
-				double u_fp;
-				if (frc_cap > 0) {
-					u_fp = frc_used / frc_cap;
-					u_fp = std::max(u_fp, 0.0);
-				} else {
-					u_fp = 1e6;
-				}
-				double &u_max = sol.utilization(clutch_index);
-				if (u_fp > u_max) {
-					u_max = u_fp;
+			const BreakageGeometry &geometry = sys.solver_->geometry();
+			int num_vertices = geometry.num_face_vertices();
+			sol.overload = std::move(result.overload);
+			sol.x.resize(num_vertices + result.point_forces.size());
+			sol.x.head(num_vertices) = result.face_forces;
+			sol.x.tail(result.point_forces.size()) = result.point_forces;
+			// Utilization: the largest friction load over friction limit among
+			// the clutch's contact points. The solver does not resolve limits
+			// below OverloadTolerance mu F_ref, as at a separated wall; they
+			// count as that much.
+			double mu = thresholds.FrictionCoefficient;
+			double limit_floor =
+			    mu * thresholds.PreloadedForce * OverloadTolerance;
+			sol.utilization.setZero(sys.num_clutches_);
+			for (int k = 0; k < sys.num_clutches_; ++k) {
+				for (int f = geometry.clutch_point_offsets[k];
+				     f < geometry.clutch_point_offsets[k + 1]; ++f) {
+					Vector3d forces = result.point_forces.segment<3>(3 * f);
+					double friction = forces(0);
+					if constexpr (EnableClutchTangentialFriction) {
+						friction += std::abs(forces(2));
+					}
+					double normal = geometry.preload(f);
+					if constexpr (EnableRealisticClutchFriction) {
+						normal += forces(1);
+					}
+					double limit = std::max(mu * normal, limit_floor);
+					sol.utilization(k) =
+					    std::max(sol.utilization(k), friction / limit);
 				}
 			}
 		}

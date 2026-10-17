@@ -53,7 +53,6 @@ target_sources(bricksim_modules PUBLIC
   FILES ${CXX_MODULE_IFACES}
 )
 target_link_libraries(bricksim_modules PUBLIC
-  osqpstatic
   Eigen3::Eigen
   nlohmann_json::nlohmann_json
   isaacsim_sdk
@@ -117,5 +116,6 @@ bricksim_add_test(TestConstraintScheduler tests/TestConstraintScheduler.cpp)
 bricksim_add_test(TestRandomRegularGraphSchedulingPolicy tests/TestRandomRegularGraphSchedulingPolicy.cpp)
 bricksim_add_test(TestPack2d tests/TestPack2d.cpp)
 bricksim_add_test(TestPhysicsGraphAssemblyClosure tests/TestPhysicsGraphAssemblyClosure.cpp)
+bricksim_add_test(TestBreakage tests/TestBreakage.cpp)
 
 bricksim_add_checks(DIRS modules py tools tests)
