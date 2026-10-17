@@ -75,7 +75,8 @@ def configure_breakage_parameters(
         friction_coefficient: Clutch friction coefficient.
         preload_force: Nominal preload of a clutch contact point in newtons.
         unbalanced_fraction_warn: Fraction of the load that no internal force
-            can balance above which a warning is logged.
+            can balance above which a warning is logged. For loads below the
+            component's weight the fraction is relative to the weight.
         debug_dump: Whether to emit native breakage debug dumps.
         breakage_cooldown_time: Time in seconds after a component's topology
             changes during which none of its connections break.

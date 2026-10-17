@@ -27,8 +27,10 @@ constexpr int MaxPreloadIterations = 100;
 constexpr double PreloadRegularization = 1e-9;
 // Lower bound of the rotation scale L0, m
 constexpr double MinRotationScale = 1e-3;
-// Lower bound of the load norm in the unbalanced fraction, N
-constexpr double UnbalancedFractionLoadFloor = 1e-9;
+// The unbalanced fraction is relative to at least the component's weight
+// under this gravity, m/s^2, so that the rounding noise of a vanishing load,
+// as in free fall, does not count as unbalanced.
+constexpr double UnbalancedFractionGravity = 9.81;
 
 using Eigen::ComputeFullU;
 using Eigen::ComputeFullV;
@@ -219,7 +221,8 @@ export struct BreakageParameters {
 	// Nominal preload F_0 of a clutch contact point, N
 	double PreloadForce{3.5};
 	// A warning is logged when the unbalanced load (the net wrench of the
-	// load) exceeds this fraction of the load
+	// load) exceeds this fraction of the load or, for smaller loads, of the
+	// component's weight
 	double UnbalancedFractionWarn{0.1};
 	bool DebugDump{false};
 	// Time after a component's topology changes during which none of its
@@ -535,7 +538,8 @@ export struct BreakageSolution {
 	VectorXd relaxation{};
 	BreakageSolverInfo info{};
 
-	// ||b - b*|| / max(||b||, floor): the unbalanced part of the load
+	// ||b - b*|| / max(||b||, m g), m the component's mass: the unbalanced
+	// part of the load
 	double unbalanced_fraction{};
 	// ||b||; not serialized, a debug dump stores b itself
 	double load_norm{};
@@ -988,7 +992,7 @@ export class BreakageChecker {
 		sol.info = result.info;
 		sol.unbalanced_fraction =
 		    result.unbalanced_load.norm() /
-		    std::max(b.norm(), UnbalancedFractionLoadFloor);
+		    std::max(b.norm(), sys.total_mass_ * UnbalancedFractionGravity);
 
 		if (sol.info.converged) {
 			sol.relaxation = std::move(result.relaxation);

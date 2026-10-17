@@ -213,7 +213,8 @@ class BreakageSolutionDump(TypedDict):
     its stud part, F_r being the change of the normal force from the preload;
     all in N. ``relaxation`` is the relaxation of each clutch in units of
     ``friction_coefficient * preload_force``; ``unbalanced_fraction`` is the
-    norm of the load's net-wrench part relative to the load norm.
+    norm of the load's net-wrench part relative to the larger of the load norm
+    and the component's weight.
     """
 
     face_forces: LoadedMatrix

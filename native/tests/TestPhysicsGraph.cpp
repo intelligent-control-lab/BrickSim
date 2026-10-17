@@ -433,6 +433,19 @@ static void test_disabled_breakage_keeps_previous_state() {
 	assert(last_solve(fx).load_norm < 1e-3 * weight);
 }
 
+// In free fall the load is rounding noise of up to 5e-9 N, at times entirely
+// a net wrench. Relative to the component's weight (0.042 N) it stays far
+// below the warning level; relative to the load itself it reached 1.
+static void test_free_fall_unbalanced_fraction() {
+	PhysicsGraphFixture fx;
+	detach_lower_boxes(fx);
+	for (int step = 0; step < 3; ++step) {
+		simulate_step(fx);
+		assert(last_solve(fx).unbalanced_fraction <
+		       fx.graph.breakage_checker().parameters.UnbalancedFractionWarn);
+	}
+}
+
 // Verify that topology hooks wire up constraints and adjacency correctly.
 static void test_topology_and_constraints() {
 	PhysicsGraphFixture fx;
@@ -1060,6 +1073,7 @@ int main() {
 	test_bind_unbind_scene();
 	test_step_profiling();
 	test_step_profiling_breakage_solves();
+	test_free_fall_unbalanced_fraction();
 	test_disabled_breakage_keeps_previous_state();
 	test_contact_model_change_reaches_existing_assembly();
 	test_topology_and_constraints();

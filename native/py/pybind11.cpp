@@ -588,7 +588,8 @@ Attributes:
     friction_coefficient: Clutch friction coefficient (mu).
     preload_force: Nominal preload of a clutch contact point in newtons (F_0).
     unbalanced_fraction_warn: Fraction of the load that no internal force can
-        balance above which a warning is logged.
+        balance above which a warning is logged. For loads below the
+        component's weight the fraction is relative to the weight.
     debug_dump: Whether native breakage debug dumps are emitted.
     breakage_cooldown_time: Time in seconds after a component's topology
         changes during which none of its connections break.)doc")
@@ -830,7 +831,8 @@ Attributes:
         slides, friction limits and preload.
     load_norm: Euclidean norm of the solver load vector.
     unbalanced_fraction: Norm of the load's net-wrench part, which no internal
-        force can balance, relative to the load norm.
+        force can balance, relative to the larger of the load norm and the
+        component's weight.
     max_relaxation: Largest clutch relaxation in units of friction coefficient
         times nominal preload; zero unless converged.
     max_utilization: Largest clutch utilization; zero unless converged.
