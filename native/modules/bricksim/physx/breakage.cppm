@@ -142,7 +142,7 @@ Vector3d so3_log_from_unit_quat(Quaterniond q) {
 }
 
 // Inverse of the Jacobian corresponding to your report's convention:
-// J(φ) = I + (1-cosθ)/θ^2 [φ]x + (θ-sinθ)/θ^3 [φ]x^2   (this is the "right Jacobian" in many texts)
+// J(φ) = I + (1-cosθ)/θ^2 [φ]x + (θ-sinθ)/θ^3 [φ]x^2   (the left Jacobian in Barfoot's and Solà's convention)
 Matrix3d so3_jacobian_inv(const Vector3d &phi) {
 	// J^{-1} branch threshold on theta = ||phi||
 	constexpr double kSmallTheta = 1e-4;
