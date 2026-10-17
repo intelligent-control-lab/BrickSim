@@ -190,12 +190,12 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 	explicit PhysicsGraph(const MetricSystem &metrics, physx::PxPhysics *px,
 	                      Hooks *hooks = nullptr,
 	                      AssemblyThresholds assembly_thresholds = {},
-	                      BreakageThresholds breakage_thresholds = {},
+	                      BreakageParameters breakage_parameters = {},
 	                      bool collect_assembly_debug_info = true)
 	    : metrics_{metrics}, px_{px}, hooks_{hooks},
 	      collect_assembly_debug_info_{collect_assembly_debug_info},
 	      topology_{}, assembly_checker_{assembly_thresholds},
-	      breakage_checker_{breakage_thresholds},
+	      breakage_checker_{breakage_parameters},
 	      breakage_monitor_{metrics_, component_index_, breakage_checker_},
 	      constraint_scheduler_{
 	          std::bind_front(&PhysicsGraph::create_constraint, this),

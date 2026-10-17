@@ -46,18 +46,18 @@ export class LegoRuntime {
 		}
 	}
 
-	BreakageThresholds get_breakage_thresholds() const {
+	BreakageParameters get_breakage_parameters() const {
 		if (world_) {
-			return world_->get_breakage_thresholds();
+			return world_->get_breakage_parameters();
 		} else {
-			return cfg_.breakage_thresholds;
+			return cfg_.breakage_parameters;
 		}
 	}
 
-	void set_breakage_thresholds(const BreakageThresholds &thresholds) {
-		cfg_.breakage_thresholds = thresholds;
+	void set_breakage_parameters(const BreakageParameters &parameters) {
+		cfg_.breakage_parameters = parameters;
 		if (world_) {
-			world_->set_breakage_thresholds(thresholds);
+			world_->set_breakage_parameters(parameters);
 		}
 	}
 

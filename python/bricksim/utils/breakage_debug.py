@@ -7,18 +7,17 @@ from typing import NotRequired, TypeAlias, TypedDict
 from .matrix_loader import LoadedMatrix, MatrixJson, load_matrix
 
 
-class BreakageThresholdsDump(TypedDict):
-    """Breakage thresholds written by ``BreakageThresholds::to_json``."""
+class BreakageParametersDump(TypedDict):
+    """Breakage model parameters written by ``BreakageParameters::to_json``."""
 
     enabled: bool
-    contact_regularization: float
+    face_compliance: float
     clutch_axial_compliance: float
     clutch_radial_compliance: float
     clutch_tangential_compliance: float
     friction_coefficient: float
-    preloaded_force: float
-    slack_fraction_warn: float
-    slack_fraction_b_floor: float
+    preload_force: float
+    unbalanced_fraction_warn: float
     debug_dump: bool
     breakage_cooldown_time: float
 
@@ -27,27 +26,26 @@ class BreakageSolverInfoDump(TypedDict):
     """Breakage solver info written by ``BreakageSolverInfo::to_json``.
 
     The solver ran ``passes`` Newton solves with the normal forces in the
-    friction limits frozen; ``radial_converged`` tells whether the normal force
-    of the slipping contact points stopped changing, by at most
-    ``radial_change`` (in units of ``preloaded_force``). ``residual`` is the
-    largest equilibrium residual at the end. ``relaxation_iterations`` counts
+    friction limits frozen; ``normal_force_converged`` tells whether the normal
+    force of the slipping contact points stopped changing, by at most
+    ``normal_force_change`` (in units of ``preload_force``). ``residual`` is
+    the largest equilibrium residual at the end. ``active_set_solves`` counts
     the active sets whose limit (the exact minimal relaxation) was computed,
-    ``relaxation_converged`` tells whether every pass's relaxation was
-    certified minimal, and ``relaxation_residual`` is the largest relative
-    violation of the optimality conditions; dumps of the merged-penalty solver
-    lack these three.
+    ``relaxation_certified`` tells whether every pass's relaxation was
+    certified minimal, and ``certificate_violation`` is the largest relative
+    violation of the optimality conditions.
     """
 
     converged: bool
     passes: int
-    radial_converged: bool
-    radial_change: float
+    normal_force_converged: bool
+    normal_force_change: float
     newton_iterations: int
     line_search_evaluations: int
     residual: float
-    relaxation_iterations: NotRequired[int]
-    relaxation_converged: NotRequired[bool]
-    relaxation_residual: NotRequired[float]
+    active_set_solves: int
+    relaxation_certified: bool
+    certificate_violation: float
 
 
 class BreakageSolverStateJson(TypedDict):
@@ -55,28 +53,25 @@ class BreakageSolverStateJson(TypedDict):
 
     has_state: bool
     q: MatrixJson
-    slack: MatrixJson
 
 
 class BreakageSolverStateDump(TypedDict):
-    """Decoded solver state: micro-displacements ``q`` (6 per part) and ``slack``."""
+    """Decoded solver state: micro-displacements ``q`` (6 per part)."""
 
     has_state: bool
     q: LoadedMatrix
-    slack: LoadedMatrix
 
 
 class BreakageContactModelDump(TypedDict):
     """Contact laws written in ``BreakageSystem::to_json``."""
 
     friction_coefficient: float
-    preloaded_force: float
+    preload_force: float
     axial_compliance: float
     radial_compliance: float
     tangential_compliance: float
     face_compliance: float
     coulomb: bool
-    circumferential: bool
 
 
 class BreakageGeometryJson(TypedDict):
@@ -202,21 +197,31 @@ class BreakageStateDump(TypedDict):
 class BreakageSolutionJson(TypedDict):
     """Raw solution block written by ``BreakageSolution::to_json``."""
 
-    x: MatrixJson
+    face_forces: MatrixJson
+    point_forces: MatrixJson
     utilization: MatrixJson
-    overload: MatrixJson
+    relaxation: MatrixJson
     info: BreakageSolverInfoDump
-    slack_fraction: float
+    unbalanced_fraction: float
 
 
 class BreakageSolutionDump(TypedDict):
-    """Decoded solution block written by ``BreakageSolution::to_json``."""
+    """Decoded solution block written by ``BreakageSolution::to_json``.
 
-    x: LoadedMatrix
+    ``face_forces`` holds the compressive force at each face vertex and
+    ``point_forces`` the forces (F_a, F_r, F_t) of each clutch contact point on
+    its stud part, F_r being the change of the normal force from the preload;
+    all in N. ``relaxation`` is the relaxation of each clutch in units of
+    ``friction_coefficient * preload_force``; ``unbalanced_fraction`` is the
+    norm of the load's net-wrench part relative to the load norm.
+    """
+
+    face_forces: LoadedMatrix
+    point_forces: LoadedMatrix
     utilization: LoadedMatrix
-    overload: LoadedMatrix
+    relaxation: LoadedMatrix
     info: BreakageSolverInfoDump
-    slack_fraction: float
+    unbalanced_fraction: float
 
 
 class BreakageDebugJson(TypedDict):
@@ -226,7 +231,7 @@ class BreakageDebugJson(TypedDict):
     native/modules/bricksim/physx/breakage_solver.cppm.
     """
 
-    thresholds: BreakageThresholdsDump
+    parameters: BreakageParametersDump
     system: BreakageSystemJson
     input: BreakageInputJson
     state: BreakageStateJson
@@ -238,7 +243,7 @@ class BreakageDebugJson(TypedDict):
 class BreakageDebugDump(TypedDict):
     """Decoded debug dump written by ``BreakageDebugDump::to_json``."""
 
-    thresholds: BreakageThresholdsDump
+    parameters: BreakageParametersDump
     system: BreakageSystemDump
     input: BreakageInputDump
     state: BreakageStateDump
@@ -254,7 +259,6 @@ def _decode_solver_state(state: BreakageSolverStateJson) -> BreakageSolverStateD
     return {
         "has_state": state["has_state"],
         "q": load_matrix(state["q"]),
-        "slack": load_matrix(state["slack"]),
     }
 
 
@@ -315,17 +319,18 @@ def _decode_state(state: BreakageStateJson) -> BreakageStateDump:
 
 def _decode_solution(solution: BreakageSolutionJson) -> BreakageSolutionDump:
     return {
-        "x": load_matrix(solution["x"]),
+        "face_forces": load_matrix(solution["face_forces"]),
+        "point_forces": load_matrix(solution["point_forces"]),
         "utilization": load_matrix(solution["utilization"]),
-        "overload": load_matrix(solution["overload"]),
+        "relaxation": load_matrix(solution["relaxation"]),
         "info": solution["info"],
-        "slack_fraction": solution["slack_fraction"],
+        "unbalanced_fraction": solution["unbalanced_fraction"],
     }
 
 
 def _decode_dump(dump: BreakageDebugJson) -> BreakageDebugDump:
     decoded: BreakageDebugDump = {
-        "thresholds": dump["thresholds"],
+        "parameters": dump["parameters"],
         "system": _decode_system(dump["system"]),
         "input": _decode_input(dump["input"]),
         "state": _decode_state(dump["state"]),

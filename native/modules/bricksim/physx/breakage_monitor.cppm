@@ -202,7 +202,7 @@ export class PhysicsBreakageMonitor {
 			BreakageInput in =
 			    prepare_breakage_input<BreakageInput>(view, cc_data);
 			BreakageSolution sol = checker_.solve(sys, in, state);
-			if (!checker_.thresholds.Enabled) {
+			if (!checker_.parameters.Enabled) {
 				continue;
 			}
 			BreakageSolveRecord &record =
@@ -211,13 +211,13 @@ export class PhysicsBreakageMonitor {
 			        .num_clutches = sys.num_clutches(),
 			        .info = sol.info,
 			        .load_norm = sol.load_norm,
-			        .slack_fraction = sol.slack_fraction,
+			        .unbalanced_fraction = sol.unbalanced_fraction,
 			        .elapsed = std::chrono::steady_clock::now() - t0,
 			    });
 			if (!sol.info.converged) {
 				continue;
 			}
-			record.max_overload = sol.overload.maxCoeff();
+			record.max_relaxation = sol.relaxation.maxCoeff();
 			record.max_utilization = sol.utilization.maxCoeff();
 			for (int i = 0; i < sol.utilization.size(); ++i) {
 				ConnSegId csid = sys.clutch_ids()[i];
@@ -225,7 +225,7 @@ export class PhysicsBreakageMonitor {
 				csw.set_utilization(sol.utilization(i));
 			}
 			int break_cooldown_timesteps =
-			    std::round(checker_.thresholds.BreakageCooldownTime / in.dt);
+			    std::round(checker_.parameters.BreakageCooldownTime / in.dt);
 			if (sim_time < cc_data.updated_at + break_cooldown_timesteps) {
 				record.cooling_down = true;
 				continue;

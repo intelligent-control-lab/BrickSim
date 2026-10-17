@@ -20,7 +20,7 @@ export struct LegoConfig {
 	bool warn_divergence{false};
 	AlignPolicy align_policy{AlignPolicy::MoveHoleComponent};
 	AssemblyThresholds assembly_thresholds{};
-	BreakageThresholds breakage_thresholds{
+	BreakageParameters breakage_parameters{
 	    .Enabled = false, // disable now because it's still experimental
 	};
 	std::string breakage_debug_dump_dir{};
@@ -174,18 +174,18 @@ class LegoWorld<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		}
 	}
 
-	BreakageThresholds get_breakage_thresholds() const {
+	BreakageParameters get_breakage_parameters() const {
 		if (physics_graph_) {
-			return physics_graph_->breakage_checker().thresholds;
+			return physics_graph_->breakage_checker().parameters;
 		} else {
-			return cfg_.breakage_thresholds;
+			return cfg_.breakage_parameters;
 		}
 	}
 
-	void set_breakage_thresholds(const BreakageThresholds &thresholds) {
-		cfg_.breakage_thresholds = thresholds;
+	void set_breakage_parameters(const BreakageParameters &parameters) {
+		cfg_.breakage_parameters = parameters;
 		if (physics_graph_) {
-			physics_graph_->breakage_checker().thresholds = thresholds;
+			physics_graph_->breakage_checker().parameters = parameters;
 		}
 	}
 
@@ -229,7 +229,7 @@ class LegoWorld<type_list<Ps...>, type_list<PAs...>, type_list<PPs...>> {
 		px_scene_ = new_scene;
 		physics_graph_ = std::make_unique<PhysicsGraph>(
 		    MetricSystem(stage_), &new_scene->getPhysics(), nullptr,
-		    cfg_.assembly_thresholds, cfg_.breakage_thresholds);
+		    cfg_.assembly_thresholds, cfg_.breakage_parameters);
 		physics_graph_->breakage_checker().set_debug_dump_dir(
 		    cfg_.breakage_debug_dump_dir);
 		bool physics_graph_bound = physics_graph_->bind_physx_scene(px_scene_);

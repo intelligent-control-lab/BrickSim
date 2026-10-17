@@ -148,24 +148,23 @@ def set_assembly_thresholds(thresholds: AssemblyThresholds) -> None: ...
 
 def get_assembly_thresholds() -> AssemblyThresholds: ...
 
-class BreakageThresholds:
+class BreakageParameters:
     def __init__(self) -> None: ...
     def __repr__(self) -> str: ...
     enabled: bool
-    contact_regularization: float
+    face_compliance: float
     clutch_axial_compliance: float
     clutch_radial_compliance: float
     clutch_tangential_compliance: float
     friction_coefficient: float
-    preloaded_force: float
-    slack_fraction_warn: float
-    slack_fraction_b_floor: float
+    preload_force: float
+    unbalanced_fraction_warn: float
     debug_dump: bool
     breakage_cooldown_time: float
 
-def set_breakage_thresholds(thresholds: BreakageThresholds) -> None: ...
+def set_breakage_parameters(parameters: BreakageParameters) -> None: ...
 
-def get_breakage_thresholds() -> BreakageThresholds: ...
+def get_breakage_parameters() -> BreakageParameters: ...
 
 class ConnectionInfo:
     def __repr__(self) -> str: ...
@@ -228,17 +227,17 @@ class BreakageSolveRecord:
     num_clutches: int
     converged: bool
     passes: int
-    radial_converged: bool
-    radial_change: float
+    normal_force_converged: bool
+    normal_force_change: float
     newton_iterations: int
     line_search_evaluations: int
     residual: float
-    relaxation_iterations: int
-    relaxation_converged: bool
-    relaxation_residual: float
+    active_set_solves: int
+    relaxation_certified: bool
+    certificate_violation: float
     load_norm: float
-    slack_fraction: float
-    max_overload: float
+    unbalanced_fraction: float
+    max_relaxation: float
     max_utilization: float
     cooling_down: bool
     num_breaks: int

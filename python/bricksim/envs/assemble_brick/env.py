@@ -48,7 +48,7 @@ from bricksim.assets.sensors.realsense_d435 import (
 from bricksim.mdp.brick_part import BrickPartCfg
 from bricksim.mdp.connection_thresholds import (
     configure_assembly_thresholds,
-    configure_breakage_thresholds,
+    configure_breakage_parameters,
 )
 from bricksim.mdp.events import (
     reset_bricksim_managed,
@@ -486,7 +486,7 @@ class AssembleBrickBaseEnvCfg(ManagerBasedRLEnvCfg):
     def __post_init__(self):
         """Finalize simulation, viewer, and gripper task settings."""
         configure_assembly_thresholds(enabled=True)
-        configure_breakage_thresholds(enabled=False)
+        configure_breakage_parameters(enabled=False)
         self.sim.device = "cpu"
         self.sim.use_fabric = False
         self.decimation = 6

@@ -19,11 +19,11 @@ from bricksim.colors import parse_color
 from bricksim.core import (
     allocate_brick_part,
     AssemblyThresholds,
-    BreakageThresholds,
+    BreakageParameters,
     create_connection,
-    get_breakage_thresholds,
+    get_breakage_parameters,
     set_assembly_thresholds,
-    set_breakage_thresholds,
+    set_breakage_parameters,
 )
 
 LEADER_PORT = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5AAF288330-if00" #### ---- CHANGE THIS TO YOUR SERIAL PORT ---- ####
@@ -166,10 +166,10 @@ async def main():
     assembly_thr.position_tolerance = 0.002
     set_assembly_thresholds(assembly_thr)
 
-    # Set breakage thresholds
-    breakage_thr = get_breakage_thresholds()
-    breakage_thr.enabled = False
-    set_breakage_thresholds(breakage_thr)
+    # Disable breakage
+    breakage_parameters = get_breakage_parameters()
+    breakage_parameters.enabled = False
+    set_breakage_parameters(breakage_parameters)
 
     # Spawn some lego
     base_plate = allocate_brick_part(

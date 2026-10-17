@@ -321,7 +321,7 @@ static void test_bind_unbind_scene() {
 // Profiling is published only after a complete pre/simulate/post lifecycle.
 static void test_step_profiling() {
 	PhysicsGraphFixture fx;
-	fx.graph.breakage_checker().thresholds.Enabled = false;
+	fx.graph.breakage_checker().parameters.Enabled = false;
 
 	assert(!fx.graph.last_step_profiling().has_value());
 
@@ -341,7 +341,7 @@ static void test_step_profiling() {
 // Each component with breakage state records its solve in the step profile.
 static void test_step_profiling_breakage_solves() {
 	PhysicsGraphFixture fx;
-	fx.graph.breakage_checker().thresholds.Enabled = true;
+	fx.graph.breakage_checker().parameters.Enabled = true;
 
 	fx.graph.do_pre_step();
 	fx.env.scene->simulate(1.0f / 60.0f);
@@ -936,12 +936,12 @@ static void test_removal_writeback_binds_retried_usd_connection() {
 	                       stud_shape_b);
 
 	{
-		BreakageThresholds thresholds;
-		thresholds.Enabled = false;
-		thresholds.BreakageCooldownTime = 0.0;
-		thresholds.PreloadedForce = 0.1;
+		BreakageParameters parameters;
+		parameters.Enabled = false;
+		parameters.BreakageCooldownTime = 0.0;
+		parameters.PreloadForce = 0.1;
 		TestBridge::PhysicsGraph physics_graph{
-		    MetricSystem{stage}, env.physics, nullptr, {}, thresholds};
+		    MetricSystem{stage}, env.physics, nullptr, {}, parameters};
 		assert(physics_graph.bind_physx_scene(env.scene));
 		{
 			TestBridge bridge{&physics_graph, &usd_graph, &omni_px.api};
@@ -953,7 +953,7 @@ static void test_removal_writeback_binds_retried_usd_connection() {
 			physics_graph.do_post_step();
 			assert(bridge.get_disassembled_connections().empty());
 
-			physics_graph.breakage_checker().thresholds.Enabled = true;
+			physics_graph.breakage_checker().parameters.Enabled = true;
 			physics_graph.do_pre_step();
 			actor_b->setGlobalPose(
 			    physx::PxTransform{physx::PxVec3{10.0f, 0.0f, 0.0f}});

@@ -45,8 +45,8 @@ struct DSU {
 	}
 };
 
-constexpr bool contractible(double overload) {
-	return overload <= OverloadTolerance;
+constexpr bool contractible(double relaxation) {
+	return relaxation <= OverloadTolerance;
 }
 
 struct SuperEdge {
@@ -79,8 +79,8 @@ ContractedGraph contract_graph(const TopologyViewCapability auto &view,
 	};
 	DSU dsu(sys.num_parts());
 	for (int i = 0; i < sys.num_clutches(); ++i) {
-		double overload = sol.overload(i);
-		if (!contractible(overload)) {
+		double relaxation = sol.relaxation(i);
+		if (!contractible(relaxation)) {
 			continue;
 		}
 		ConnSegId csid = sys.clutch_ids()[i];
@@ -100,8 +100,8 @@ ContractedGraph contract_graph(const TopologyViewCapability auto &view,
 	std::unordered_map<SuperEdgeKey, SuperEdge> edges;
 	double global_max_relaxation = -1.0;
 	for (int i = 0; i < sys.num_clutches(); ++i) {
-		double overload = sol.overload(i);
-		if (contractible(overload)) {
+		double relaxation = sol.relaxation(i);
+		if (contractible(relaxation)) {
 			continue;
 		}
 		ConnSegId csid = sys.clutch_ids()[i];
@@ -116,8 +116,8 @@ ContractedGraph contract_graph(const TopologyViewCapability auto &view,
 		    edges.try_emplace(key, SuperEdge{.u = key.first, .v = key.second});
 		SuperEdge &edge = it->second;
 		edge.cap++;
-		edge.max_relaxation = std::max(edge.max_relaxation, overload);
-		global_max_relaxation = std::max(global_max_relaxation, overload);
+		edge.max_relaxation = std::max(edge.max_relaxation, relaxation);
+		global_max_relaxation = std::max(global_max_relaxation, relaxation);
 		edge.conns.push_back(csid);
 	}
 	ContractedGraph cg;

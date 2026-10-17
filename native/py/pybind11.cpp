@@ -568,61 +568,64 @@ Args:
 Returns:
     A copy of the current threshold values.)doc");
 
-	pybind11::class_<BreakageThresholds>(m, "BreakageThresholds",
-	                                     R"doc(Breakage-detection thresholds.
+	pybind11::class_<BreakageParameters>(m, "BreakageParameters",
+	                                     R"doc(Breakage model parameters.
 
-Instances are mutable value objects. Call ``set_breakage_thresholds`` to apply
+Instances are mutable value objects. Call ``set_breakage_parameters`` to apply
 modified values to the process configuration and any active physics graph.
+
+Compliances are inverse contact stiffnesses in metres per newton. Only their
+ratios change contact forces, relaxations and break decisions.
 
 Attributes:
     enabled: Whether breakage detection is enabled.
-    contact_regularization: Contact regularization scalar.
-    clutch_axial_compliance: Axial clutch compliance scalar.
-    clutch_radial_compliance: Radial clutch compliance scalar.
-    clutch_tangential_compliance: Tangential clutch compliance scalar.
-    friction_coefficient: Effective clutch friction coefficient.
-    preloaded_force: Nominal clutch preload in newtons.
-    slack_fraction_warn: Warning threshold for the solver slack fraction.
-    slack_fraction_b_floor: Lower bound used to normalize solver slack.
+    face_compliance: Compliance of the face contact vertices (w_c).
+    clutch_axial_compliance: Axial compliance of a clutch contact point (w_a).
+    clutch_radial_compliance: Radial compliance of a clutch contact point
+        (w_r).
+    clutch_tangential_compliance: Tangential compliance of a clutch contact
+        point (w_t).
+    friction_coefficient: Clutch friction coefficient (mu).
+    preload_force: Nominal preload of a clutch contact point in newtons (F_0).
+    unbalanced_fraction_warn: Fraction of the load that no internal force can
+        balance above which a warning is logged.
     debug_dump: Whether native breakage debug dumps are emitted.
-    breakage_cooldown_time: Cooldown after topology changes in seconds.)doc")
+    breakage_cooldown_time: Time in seconds after a component's topology
+        changes during which none of its connections break.)doc")
 	    .def(pybind11::init<>())
-	    .def_readwrite("enabled", &BreakageThresholds::Enabled)
-	    .def_readwrite("contact_regularization",
-	                   &BreakageThresholds::ContactRegularization)
+	    .def_readwrite("enabled", &BreakageParameters::Enabled)
+	    .def_readwrite("face_compliance", &BreakageParameters::FaceCompliance)
 	    .def_readwrite("clutch_axial_compliance",
-	                   &BreakageThresholds::ClutchAxialCompliance)
+	                   &BreakageParameters::ClutchAxialCompliance)
 	    .def_readwrite("clutch_radial_compliance",
-	                   &BreakageThresholds::ClutchRadialCompliance)
+	                   &BreakageParameters::ClutchRadialCompliance)
 	    .def_readwrite("clutch_tangential_compliance",
-	                   &BreakageThresholds::ClutchTangentialCompliance)
+	                   &BreakageParameters::ClutchTangentialCompliance)
 	    .def_readwrite("friction_coefficient",
-	                   &BreakageThresholds::FrictionCoefficient)
-	    .def_readwrite("preloaded_force", &BreakageThresholds::PreloadedForce)
-	    .def_readwrite("slack_fraction_warn",
-	                   &BreakageThresholds::SlackFractionWarn)
-	    .def_readwrite("slack_fraction_b_floor",
-	                   &BreakageThresholds::SlackFractionBFloor)
-	    .def_readwrite("debug_dump", &BreakageThresholds::DebugDump)
+	                   &BreakageParameters::FrictionCoefficient)
+	    .def_readwrite("preload_force", &BreakageParameters::PreloadForce)
+	    .def_readwrite("unbalanced_fraction_warn",
+	                   &BreakageParameters::UnbalancedFractionWarn)
+	    .def_readwrite("debug_dump", &BreakageParameters::DebugDump)
 	    .def_readwrite("breakage_cooldown_time",
-	                   &BreakageThresholds::BreakageCooldownTime)
-	    .def("__repr__", &repr_breakage_thresholds);
+	                   &BreakageParameters::BreakageCooldownTime)
+	    .def("__repr__", &repr_breakage_parameters);
 
-	m.def("set_breakage_thresholds", &set_breakage_thresholds,
-	      pybind11::arg("thresholds"),
-	      R"doc(Set the process-wide breakage-detection thresholds.
+	m.def("set_breakage_parameters", &set_breakage_parameters,
+	      pybind11::arg("parameters"),
+	      R"doc(Set the process-wide breakage model parameters.
 
 The values are also applied immediately to the active physics graph, if one
 exists.
 
 Args:
-    thresholds: Threshold values to copy into the runtime configuration.)doc");
+    parameters: Parameter values to copy into the runtime configuration.)doc");
 
-	m.def("get_breakage_thresholds", &get_breakage_thresholds,
-	      R"doc(Get the current process-wide breakage-detection thresholds.
+	m.def("get_breakage_parameters", &get_breakage_parameters,
+	      R"doc(Get the current process-wide breakage model parameters.
 
 Returns:
-    A copy of the current threshold values.)doc");
+    A copy of the current parameter values.)doc");
 
 	pybind11::class_<ConnectionInfo>(
 	    m, "ConnectionInfo",
@@ -808,26 +811,26 @@ Attributes:
     converged: Whether every Newton solve reached its tolerance. A solve that
         did not converge yields no utilization and breaks nothing.
     passes: Newton solves with frozen friction-limit normal forces.
-    radial_converged: Whether the last pass left the normal forces of
+    normal_force_converged: Whether the last pass left the normal forces of
         slipping contact points unchanged.
-    radial_change: Largest normal-force change of a slipping contact point in
-        the last pass, in units of the preload.
+    normal_force_change: Largest normal-force change of a slipping contact
+        point in the last pass, in units of the nominal preload.
     newton_iterations: Newton iterations summed over the passes.
     line_search_evaluations: Line-search evaluations summed over the passes.
     residual: Largest final equilibrium-gradient component.
-    relaxation_iterations: Active sets whose limit (the exact minimal
+    active_set_solves: Active sets whose limit (the exact minimal
         relaxation) was computed, summed over the passes; zero when no
         contact point slipped.
-    relaxation_converged: Whether every pass's relaxation was certified
+    relaxation_certified: Whether every pass's relaxation was certified
         minimal; otherwise a pass kept the merged penalty solution.
-    relaxation_residual: Largest violation of the optimality conditions of
+    certificate_violation: Largest violation of the optimality conditions of
         an accepted limit (or of the best rejected one), relative to the
         slides, friction limits and preload.
     load_norm: Euclidean norm of the solver load vector.
-    slack_fraction: Norm of the load's net-wrench part relative to
-        ``max(load_norm, slack_fraction_b_floor)``.
-    max_overload: Largest clutch relaxation in units of friction coefficient
-        times preload; zero unless converged.
+    unbalanced_fraction: Norm of the load's net-wrench part, which no internal
+        force can balance, relative to the load norm.
+    max_relaxation: Largest clutch relaxation in units of friction coefficient
+        times nominal preload; zero unless converged.
     max_utilization: Largest clutch utilization; zero unless converged.
     cooling_down: Whether the component was in its breakage cooldown.
     num_breaks: Connections selected to break.
@@ -841,13 +844,13 @@ Attributes:
 	    .def_property_readonly(
 	        "passes",
 	        [](const BreakageSolveRecord &r) -> int { return r.info.passes; })
-	    .def_property_readonly("radial_converged",
+	    .def_property_readonly("normal_force_converged",
 	                           [](const BreakageSolveRecord &r) -> bool {
-		                           return r.info.radial_converged;
+		                           return r.info.normal_force_converged;
 	                           })
-	    .def_property_readonly("radial_change",
+	    .def_property_readonly("normal_force_change",
 	                           [](const BreakageSolveRecord &r) -> double {
-		                           return r.info.radial_change;
+		                           return r.info.normal_force_change;
 	                           })
 	    .def_property_readonly("newton_iterations",
 	                           [](const BreakageSolveRecord &r) -> int {
@@ -861,21 +864,22 @@ Attributes:
 	                           [](const BreakageSolveRecord &r) -> double {
 		                           return r.info.residual;
 	                           })
-	    .def_property_readonly("relaxation_iterations",
+	    .def_property_readonly("active_set_solves",
 	                           [](const BreakageSolveRecord &r) -> int {
-		                           return r.info.relaxation_iterations;
+		                           return r.info.active_set_solves;
 	                           })
-	    .def_property_readonly("relaxation_converged",
+	    .def_property_readonly("relaxation_certified",
 	                           [](const BreakageSolveRecord &r) -> bool {
-		                           return r.info.relaxation_converged;
+		                           return r.info.relaxation_certified;
 	                           })
-	    .def_property_readonly("relaxation_residual",
+	    .def_property_readonly("certificate_violation",
 	                           [](const BreakageSolveRecord &r) -> double {
-		                           return r.info.relaxation_residual;
+		                           return r.info.certificate_violation;
 	                           })
 	    .def_readonly("load_norm", &BreakageSolveRecord::load_norm)
-	    .def_readonly("slack_fraction", &BreakageSolveRecord::slack_fraction)
-	    .def_readonly("max_overload", &BreakageSolveRecord::max_overload)
+	    .def_readonly("unbalanced_fraction",
+	                  &BreakageSolveRecord::unbalanced_fraction)
+	    .def_readonly("max_relaxation", &BreakageSolveRecord::max_relaxation)
 	    .def_readonly("max_utilization", &BreakageSolveRecord::max_utilization)
 	    .def_readonly("cooling_down", &BreakageSolveRecord::cooling_down)
 	    .def_readonly("num_breaks", &BreakageSolveRecord::num_breaks)

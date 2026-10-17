@@ -75,8 +75,8 @@ int main(int argc, char **argv) {
 	         total_cc_count, cc_rep.size());
 
 	BreakageChecker checker;
-	BreakageThresholds &thr = checker.thresholds;
-	auto thr_env = [](const std::string &env_name, double &val) {
+	BreakageParameters &parameters = checker.parameters;
+	auto parameter_env = [](const std::string &env_name, double &val) {
 		const char *env_val = std::getenv(env_name.c_str());
 		if (env_val) {
 			try {
@@ -88,15 +88,18 @@ int main(int argc, char **argv) {
 			}
 		}
 	};
-	thr_env("BREAKAGE_CONTACT_REGULARIZATION", thr.ContactRegularization);
-	thr_env("BREAKAGE_CLUTCH_AXIAL_COMPLIANCE", thr.ClutchAxialCompliance);
-	thr_env("BREAKAGE_CLUTCH_RADIAL_COMPLIANCE", thr.ClutchRadialCompliance);
-	thr_env("BREAKAGE_CLUTCH_TANGENTIAL_COMPLIANCE",
-	        thr.ClutchTangentialCompliance);
-	thr_env("BREAKAGE_FRICTION_COEFFICIENT", thr.FrictionCoefficient);
-	thr_env("BREAKAGE_PRELOADED_FORCE", thr.PreloadedForce);
-	thr_env("BREAKAGE_SLACK_FRACTION_WARN", thr.SlackFractionWarn);
-	thr_env("BREAKAGE_SLACK_FRACTION_B_FLOOR", thr.SlackFractionBFloor);
+	parameter_env("BREAKAGE_FACE_COMPLIANCE", parameters.FaceCompliance);
+	parameter_env("BREAKAGE_CLUTCH_AXIAL_COMPLIANCE",
+	              parameters.ClutchAxialCompliance);
+	parameter_env("BREAKAGE_CLUTCH_RADIAL_COMPLIANCE",
+	              parameters.ClutchRadialCompliance);
+	parameter_env("BREAKAGE_CLUTCH_TANGENTIAL_COMPLIANCE",
+	              parameters.ClutchTangentialCompliance);
+	parameter_env("BREAKAGE_FRICTION_COEFFICIENT",
+	              parameters.FrictionCoefficient);
+	parameter_env("BREAKAGE_PRELOAD_FORCE", parameters.PreloadForce);
+	parameter_env("BREAKAGE_UNBALANCED_FRACTION_WARN",
+	              parameters.UnbalancedFractionWarn);
 
 	BreakageSystem sys = checker.build_system(topology_view, rep_part);
 	eprintln("System has {} face vertices and {} clutches.",
@@ -173,12 +176,12 @@ int main(int argc, char **argv) {
 	in.H.row(row_root) = -unbalanced_torque * dt;
 
 	BreakageState state = checker.build_initial_state(sys, in);
-	checker.thresholds.DebugDump = true;
+	checker.parameters.DebugDump = true;
 	checker.set_debug_dump_dir(std::filesystem::temp_directory_path().string());
 	BreakageSolution sol = checker.solve(sys, in, state);
-	checker.thresholds.DebugDump = false;
+	checker.parameters.DebugDump = false;
 	eprintln("Solution info: {}", sol.info.to_string());
-	eprintln("slack_fraction: {:.6e}", sol.slack_fraction);
+	eprintln("unbalanced_fraction: {:.6e}", sol.unbalanced_fraction);
 
 	BreakageState state2 = checker.build_initial_state(sys, in);
 	auto t0 = std::chrono::high_resolution_clock::now();
@@ -191,7 +194,7 @@ int main(int argc, char **argv) {
 	bool solved;
 	if (total_cc_count == 1) {
 		solved = sol.info.converged;
-		stable = solved && (sol.overload.array() <= OverloadTolerance).all();
+		stable = solved && (sol.relaxation.array() <= OverloadTolerance).all();
 	} else {
 		stable = false;
 		solved = true;
@@ -202,7 +205,7 @@ int main(int argc, char **argv) {
 	result["solved"] = solved;
 	result["time_s"] = elapsed_s;
 	result["cc_count"] = total_cc_count;
-	result["slack_fraction"] = sol.slack_fraction;
+	result["unbalanced_fraction"] = sol.unbalanced_fraction;
 	result["solution_info"] = sol.info;
 	nlohmann::ordered_json utilizations;
 	if (sol.info.converged) {
@@ -213,14 +216,14 @@ int main(int argc, char **argv) {
 		}
 	}
 	result["clutch_utilizations"] = utilizations;
-	nlohmann::ordered_json overloads;
+	nlohmann::ordered_json relaxations;
 	if (sol.info.converged) {
 		for (int k = 0; k < sys.num_clutches(); ++k) {
 			ConnSegId csid = sys.clutch_ids().at(k);
-			overloads[std::to_string(csid)] = sol.overload(k);
+			relaxations[std::to_string(csid)] = sol.relaxation(k);
 		}
 	}
-	result["clutch_overloads"] = overloads;
+	result["clutch_relaxations"] = relaxations;
 	std::cout << result.dump(2) << std::endl;
 
 	return 0;

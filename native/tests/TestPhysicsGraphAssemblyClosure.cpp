@@ -254,7 +254,7 @@ struct PhysicsGraphScenarioFixture {
 	PhysicsGraphScenarioFixture()
 	    : env{}, metrics{1.0, 1.0, 1.0}, hooks{},
 	      graph(metrics, env.physics, &hooks, {}) {
-		graph.breakage_checker().thresholds.Enabled = false;
+		graph.breakage_checker().parameters.Enabled = false;
 		assert(graph.bind_physx_scene(env.scene));
 	}
 

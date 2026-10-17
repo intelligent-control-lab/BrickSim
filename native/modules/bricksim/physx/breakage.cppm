@@ -15,11 +15,10 @@ import bricksim.vendor;
 
 namespace bricksim {
 
-constexpr bool EnableClutchTangentialFriction = true;
 // Clutch friction limit at each contact point: mu times the current normal
-// force F0 + F_r (Coulomb) when true, mu F0 (Tresca) when false. With the
-// current normal force, the solver repeats its solve with the normal forces
-// frozen at the previous result until they stop changing.
+// force F_0^(f) + F_r (Coulomb) when true, mu F_0^(f) (Tresca) when false.
+// With the current normal force, the solver repeats its solve with the normal
+// forces frozen at the previous result until they stop changing.
 constexpr bool EnableCoulombClutchFriction = true;
 // Iteration limit of the balanced-preload active set (build_system).
 constexpr int MaxPreloadIterations = 100;
@@ -28,6 +27,8 @@ constexpr int MaxPreloadIterations = 100;
 constexpr double PreloadRegularization = 1e-9;
 // Lower bound of the rotation scale L0, m
 constexpr double MinRotationScale = 1e-3;
+// Lower bound of the load norm in the unbalanced fraction, N
+constexpr double UnbalancedFractionLoadFloor = 1e-9;
 
 using Eigen::ComputeFullU;
 using Eigen::ComputeFullV;
@@ -204,51 +205,57 @@ void add_block_triplets(std::vector<Triplet<double>> &out, int row0, int col0,
 	}
 }
 
-export struct BreakageThresholds {
+// Parameters of the breakage model and its runtime. Compliances are inverse
+// contact stiffnesses, m/N; only their ratios change forces, relaxations and
+// verdicts.
+export struct BreakageParameters {
 	bool Enabled{true};
-	double ContactRegularization{0.1};
+	// Compliance w_c of the face contact vertices
+	double FaceCompliance{0.1};
 	double ClutchAxialCompliance{1.0};
 	double ClutchRadialCompliance{1.0};
 	double ClutchTangentialCompliance{1.0};
 	double FrictionCoefficient{0.2};
-	double PreloadedForce{3.5};
-	double SlackFractionWarn{0.1};
-	double SlackFractionBFloor{1e-9};
+	// Nominal preload F_0 of a clutch contact point, N
+	double PreloadForce{3.5};
+	// A warning is logged when the unbalanced load (the net wrench of the
+	// load) exceeds this fraction of the load
+	double UnbalancedFractionWarn{0.1};
 	bool DebugDump{false};
+	// Time after a component's topology changes during which none of its
+	// connections break, s
 	double BreakageCooldownTime{0.05};
 };
 
 export void to_json(nlohmann::ordered_json &j,
-                    const BreakageThresholds &thresholds) {
+                    const BreakageParameters &parameters) {
 	j = {
-	    {"enabled", thresholds.Enabled},
-	    {"contact_regularization", thresholds.ContactRegularization},
-	    {"clutch_axial_compliance", thresholds.ClutchAxialCompliance},
-	    {"clutch_radial_compliance", thresholds.ClutchRadialCompliance},
-	    {"clutch_tangential_compliance", thresholds.ClutchTangentialCompliance},
-	    {"friction_coefficient", thresholds.FrictionCoefficient},
-	    {"preloaded_force", thresholds.PreloadedForce},
-	    {"slack_fraction_warn", thresholds.SlackFractionWarn},
-	    {"slack_fraction_b_floor", thresholds.SlackFractionBFloor},
-	    {"debug_dump", thresholds.DebugDump},
-	    {"breakage_cooldown_time", thresholds.BreakageCooldownTime},
+	    {"enabled", parameters.Enabled},
+	    {"face_compliance", parameters.FaceCompliance},
+	    {"clutch_axial_compliance", parameters.ClutchAxialCompliance},
+	    {"clutch_radial_compliance", parameters.ClutchRadialCompliance},
+	    {"clutch_tangential_compliance", parameters.ClutchTangentialCompliance},
+	    {"friction_coefficient", parameters.FrictionCoefficient},
+	    {"preload_force", parameters.PreloadForce},
+	    {"unbalanced_fraction_warn", parameters.UnbalancedFractionWarn},
+	    {"debug_dump", parameters.DebugDump},
+	    {"breakage_cooldown_time", parameters.BreakageCooldownTime},
 	};
 }
 
 export void from_json(const nlohmann::ordered_json &j,
-                      BreakageThresholds &thresholds) {
-	j.at("enabled").get_to(thresholds.Enabled);
-	j.at("contact_regularization").get_to(thresholds.ContactRegularization);
-	j.at("clutch_axial_compliance").get_to(thresholds.ClutchAxialCompliance);
-	j.at("clutch_radial_compliance").get_to(thresholds.ClutchRadialCompliance);
+                      BreakageParameters &parameters) {
+	j.at("enabled").get_to(parameters.Enabled);
+	j.at("face_compliance").get_to(parameters.FaceCompliance);
+	j.at("clutch_axial_compliance").get_to(parameters.ClutchAxialCompliance);
+	j.at("clutch_radial_compliance").get_to(parameters.ClutchRadialCompliance);
 	j.at("clutch_tangential_compliance")
-	    .get_to(thresholds.ClutchTangentialCompliance);
-	j.at("friction_coefficient").get_to(thresholds.FrictionCoefficient);
-	j.at("preloaded_force").get_to(thresholds.PreloadedForce);
-	j.at("slack_fraction_warn").get_to(thresholds.SlackFractionWarn);
-	j.at("slack_fraction_b_floor").get_to(thresholds.SlackFractionBFloor);
-	j.at("debug_dump").get_to(thresholds.DebugDump);
-	j.at("breakage_cooldown_time").get_to(thresholds.BreakageCooldownTime);
+	    .get_to(parameters.ClutchTangentialCompliance);
+	j.at("friction_coefficient").get_to(parameters.FrictionCoefficient);
+	j.at("preload_force").get_to(parameters.PreloadForce);
+	j.at("unbalanced_fraction_warn").get_to(parameters.UnbalancedFractionWarn);
+	j.at("debug_dump").get_to(parameters.DebugDump);
+	j.at("breakage_cooldown_time").get_to(parameters.BreakageCooldownTime);
 }
 
 export class BreakageSystem {
@@ -360,13 +367,12 @@ export void to_json(nlohmann::ordered_json &j, const BreakageSystem &sys) {
 	    {"contact_model",
 	     {
 	         {"friction_coefficient", m.friction_coefficient},
-	         {"preloaded_force", m.preloaded_force},
+	         {"preload_force", m.preload_force},
 	         {"axial_compliance", m.axial_compliance},
 	         {"radial_compliance", m.radial_compliance},
 	         {"tangential_compliance", m.tangential_compliance},
 	         {"face_compliance", m.face_compliance},
 	         {"coulomb", m.coulomb},
-	         {"circumferential", m.circumferential},
 	     }},
 	    {"geometry", sys.solver_->geometry()},
 	};
@@ -387,13 +393,12 @@ export void from_json(const nlohmann::ordered_json &j, BreakageSystem &sys) {
 	j.at("L0").get_to(sys.L0_);
 	const nlohmann::ordered_json &m = j.at("contact_model");
 	m.at("friction_coefficient").get_to(sys.model_.friction_coefficient);
-	m.at("preloaded_force").get_to(sys.model_.preloaded_force);
+	m.at("preload_force").get_to(sys.model_.preload_force);
 	m.at("axial_compliance").get_to(sys.model_.axial_compliance);
 	m.at("radial_compliance").get_to(sys.model_.radial_compliance);
 	m.at("tangential_compliance").get_to(sys.model_.tangential_compliance);
 	m.at("face_compliance").get_to(sys.model_.face_compliance);
 	m.at("coulomb").get_to(sys.model_.coulomb);
-	m.at("circumferential").get_to(sys.model_.circumferential);
 	sys.solver_.emplace(j.at("geometry").get<BreakageGeometry>(), sys.model_);
 
 	// Rebuild index maps
@@ -513,19 +518,20 @@ export void from_json(const nlohmann::ordered_json &j, BreakageState &state) {
 }
 
 export struct BreakageSolution {
-	// Forces in N: the compressive force at each face vertex, then (F_a, F_r,
-	// F_t) of each clutch contact point on its stud part, F_r being the change
-	// of the normal force from the preload
-	VectorXd x{};
+	// Compressive force at each face vertex, N
+	VectorXd face_forces{};
+	// (F_a, F_r, F_t) of each clutch contact point on its stud part, N; F_r is
+	// the change of the normal force from the preload
+	VectorXd point_forces{};
 	VectorXd utilization{};
-	// Relaxation v per clutch, in units of mu PreloadedForce: the increase of
-	// the friction limits of the clutch's contact points needed for
-	// equilibrium. The clutch slips iff it exceeds OverloadTolerance.
-	VectorXd overload{};
+	// Relaxation v per clutch, in units of mu F_0: the increase of the friction
+	// limits of the clutch's contact points needed for equilibrium. The clutch
+	// is overloaded iff it exceeds OverloadTolerance.
+	VectorXd relaxation{};
 	BreakageSolverInfo info{};
 
-	// ||b - b*|| / max(||b||, floor)
-	double slack_fraction{};
+	// ||b - b*|| / max(||b||, floor): the unbalanced part of the load
+	double unbalanced_fraction{};
 	// ||b||; not serialized, a debug dump stores b itself
 	double load_norm{};
 };
@@ -533,21 +539,23 @@ export struct BreakageSolution {
 export void to_json(nlohmann::ordered_json &j,
                     const BreakageSolution &solution) {
 	j = nlohmann::ordered_json{
-	    {"x", matrix_to_json(solution.x)},
+	    {"face_forces", matrix_to_json(solution.face_forces)},
+	    {"point_forces", matrix_to_json(solution.point_forces)},
 	    {"utilization", matrix_to_json(solution.utilization)},
-	    {"overload", matrix_to_json(solution.overload)},
+	    {"relaxation", matrix_to_json(solution.relaxation)},
 	    {"info", solution.info},
-	    {"slack_fraction", solution.slack_fraction},
+	    {"unbalanced_fraction", solution.unbalanced_fraction},
 	};
 }
 
 export void from_json(const nlohmann::ordered_json &j,
                       BreakageSolution &solution) {
-	solution.x = json_to_matrix<VectorXd>(j.at("x"));
+	solution.face_forces = json_to_matrix<VectorXd>(j.at("face_forces"));
+	solution.point_forces = json_to_matrix<VectorXd>(j.at("point_forces"));
 	solution.utilization = json_to_matrix<VectorXd>(j.at("utilization"));
-	solution.overload = json_to_matrix<VectorXd>(j.at("overload"));
+	solution.relaxation = json_to_matrix<VectorXd>(j.at("relaxation"));
 	j.at("info").get_to(solution.info);
-	j.at("slack_fraction").get_to(solution.slack_fraction);
+	j.at("unbalanced_fraction").get_to(solution.unbalanced_fraction);
 }
 
 // Statistics of one connected component's breakage solve in a simulation
@@ -557,9 +565,9 @@ export struct BreakageSolveRecord {
 	int num_clutches{};
 	BreakageSolverInfo info{};
 	double load_norm{};
-	double slack_fraction{};
+	double unbalanced_fraction{};
 	// Largest clutch relaxation and utilization; zero unless converged
-	double max_overload{};
+	double max_relaxation{};
 	double max_utilization{};
 	// The component was still in its breakage cooldown
 	bool cooling_down{};
@@ -570,7 +578,7 @@ export struct BreakageSolveRecord {
 };
 
 export struct BreakageDebugDump {
-	BreakageThresholds thresholds{};
+	BreakageParameters parameters{};
 	BreakageSystem system{};
 	BreakageInput input{};
 	BreakageState state{};
@@ -581,7 +589,7 @@ export struct BreakageDebugDump {
 
 export void to_json(nlohmann::ordered_json &j, const BreakageDebugDump &dump) {
 	j = nlohmann::ordered_json{
-	    {"thresholds", dump.thresholds}, {"system", dump.system},
+	    {"parameters", dump.parameters}, {"system", dump.system},
 	    {"input", dump.input},           {"state", dump.state},
 	    {"solution", dump.solution},     {"b", matrix_to_json(dump.b)},
 	};
@@ -592,7 +600,7 @@ export void to_json(nlohmann::ordered_json &j, const BreakageDebugDump &dump) {
 
 export void from_json(const nlohmann::ordered_json &j,
                       BreakageDebugDump &dump) {
-	j.at("thresholds").get_to(dump.thresholds);
+	j.at("parameters").get_to(dump.parameters);
 	j.at("system").get_to(dump.system);
 	j.at("input").get_to(dump.input);
 	j.at("state").get_to(dump.state);
@@ -606,10 +614,10 @@ export void from_json(const nlohmann::ordered_json &j,
 
 export class BreakageChecker {
   public:
-	BreakageThresholds thresholds;
+	BreakageParameters parameters;
 
-	BreakageChecker(const BreakageThresholds &thresholds = {})
-	    : thresholds{thresholds} {}
+	BreakageChecker(const BreakageParameters &parameters = {})
+	    : parameters{parameters} {}
 
 	BreakageSystem
 	build_system(const TopologyViewCapability auto &topology_view,
@@ -796,14 +804,14 @@ export class BreakageChecker {
 		// Balanced preload. Snap-fit gives every clutch contact point the same
 		// interference; the parts then shift by small rigid displacements until
 		// the contact forces balance. With equal contact stiffness, point f
-		// carries F_ref max(0, 1 + (B q)_f), F_ref = PreloadedForce, where
+		// carries F_0^(f) = F_0 max(0, 1 + (B q)_f), F_0 = PreloadForce, where
 		// (B q)_f = n_f . (xi_j(x_f) - xi_i(x_f)) is the change of interference in
 		// units of the interference, xi_p(x) = d_p + theta_p x (x - c_p) is the
 		// displacement of part p, and q stacks (d_p, L0 theta_p) per part. q
 		// minimizes the elastic energy sum_f max(0, 1 + (B q)_f)^2: each
 		// active-set iteration solves the least squares over the points in
-		// contact, until the contact set repeats. Symmetric studs keep F_ref; a
-		// lone corner stud has 0.854 F_ref at its walls and 1.207 F_ref at its
+		// contact, until the contact set repeats. Symmetric studs keep F_0; a
+		// lone corner stud has 0.854 F_0 at its walls and 1.207 F_0 at its
 		// tube.
 		int num_points = static_cast<int>(clutch_points.size());
 		std::vector<Triplet<double>> B_triplets;
@@ -851,18 +859,16 @@ export class BreakageChecker {
 			}
 			in_contact = std::move(in_contact_new);
 		}
-		geometry.preload =
-		    thresholds.PreloadedForce * interference.cwiseMax(0.0);
+		geometry.preload = parameters.PreloadForce * interference.cwiseMax(0.0);
 
 		sys.model_ = BreakageContactModel{
-		    .friction_coefficient = thresholds.FrictionCoefficient,
-		    .preloaded_force = thresholds.PreloadedForce,
-		    .axial_compliance = thresholds.ClutchAxialCompliance,
-		    .radial_compliance = thresholds.ClutchRadialCompliance,
-		    .tangential_compliance = thresholds.ClutchTangentialCompliance,
-		    .face_compliance = thresholds.ContactRegularization,
+		    .friction_coefficient = parameters.FrictionCoefficient,
+		    .preload_force = parameters.PreloadForce,
+		    .axial_compliance = parameters.ClutchAxialCompliance,
+		    .radial_compliance = parameters.ClutchRadialCompliance,
+		    .tangential_compliance = parameters.ClutchTangentialCompliance,
+		    .face_compliance = parameters.FaceCompliance,
 		    .coulomb = EnableCoulombClutchFriction,
-		    .circumferential = EnableClutchTangentialFriction,
 		};
 		sys.solver_.emplace(std::move(geometry), sys.model_);
 
@@ -947,21 +953,22 @@ export class BreakageChecker {
 		// A debug dump holds the state before the solve. Without DebugDump only
 		// the first error is dumped, so later solves need no copy.
 		std::unique_ptr<BreakageState> prev_state;
-		if (thresholds.DebugDump || !dumped_on_error_) {
+		if (parameters.DebugDump || !dumped_on_error_) {
 			prev_state = std::make_unique<BreakageState>(state);
 		}
 
 		BreakageSolution sol;
 		sol.load_norm = b.norm();
 
-		if (!thresholds.Enabled) {
+		if (!parameters.Enabled) {
 			return sol;
 		}
 
 		BreakageSolverResult result = sys.solver_->solve(b, state.solver_state);
 		sol.info = result.info;
-		sol.slack_fraction = state.solver_state.slack.norm() /
-		                     std::max(b.norm(), thresholds.SlackFractionBFloor);
+		sol.unbalanced_fraction =
+		    result.unbalanced_load.norm() /
+		    std::max(b.norm(), UnbalancedFractionLoadFloor);
 
 		state.q_W_CC_prev = q_W_CC_curr;
 		state.v_W_prev = std::move(v_W_curr);
@@ -973,27 +980,22 @@ export class BreakageChecker {
 
 		if (sol.info.converged) {
 			const BreakageGeometry &geometry = sys.solver_->geometry();
-			int num_vertices = geometry.num_face_vertices();
-			sol.overload = std::move(result.overload);
-			sol.x.resize(num_vertices + result.point_forces.size());
-			sol.x.head(num_vertices) = result.face_forces;
-			sol.x.tail(result.point_forces.size()) = result.point_forces;
+			sol.relaxation = std::move(result.relaxation);
+			sol.face_forces = std::move(result.face_forces);
+			sol.point_forces = std::move(result.point_forces);
 			// Utilization: the largest friction load over friction limit among
 			// the clutch's contact points. The solver does not resolve limits
-			// below OverloadTolerance mu F_ref, as at a separated wall; they
+			// below OverloadTolerance mu F_0, as at a separated wall; they
 			// count as that much.
-			double mu = thresholds.FrictionCoefficient;
+			double mu = parameters.FrictionCoefficient;
 			double limit_floor =
-			    mu * thresholds.PreloadedForce * OverloadTolerance;
+			    mu * parameters.PreloadForce * OverloadTolerance;
 			sol.utilization.setZero(sys.num_clutches_);
 			for (int k = 0; k < sys.num_clutches_; ++k) {
 				for (int f = geometry.clutch_point_offsets[k];
 				     f < geometry.clutch_point_offsets[k + 1]; ++f) {
-					Vector3d forces = result.point_forces.segment<3>(3 * f);
-					double friction = forces(0);
-					if constexpr (EnableClutchTangentialFriction) {
-						friction += std::abs(forces(2));
-					}
+					Vector3d forces = sol.point_forces.segment<3>(3 * f);
+					double friction = forces(0) + std::abs(forces(2));
 					double normal = geometry.preload(f);
 					if constexpr (EnableCoulombClutchFriction) {
 						normal += forces(1);
@@ -1010,9 +1012,12 @@ export class BreakageChecker {
 			log_error("BreakageChecker: solver failed to converge, {}",
 			          sol.info.to_string());
 			error = true;
-		} else if (sol.slack_fraction > thresholds.SlackFractionWarn) {
-			log_warn("BreakageChecker: abnormally high slack fraction {:.1f}%",
-			         sol.slack_fraction * 100);
+		} else if (sol.unbalanced_fraction >
+		           parameters.UnbalancedFractionWarn) {
+			log_warn(
+			    "BreakageChecker: abnormally high unbalanced load, {:.1f}% "
+			    "of the load",
+			    sol.unbalanced_fraction * 100);
 			error = true;
 		}
 		bool dump = false;
@@ -1020,7 +1025,7 @@ export class BreakageChecker {
 			dump = true;
 			dumped_on_error_ = true;
 		}
-		if (thresholds.DebugDump) {
+		if (parameters.DebugDump) {
 			dump = true;
 		}
 		if (dump) {
@@ -1046,7 +1051,7 @@ export class BreakageChecker {
 			return;
 		}
 		BreakageDebugDump dump{
-		    .thresholds = thresholds,
+		    .parameters = parameters,
 		    .system = sys,
 		    .input = in,
 		    .state = state,

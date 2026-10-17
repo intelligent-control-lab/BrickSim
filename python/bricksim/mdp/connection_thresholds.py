@@ -1,12 +1,12 @@
-"""Configuration helpers for native BrickSim connection thresholds."""
+"""Configuration helpers for the native assembly thresholds and breakage parameters."""
 
 import math
 
 from bricksim.core import (
     AssemblyThresholds,
-    BreakageThresholds,
+    BreakageParameters,
     set_assembly_thresholds,
-    set_breakage_thresholds,
+    set_breakage_parameters,
 )
 
 
@@ -45,48 +45,50 @@ def configure_assembly_thresholds(
     set_assembly_thresholds(thresholds)
 
 
-def configure_breakage_thresholds(
+def configure_breakage_parameters(
     enabled: bool = True,
-    contact_regularization: float = 0.1,
+    face_compliance: float = 0.1,
     clutch_axial_compliance: float = 1.0,
     clutch_radial_compliance: float = 1.0,
     clutch_tangential_compliance: float = 1.0,
     friction_coefficient: float = 0.2,
-    preloaded_force: float = 3.5,
-    slack_fraction_warn: float = 0.1,
-    slack_fraction_b_floor: float = 1e-9,
+    preload_force: float = 3.5,
+    unbalanced_fraction_warn: float = 0.1,
     debug_dump: bool = False,
     breakage_cooldown_time: float = 0.05,
 ) -> None:
-    """Configure global native breakage-detection thresholds for the active process.
+    """Configure the global native breakage model parameters for the active process.
 
-    These thresholds map directly to the native ``BreakageThresholds`` struct.
-    They are process-global detector settings, not environment-specific Isaac
-    Lab configuration.
+    These parameters map directly to the native ``BreakageParameters`` struct.
+    They are process-global settings, not environment-specific Isaac Lab
+    configuration. Compliances are inverse contact stiffnesses in metres per
+    newton; only their ratios change contact forces, relaxations and break
+    decisions.
 
     Args:
         enabled: Whether native breakage detection is enabled.
-        contact_regularization: Contact regularization scalar.
-        clutch_axial_compliance: Axial clutch compliance scalar.
-        clutch_radial_compliance: Radial clutch compliance scalar.
-        clutch_tangential_compliance: Tangential clutch compliance scalar.
-        friction_coefficient: Effective clutch friction coefficient.
-        preloaded_force: Nominal clutch preload in newtons.
-        slack_fraction_warn: Warning threshold for solver slack fraction.
-        slack_fraction_b_floor: Lower bound used in slack normalization.
+        face_compliance: Compliance of the face contact vertices.
+        clutch_axial_compliance: Axial compliance of a clutch contact point.
+        clutch_radial_compliance: Radial compliance of a clutch contact point.
+        clutch_tangential_compliance: Tangential compliance of a clutch contact
+            point.
+        friction_coefficient: Clutch friction coefficient.
+        preload_force: Nominal preload of a clutch contact point in newtons.
+        unbalanced_fraction_warn: Fraction of the load that no internal force
+            can balance above which a warning is logged.
         debug_dump: Whether to emit native breakage debug dumps.
-        breakage_cooldown_time: Cooldown after disassembly events in seconds.
+        breakage_cooldown_time: Time in seconds after a component's topology
+            changes during which none of its connections break.
     """
-    thresholds = BreakageThresholds()
-    thresholds.enabled = enabled
-    thresholds.contact_regularization = contact_regularization
-    thresholds.clutch_axial_compliance = clutch_axial_compliance
-    thresholds.clutch_radial_compliance = clutch_radial_compliance
-    thresholds.clutch_tangential_compliance = clutch_tangential_compliance
-    thresholds.friction_coefficient = friction_coefficient
-    thresholds.preloaded_force = preloaded_force
-    thresholds.slack_fraction_warn = slack_fraction_warn
-    thresholds.slack_fraction_b_floor = slack_fraction_b_floor
-    thresholds.debug_dump = debug_dump
-    thresholds.breakage_cooldown_time = breakage_cooldown_time
-    set_breakage_thresholds(thresholds)
+    parameters = BreakageParameters()
+    parameters.enabled = enabled
+    parameters.face_compliance = face_compliance
+    parameters.clutch_axial_compliance = clutch_axial_compliance
+    parameters.clutch_radial_compliance = clutch_radial_compliance
+    parameters.clutch_tangential_compliance = clutch_tangential_compliance
+    parameters.friction_coefficient = friction_coefficient
+    parameters.preload_force = preload_force
+    parameters.unbalanced_fraction_warn = unbalanced_fraction_warn
+    parameters.debug_dump = debug_dump
+    parameters.breakage_cooldown_time = breakage_cooldown_time
+    set_breakage_parameters(parameters)

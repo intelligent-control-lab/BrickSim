@@ -519,27 +519,27 @@ export AssemblyThresholds get_assembly_thresholds() {
 	return LegoRuntime::instance().get_assembly_thresholds();
 }
 
-export using BreakageThresholds = bricksim::BreakageThresholds;
+export using BreakageParameters = bricksim::BreakageParameters;
 
-export std::string repr_breakage_thresholds(const BreakageThresholds &t) {
+export std::string repr_breakage_parameters(const BreakageParameters &p) {
 	return std::format(
-	    "BreakageThresholds(enabled={}, contact_regularization={}, "
+	    "BreakageParameters(enabled={}, face_compliance={}, "
 	    "clutch_axial_compliance={}, clutch_radial_compliance={}, "
 	    "clutch_tangential_compliance={}, friction_coefficient={}, "
-	    "preloaded_force={}, slack_fraction_warn={}, "
-	    "slack_fraction_b_floor={}, debug_dump={}, breakage_cooldown_time={})",
-	    t.Enabled, t.ContactRegularization, t.ClutchAxialCompliance,
-	    t.ClutchRadialCompliance, t.ClutchTangentialCompliance,
-	    t.FrictionCoefficient, t.PreloadedForce, t.SlackFractionWarn,
-	    t.SlackFractionBFloor, t.DebugDump, t.BreakageCooldownTime);
+	    "preload_force={}, unbalanced_fraction_warn={}, debug_dump={}, "
+	    "breakage_cooldown_time={})",
+	    p.Enabled, p.FaceCompliance, p.ClutchAxialCompliance,
+	    p.ClutchRadialCompliance, p.ClutchTangentialCompliance,
+	    p.FrictionCoefficient, p.PreloadForce, p.UnbalancedFractionWarn,
+	    p.DebugDump, p.BreakageCooldownTime);
 }
 
-export void set_breakage_thresholds(const BreakageThresholds &thr) {
-	LegoRuntime::instance().set_breakage_thresholds(thr);
+export void set_breakage_parameters(const BreakageParameters &parameters) {
+	LegoRuntime::instance().set_breakage_parameters(parameters);
 }
 
-export BreakageThresholds get_breakage_thresholds() {
-	return LegoRuntime::instance().get_breakage_thresholds();
+export BreakageParameters get_breakage_parameters() {
+	return LegoRuntime::instance().get_breakage_parameters();
 }
 
 std::optional<PathStr> lookup_path_by_physx_pid(PartId physx_pid) {
@@ -816,19 +816,19 @@ export using BreakageSolveRecord = bricksim::BreakageSolveRecord;
 export std::string repr_breakage_solve_record(const BreakageSolveRecord &r) {
 	return std::format(
 	    "BreakageSolveRecord(num_parts={}, num_clutches={}, converged={}, "
-	    "passes={}, radial_converged={}, radial_change={:.3e}, "
+	    "passes={}, normal_force_converged={}, normal_force_change={:.3e}, "
 	    "newton_iterations={}, line_search_evaluations={}, residual={:.3e}, "
-	    "relaxation_iterations={}, relaxation_converged={}, "
-	    "relaxation_residual={:.3e}, "
-	    "load_norm={:.3e}, slack_fraction={:.3e}, max_overload={:.3e}, "
+	    "active_set_solves={}, relaxation_certified={}, "
+	    "certificate_violation={:.3e}, load_norm={:.3e}, "
+	    "unbalanced_fraction={:.3e}, max_relaxation={:.3e}, "
 	    "max_utilization={:.4f}, cooling_down={}, num_breaks={}, "
 	    "elapsed={:.3f} ms)",
 	    r.num_parts, r.num_clutches, r.info.converged, r.info.passes,
-	    r.info.radial_converged, r.info.radial_change, r.info.newton_iterations,
-	    r.info.line_search_evaluations, r.info.residual,
-	    r.info.relaxation_iterations, r.info.relaxation_converged,
-	    r.info.relaxation_residual, r.load_norm, r.slack_fraction,
-	    r.max_overload, r.max_utilization, r.cooling_down, r.num_breaks,
+	    r.info.normal_force_converged, r.info.normal_force_change,
+	    r.info.newton_iterations, r.info.line_search_evaluations,
+	    r.info.residual, r.info.active_set_solves, r.info.relaxation_certified,
+	    r.info.certificate_violation, r.load_norm, r.unbalanced_fraction,
+	    r.max_relaxation, r.max_utilization, r.cooling_down, r.num_breaks,
 	    std::chrono::duration<double, std::milli>{r.elapsed}.count());
 }
 

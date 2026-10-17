@@ -21,13 +21,13 @@ from bricksim.core import (
     deallocate_all_managed,
     export_lego,
     get_assembly_thresholds,
-    get_breakage_thresholds,
+    get_breakage_parameters,
     get_physx_id_mappings,
     get_sync_to_usd,
     get_usd_id_mappings,
     import_lego,
     set_assembly_thresholds,
-    set_breakage_thresholds,
+    set_breakage_parameters,
     set_sync_to_usd,
     update_part_prototypes,
 )
@@ -199,26 +199,28 @@ class LegoUI:
                         )
 
                 with omni.ui.VStack(height=0, spacing=8):
-                    _bthr = get_breakage_thresholds()
+                    _bparams = get_breakage_parameters()
                     with omni.ui.HStack(spacing=10):
                         omni.ui.Label("Enable breakage check", width=140)
                         self._breakage_enabled_model = omni.ui.SimpleBoolModel()
-                        self._breakage_enabled_model.set_value(bool(_bthr.enabled))
+                        self._breakage_enabled_model.set_value(bool(_bparams.enabled))
                         omni.ui.CheckBox(model=self._breakage_enabled_model)
                         self._breakage_enabled_model.add_value_changed_fn(
-                            lambda m: self._set_breakage_threshold(
+                            lambda m: self._set_breakage_parameter(
                                 "enabled", bool(m.get_value_as_bool())
                             )
                         )
                     with omni.ui.HStack(spacing=10):
-                        omni.ui.Label("Contact regularization:", width=140)
-                        self._contact_reg_field = omni.ui.FloatDrag(min=0.0, max=10.0)
-                        self._contact_reg_field.model.set_value(
-                            float(_bthr.contact_regularization)
+                        omni.ui.Label("Face compliance:", width=140)
+                        self._face_compliance_field = omni.ui.FloatDrag(
+                            min=0.0, max=10.0
                         )
-                        self._contact_reg_field.model.add_value_changed_fn(
-                            lambda m: self._set_breakage_threshold(
-                                "contact_regularization", float(m.as_float)
+                        self._face_compliance_field.model.set_value(
+                            float(_bparams.face_compliance)
+                        )
+                        self._face_compliance_field.model.add_value_changed_fn(
+                            lambda m: self._set_breakage_parameter(
+                                "face_compliance", float(m.as_float)
                             )
                         )
                     with omni.ui.HStack(spacing=10):
@@ -227,10 +229,10 @@ class LegoUI:
                             min=0.0, max=1e6
                         )
                         self._clutch_axial_comp_field.model.set_value(
-                            float(_bthr.clutch_axial_compliance)
+                            float(_bparams.clutch_axial_compliance)
                         )
                         self._clutch_axial_comp_field.model.add_value_changed_fn(
-                            lambda m: self._set_breakage_threshold(
+                            lambda m: self._set_breakage_parameter(
                                 "clutch_axial_compliance", float(m.as_float)
                             )
                         )
@@ -240,10 +242,10 @@ class LegoUI:
                             min=0.0, max=1e6
                         )
                         self._clutch_radial_comp_field.model.set_value(
-                            float(_bthr.clutch_radial_compliance)
+                            float(_bparams.clutch_radial_compliance)
                         )
                         self._clutch_radial_comp_field.model.add_value_changed_fn(
-                            lambda m: self._set_breakage_threshold(
+                            lambda m: self._set_breakage_parameter(
                                 "clutch_radial_compliance", float(m.as_float)
                             )
                         )
@@ -253,10 +255,10 @@ class LegoUI:
                             min=0.0, max=1e6
                         )
                         self._clutch_tang_comp_field.model.set_value(
-                            float(_bthr.clutch_tangential_compliance)
+                            float(_bparams.clutch_tangential_compliance)
                         )
                         self._clutch_tang_comp_field.model.add_value_changed_fn(
-                            lambda m: self._set_breakage_threshold(
+                            lambda m: self._set_breakage_parameter(
                                 "clutch_tangential_compliance", float(m.as_float)
                             )
                         )
@@ -266,24 +268,24 @@ class LegoUI:
                             min=0.0, max=100.0
                         )
                         self._friction_coefficient_field.model.set_value(
-                            float(_bthr.friction_coefficient)
+                            float(_bparams.friction_coefficient)
                         )
                         self._friction_coefficient_field.model.add_value_changed_fn(
-                            lambda m: self._set_breakage_threshold(
+                            lambda m: self._set_breakage_parameter(
                                 "friction_coefficient", float(m.as_float)
                             )
                         )
                     with omni.ui.HStack(spacing=10):
-                        omni.ui.Label("Preloaded force:", width=140)
-                        self._preloaded_force_field = omni.ui.FloatDrag(
+                        omni.ui.Label("Preload force:", width=140)
+                        self._preload_force_field = omni.ui.FloatDrag(
                             min=0.0, max=100.0
                         )
-                        self._preloaded_force_field.model.set_value(
-                            float(_bthr.preloaded_force)
+                        self._preload_force_field.model.set_value(
+                            float(_bparams.preload_force)
                         )
-                        self._preloaded_force_field.model.add_value_changed_fn(
-                            lambda m: self._set_breakage_threshold(
-                                "preloaded_force", float(m.as_float)
+                        self._preload_force_field.model.add_value_changed_fn(
+                            lambda m: self._set_breakage_parameter(
+                                "preload_force", float(m.as_float)
                             )
                         )
                     with omni.ui.HStack(spacing=10):
@@ -292,20 +294,20 @@ class LegoUI:
                             min=0.0, max=1.0
                         )
                         self._breakage_cooldown_field.model.set_value(
-                            float(_bthr.breakage_cooldown_time)
+                            float(_bparams.breakage_cooldown_time)
                         )
                         self._breakage_cooldown_field.model.add_value_changed_fn(
-                            lambda m: self._set_breakage_threshold(
+                            lambda m: self._set_breakage_parameter(
                                 "breakage_cooldown_time", float(m.as_float)
                             )
                         )
                     with omni.ui.HStack(spacing=10):
                         omni.ui.Label("Debug dump", width=140)
                         self._debug_dump_model = omni.ui.SimpleBoolModel()
-                        self._debug_dump_model.set_value(bool(_bthr.debug_dump))
+                        self._debug_dump_model.set_value(bool(_bparams.debug_dump))
                         omni.ui.CheckBox(model=self._debug_dump_model)
                         self._debug_dump_model.add_value_changed_fn(
-                            lambda m: self._set_breakage_threshold(
+                            lambda m: self._set_breakage_parameter(
                                 "debug_dump", bool(m.get_value_as_bool())
                             )
                         )
@@ -437,10 +439,10 @@ class LegoUI:
         setattr(thr, name, value)
         set_assembly_thresholds(thr)
 
-    def _set_breakage_threshold(self, name: str, value: float):
-        thr = get_breakage_thresholds()
-        setattr(thr, name, value)
-        set_breakage_thresholds(thr)
+    def _set_breakage_parameter(self, name: str, value: float):
+        parameters = get_breakage_parameters()
+        setattr(parameters, name, value)
+        set_breakage_parameters(parameters)
 
     def _on_hot_reload_setting_changed(self, *args):
         if self._hot_reload_button is None:
