@@ -307,6 +307,7 @@ class PhysicsGraph<type_list<Ps...>, Hooks> {
 			    breakage_monitor_.rebuild_component_data(
 			        topology_view, component_id, component_data, sim_time_);
 		    });
+		breakage_monitor_.update_contact_models(topology_view);
 		constraint_scheduler_.commit(topology_view,
 		                             ConstraintSchedulingPolicy{});
 		filtering_reset_.commit(topology_view);

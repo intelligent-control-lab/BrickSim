@@ -290,6 +290,9 @@ export class BreakageSystem {
 	const BreakageGeometry &geometry() const {
 		return solver_->geometry();
 	}
+	const BreakageContactModel &contact_model() const {
+		return model_;
+	}
 
 	bool check_shape() const {
 		return (num_parts_ > 0) && (num_clutches_ >= 0) &&
@@ -621,6 +624,19 @@ export class BreakageChecker {
 	BreakageChecker(const BreakageParameters &parameters = {})
 	    : parameters{parameters} {}
 
+	// Contact model of the systems built with the current parameters
+	BreakageContactModel contact_model() const {
+		return {
+		    .friction_coefficient = parameters.FrictionCoefficient,
+		    .preload_force = parameters.PreloadForce,
+		    .axial_compliance = parameters.ClutchAxialCompliance,
+		    .radial_compliance = parameters.ClutchRadialCompliance,
+		    .tangential_compliance = parameters.ClutchTangentialCompliance,
+		    .face_compliance = parameters.FaceCompliance,
+		    .coulomb = EnableCoulombClutchFriction,
+		};
+	}
+
 	BreakageSystem
 	build_system(const TopologyViewCapability auto &topology_view,
 	             PartId rep) const {
@@ -863,15 +879,7 @@ export class BreakageChecker {
 		}
 		geometry.preload = parameters.PreloadForce * interference.cwiseMax(0.0);
 
-		sys.model_ = BreakageContactModel{
-		    .friction_coefficient = parameters.FrictionCoefficient,
-		    .preload_force = parameters.PreloadForce,
-		    .axial_compliance = parameters.ClutchAxialCompliance,
-		    .radial_compliance = parameters.ClutchRadialCompliance,
-		    .tangential_compliance = parameters.ClutchTangentialCompliance,
-		    .face_compliance = parameters.FaceCompliance,
-		    .coulomb = EnableCoulombClutchFriction,
-		};
+		sys.model_ = contact_model();
 		sys.solver_.emplace(std::move(geometry), sys.model_);
 
 		if (!sys.check_shape()) {

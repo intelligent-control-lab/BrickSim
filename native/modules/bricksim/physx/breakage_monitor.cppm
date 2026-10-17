@@ -7,6 +7,7 @@ import bricksim.core.topology_capabilities;
 import bricksim.core.component_index;
 import bricksim.physx.breakage;
 import bricksim.physx.breakage_selector;
+import bricksim.physx.breakage_solver;
 import bricksim.physx.physics_graph_storage;
 import bricksim.physx.scene_binding;
 import bricksim.physx.weld_constraint;
@@ -106,6 +107,25 @@ export class PhysicsBreakageMonitor {
 		    std::make_unique<BreakageState>(checker_.build_initial_state(
 		        *component_data.breakage_system, initial_input));
 		component_data.updated_at = sim_time;
+	}
+
+	// Rebuilds the breakage system of every component whose contact model
+	// differs from the checker's, so that parameter changes reach existing
+	// assemblies. The state is kept and the warm start dropped. Runs after the
+	// component index is committed, when the topology is the one the systems
+	// were built from.
+	void update_contact_models(const PhysicsTopologyView auto &view) {
+		BreakageContactModel model = checker_.contact_model();
+		for (const auto &[cc_id, _] : component_index_.data()) {
+			PhysicsComponentData &cc_data = component_index_.data_at(cc_id);
+			if (!cc_data.breakage_system ||
+			    cc_data.breakage_system->contact_model() == model) {
+				continue;
+			}
+			*cc_data.breakage_system =
+			    checker_.build_system(view, cc_data.representative);
+			cc_data.breakage_state->clear_solver_state();
+		}
 	}
 
 	void

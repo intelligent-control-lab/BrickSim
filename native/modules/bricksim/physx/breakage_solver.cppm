@@ -242,6 +242,8 @@ export struct BreakageContactModel {
 	// Friction limit mu (F_0^(f) + F_r) of the current normal force instead of
 	// mu F_0^(f)
 	bool coulomb{true};
+
+	bool operator==(const BreakageContactModel &) const = default;
 };
 
 export struct BreakageSolverInfo {

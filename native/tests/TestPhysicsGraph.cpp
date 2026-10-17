@@ -11,6 +11,7 @@ import bricksim.core.connections;
 import bricksim.core.env_capabilities;
 import bricksim.physx.assembly;
 import bricksim.physx.breakage;
+import bricksim.physx.breakage_solver;
 import bricksim.physx.shape_mapping;
 import bricksim.physx.physics_graph_storage;
 import bricksim.physx.physics_graph;
@@ -363,6 +364,55 @@ static void test_step_profiling_breakage_solves() {
 	assert(record.num_breaks == 0);
 	assert(record.max_utilization >= 0.0);
 	assert(record.elapsed >= std::chrono::steady_clock::duration::zero());
+}
+
+// Runs one physics step of the fixture's scene through the graph.
+static void simulate_step(PhysicsGraphFixture &fx) {
+	fx.graph.do_pre_step();
+	fx.env.scene->simulate(1.0f / 60.0f);
+	fx.env.scene->fetchResults(true);
+	fx.graph.do_post_step();
+}
+
+// Detaches the lower brick's placeholder boxes, which overlap the upper
+// brick's, so that no contact pushes the welded bricks apart.
+static void detach_lower_boxes(PhysicsGraphFixture &fx) {
+	fx.actorA->detachShape(*fx.holeShapeA);
+	fx.actorA->detachShape(*fx.studShapeA);
+}
+
+// The breakage solve of the fixture's one component in the last step.
+static BreakageSolveRecord last_solve(const PhysicsGraphFixture &fx) {
+	std::optional<PhysicsStepProfiling> profiling =
+	    fx.graph.last_step_profiling();
+	assert(profiling.has_value());
+	assert(profiling->breakage_solves.size() == 1);
+	return profiling->breakage_solves.front();
+}
+
+// Changing the friction coefficient while simulating reaches an assembly that
+// already exists: its next solve uses the new contact model. The upper brick
+// is pulled off the lower one with 2 N, which loads the clutch with 1 N; it
+// holds at mu = 0.2 (utilization 0.06) and fails at mu = 1e-3.
+static void test_contact_model_change_reaches_existing_assembly() {
+	PhysicsGraphFixture fx;
+	detach_lower_boxes(fx);
+	BreakageParameters &parameters = fx.graph.breakage_checker().parameters;
+	// Keeps the connection for the whole test
+	parameters.BreakageCooldownTime = 1.0;
+	for (int step = 0; step < 2; ++step) {
+		fx.actorB->addForce(physx::PxVec3{0.0f, 0.0f, 2.0f});
+		simulate_step(fx);
+		BreakageSolveRecord record = last_solve(fx);
+		assert(record.info.converged);
+		assert(record.max_relaxation == 0.0);
+	}
+	parameters.FrictionCoefficient = 1e-3;
+	fx.actorB->addForce(physx::PxVec3{0.0f, 0.0f, 2.0f});
+	simulate_step(fx);
+	BreakageSolveRecord record = last_solve(fx);
+	assert(record.info.converged);
+	assert(record.max_relaxation > OverloadTolerance);
 }
 
 // Verify that topology hooks wire up constraints and adjacency correctly.
@@ -992,6 +1042,7 @@ int main() {
 	test_bind_unbind_scene();
 	test_step_profiling();
 	test_step_profiling_breakage_solves();
+	test_contact_model_change_reaches_existing_assembly();
 	test_topology_and_constraints();
 	test_topology_modification_during_simulation_step();
 	test_filter_callback_pairFound();

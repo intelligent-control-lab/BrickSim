@@ -616,7 +616,9 @@ Attributes:
 	      R"doc(Set the process-wide breakage model parameters.
 
 The values are also applied immediately to the active physics graph, if one
-exists.
+exists. A change of the friction coefficient, the preload force or a compliance
+rebuilds the breakage systems of existing assemblies at the next simulation
+step.
 
 Args:
     parameters: Parameter values to copy into the runtime configuration.)doc");
