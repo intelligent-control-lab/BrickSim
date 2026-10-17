@@ -523,6 +523,8 @@ export struct BreakageSolution {
 	// (F_a, F_r, F_t) of each clutch contact point on its stud part, N; F_r is
 	// the change of the normal force from the preload
 	VectorXd point_forces{};
+	// Largest friction force over friction limit among each clutch's contact
+	// points; 1 when a point slips
 	VectorXd utilization{};
 	// Relaxation v per clutch, in units of mu F_0: the increase of the friction
 	// limits of the clutch's contact points needed for equilibrium. The clutch
@@ -979,32 +981,10 @@ export class BreakageChecker {
 		}
 
 		if (sol.info.converged) {
-			const BreakageGeometry &geometry = sys.solver_->geometry();
 			sol.relaxation = std::move(result.relaxation);
+			sol.utilization = std::move(result.utilization);
 			sol.face_forces = std::move(result.face_forces);
 			sol.point_forces = std::move(result.point_forces);
-			// Utilization: the largest friction load over friction limit among
-			// the clutch's contact points. The solver does not resolve limits
-			// below OverloadTolerance mu F_0, as at a separated wall; they
-			// count as that much.
-			double mu = parameters.FrictionCoefficient;
-			double limit_floor =
-			    mu * parameters.PreloadForce * OverloadTolerance;
-			sol.utilization.setZero(sys.num_clutches_);
-			for (int k = 0; k < sys.num_clutches_; ++k) {
-				for (int f = geometry.clutch_point_offsets[k];
-				     f < geometry.clutch_point_offsets[k + 1]; ++f) {
-					Vector3d forces = sol.point_forces.segment<3>(3 * f);
-					double friction = forces(0) + std::abs(forces(2));
-					double normal = geometry.preload(f);
-					if constexpr (EnableCoulombClutchFriction) {
-						normal += forces(1);
-					}
-					double limit = std::max(mu * normal, limit_floor);
-					sol.utilization(k) =
-					    std::max(sol.utilization(k), friction / limit);
-				}
-			}
 		}
 
 		bool error = false;

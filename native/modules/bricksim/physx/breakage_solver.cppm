@@ -84,6 +84,9 @@ constexpr double MinFrictionLimit = 1e-12;
 // max(1, v).
 constexpr int MaxRelaxationIterations = 100;
 constexpr double RelaxationStepTolerance = 1e-15;
+// The solver does not resolve friction limits below this times mu F_0, as at
+// a separated wall; in the utilization they count as that much.
+constexpr double UtilizationLimitFloor = 1e-3;
 // Lexicographic relaxation. The minimal relaxation (Stage 2) and the minimal
 // energy at it (Stage 3) are the limit rho -> infinity of the merged
 // solution. On the active set of a merged solution (the regions of the
@@ -367,6 +370,10 @@ export struct BreakageSolverResult {
 	BreakageSolverInfo info{};
 	// Relaxation v of each clutch, in units of mu F_0
 	VectorXd relaxation{};
+	// Utilization of each clutch: the largest friction force F_a + |F_t| over
+	// friction limit among its contact points, the limit being mu times the
+	// final normal force (Coulomb) or the preload (Tresca)
+	VectorXd utilization{};
 	// (F_a, F_r, F_t) of each contact point on its stud part, N; F_r is the
 	// change of the normal force from the preload
 	VectorXd point_forces{};
@@ -567,6 +574,22 @@ export class BreakageSolver {
 			result.point_forces(3 * f + 2) = ev.friction_force[f](1);
 		}
 		result.face_forces = ev.face_force;
+		double limit_floor = mu * model_.preload_force * UtilizationLimitFloor;
+		result.utilization.setZero(g.num_clutches);
+		for (int k = 0; k < g.num_clutches; ++k) {
+			for (int f = g.clutch_point_offsets[k];
+			     f < g.clutch_point_offsets[k + 1]; ++f) {
+				Vector3d forces = result.point_forces.segment<3>(3 * f);
+				double friction = forces(0) + std::abs(forces(2));
+				double normal = g.preload(f);
+				if (model_.coulomb) {
+					normal += forces(1);
+				}
+				double limit = std::max(mu * normal, limit_floor);
+				result.utilization(k) =
+				    std::max(result.utilization(k), friction / limit);
+			}
+		}
 		return result;
 	}
 
