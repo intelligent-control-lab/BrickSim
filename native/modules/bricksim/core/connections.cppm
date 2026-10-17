@@ -7,7 +7,6 @@ import bricksim.core.units;
 import bricksim.utils.c4_rotation;
 import bricksim.utils.transforms;
 import bricksim.utils.memory;
-import bricksim.utils.math;
 import bricksim.vendor;
 
 namespace bricksim {
@@ -35,7 +34,7 @@ export struct ConnectionLocalTransform {
 	Transformd T_hole_local{};
 };
 
-export struct ConnectionFrictionPoint {
+export struct ConnectionContactPoint {
 	Eigen::Vector2d p_local{};
 	Eigen::Vector2d n_local{};
 };
@@ -122,11 +121,13 @@ export struct ConnectionSegment {
 		return stud.pose * T_si_hi * inverse(hole.pose);
 	}
 
-	// Returns the friction points in connection local frame and their normals
-	aligned_generator<ConnectionFrictionPoint>
-	friction_points([[maybe_unused]] const InterfaceSpec &stud,
-	                const InterfaceSpec &hole,
-	                const ConnectionOverlap &ov) const {
+	// Contact points of the connection, where the studs touch the walls and
+	// tubes of the hole part: positions in the connection local frame and
+	// inward unit normals (toward the stud axis)
+	aligned_generator<ConnectionContactPoint>
+	contact_points([[maybe_unused]] const InterfaceSpec &stud,
+	               const InterfaceSpec &hole,
+	               const ConnectionOverlap &ov) const {
 		using namespace Eigen;
 		constexpr double R = StudDiameter / 2.0;
 		constexpr double R_sqrt2 = R / std::numbers::sqrt2;
@@ -134,162 +135,59 @@ export struct ConnectionSegment {
 			for (int j = ov.ov_start.y(); j < ov.ov_end.y(); ++j) {
 				Vector2d center =
 				    (Vector2d{i + 0.5, j + 0.5} - ov.ov_mid) * BrickUnitLength;
-				auto friction_point = [&](double x, double y) {
-					return ConnectionFrictionPoint{
+				auto contact_point = [&](double x, double y) {
+					return ConnectionContactPoint{
 					    .p_local = center + Vector2d{x, y},
 					    .n_local = Vector2d{-x, -y}.normalized(),
 					};
 				};
 				if (hole.L == 1 || hole.W == 1) {
 					// Single stud hole
-					co_yield friction_point(R, 0);
-					co_yield friction_point(0, R);
-					co_yield friction_point(-R, 0);
-					co_yield friction_point(0, -R);
+					co_yield contact_point(R, 0);
+					co_yield contact_point(0, R);
+					co_yield contact_point(-R, 0);
+					co_yield contact_point(0, -R);
 				} else if (i == ov.hole_start.x() && j == ov.hole_start.y()) {
-					co_yield friction_point(-R, 0);
-					co_yield friction_point(0, -R);
-					co_yield friction_point(R_sqrt2, R_sqrt2);
+					co_yield contact_point(-R, 0);
+					co_yield contact_point(0, -R);
+					co_yield contact_point(R_sqrt2, R_sqrt2);
 				} else if (i == ov.hole_start.x() && j == ov.hole_end.y() - 1) {
-					co_yield friction_point(0, R);
-					co_yield friction_point(-R, 0);
-					co_yield friction_point(R_sqrt2, -R_sqrt2);
+					co_yield contact_point(0, R);
+					co_yield contact_point(-R, 0);
+					co_yield contact_point(R_sqrt2, -R_sqrt2);
 				} else if (i == ov.hole_end.x() - 1 && j == ov.hole_start.y()) {
-					co_yield friction_point(0, -R);
-					co_yield friction_point(R, 0);
-					co_yield friction_point(-R_sqrt2, R_sqrt2);
+					co_yield contact_point(0, -R);
+					co_yield contact_point(R, 0);
+					co_yield contact_point(-R_sqrt2, R_sqrt2);
 				} else if (i == ov.hole_end.x() - 1 &&
 				           j == ov.hole_end.y() - 1) {
-					co_yield friction_point(R, 0);
-					co_yield friction_point(0, R);
-					co_yield friction_point(-R_sqrt2, -R_sqrt2);
+					co_yield contact_point(R, 0);
+					co_yield contact_point(0, R);
+					co_yield contact_point(-R_sqrt2, -R_sqrt2);
 				} else if (i == ov.hole_start.x()) {
-					co_yield friction_point(-R, 0);
-					co_yield friction_point(R_sqrt2, -R_sqrt2);
-					co_yield friction_point(R_sqrt2, R_sqrt2);
+					co_yield contact_point(-R, 0);
+					co_yield contact_point(R_sqrt2, -R_sqrt2);
+					co_yield contact_point(R_sqrt2, R_sqrt2);
 				} else if (i == ov.hole_end.x() - 1) {
-					co_yield friction_point(R, 0);
-					co_yield friction_point(-R_sqrt2, R_sqrt2);
-					co_yield friction_point(-R_sqrt2, -R_sqrt2);
+					co_yield contact_point(R, 0);
+					co_yield contact_point(-R_sqrt2, R_sqrt2);
+					co_yield contact_point(-R_sqrt2, -R_sqrt2);
 				} else if (j == ov.hole_start.y()) {
-					co_yield friction_point(0, -R);
-					co_yield friction_point(R_sqrt2, R_sqrt2);
-					co_yield friction_point(-R_sqrt2, R_sqrt2);
+					co_yield contact_point(0, -R);
+					co_yield contact_point(R_sqrt2, R_sqrt2);
+					co_yield contact_point(-R_sqrt2, R_sqrt2);
 				} else if (j == ov.hole_end.y() - 1) {
-					co_yield friction_point(0, R);
-					co_yield friction_point(-R_sqrt2, -R_sqrt2);
-					co_yield friction_point(R_sqrt2, -R_sqrt2);
+					co_yield contact_point(0, R);
+					co_yield contact_point(-R_sqrt2, -R_sqrt2);
+					co_yield contact_point(R_sqrt2, -R_sqrt2);
 				} else {
-					co_yield friction_point(R_sqrt2, R_sqrt2);
-					co_yield friction_point(-R_sqrt2, R_sqrt2);
-					co_yield friction_point(-R_sqrt2, -R_sqrt2);
-					co_yield friction_point(R_sqrt2, -R_sqrt2);
+					co_yield contact_point(R_sqrt2, R_sqrt2);
+					co_yield contact_point(-R_sqrt2, R_sqrt2);
+					co_yield contact_point(-R_sqrt2, -R_sqrt2);
+					co_yield contact_point(R_sqrt2, -R_sqrt2);
 				}
 			}
 		}
-	}
-
-	std::vector<ConnectionFrictionPoint>
-	friction_points_hull([[maybe_unused]] const InterfaceSpec &stud,
-	                     const InterfaceSpec &hole,
-	                     const ConnectionOverlap &ov) const {
-		using namespace Eigen;
-		constexpr double R = StudDiameter / 2.0;
-		constexpr double R_sqrt2 = R / std::numbers::sqrt2;
-		if (ov.overlap.x() <= 0 || ov.overlap.y() <= 0) {
-			return {};
-		}
-		std::vector<ConnectionFrictionPoint> pts;
-		pts.reserve(16);
-		auto visit_point = [&](int i, int j) {
-			Vector2d center =
-			    (Vector2d{i + 0.5, j + 0.5} - ov.ov_mid) * BrickUnitLength;
-			auto push_point = [&](double x, double y) {
-				pts.push_back({
-				    .p_local = center + Vector2d{x, y},
-				    .n_local = Vector2d{-x, -y}.normalized(),
-				});
-			};
-			if (hole.L == 1 || hole.W == 1) {
-				// Single stud hole
-				push_point(R, 0);
-				push_point(0, R);
-				push_point(-R, 0);
-				push_point(0, -R);
-			} else if (i == ov.hole_start.x() && j == ov.hole_start.y()) {
-				push_point(-R, 0);
-				push_point(0, -R);
-				push_point(R_sqrt2, R_sqrt2);
-			} else if (i == ov.hole_start.x() && j == ov.hole_end.y() - 1) {
-				push_point(0, R);
-				push_point(-R, 0);
-				push_point(R_sqrt2, -R_sqrt2);
-			} else if (i == ov.hole_end.x() - 1 && j == ov.hole_start.y()) {
-				push_point(0, -R);
-				push_point(R, 0);
-				push_point(-R_sqrt2, R_sqrt2);
-			} else if (i == ov.hole_end.x() - 1 && j == ov.hole_end.y() - 1) {
-				push_point(R, 0);
-				push_point(0, R);
-				push_point(-R_sqrt2, -R_sqrt2);
-			} else if (i == ov.hole_start.x()) {
-				push_point(-R, 0);
-				push_point(R_sqrt2, -R_sqrt2);
-				push_point(R_sqrt2, R_sqrt2);
-			} else if (i == ov.hole_end.x() - 1) {
-				push_point(R, 0);
-				push_point(-R_sqrt2, R_sqrt2);
-				push_point(-R_sqrt2, -R_sqrt2);
-			} else if (j == ov.hole_start.y()) {
-				push_point(0, -R);
-				push_point(R_sqrt2, R_sqrt2);
-				push_point(-R_sqrt2, R_sqrt2);
-			} else if (j == ov.hole_end.y() - 1) {
-				push_point(0, R);
-				push_point(-R_sqrt2, -R_sqrt2);
-				push_point(R_sqrt2, -R_sqrt2);
-			} else {
-				push_point(R_sqrt2, R_sqrt2);
-				push_point(-R_sqrt2, R_sqrt2);
-				push_point(-R_sqrt2, -R_sqrt2);
-				push_point(R_sqrt2, -R_sqrt2);
-			}
-		};
-		visit_point(ov.ov_start.x(), ov.ov_start.y());
-		if (ov.overlap.x() > 1) {
-			visit_point(ov.ov_end.x() - 1, ov.ov_start.y());
-		}
-		if (ov.overlap.y() > 1) {
-			visit_point(ov.ov_start.x(), ov.ov_end.y() - 1);
-		}
-		if (ov.overlap.x() > 1 && ov.overlap.y() > 1) {
-			visit_point(ov.ov_end.x() - 1, ov.ov_end.y() - 1);
-		}
-		std::ranges::sort(pts, {}, [](const auto &p) {
-			return std::tie(p.p_local.x(), p.p_local.y());
-		});
-		std::vector<ConnectionFrictionPoint> hull;
-		hull.reserve(pts.size());
-		for (const auto &pt : pts) {
-			while (hull.size() >= 2 &&
-			       cross2(hull[hull.size() - 2].p_local, hull.back().p_local,
-			              pt.p_local) <= 0) {
-				hull.pop_back();
-			}
-			hull.push_back(pt);
-		}
-		std::size_t lower_size = hull.size();
-		for (auto it = pts.rbegin(); it != pts.rend(); ++it) {
-			while (hull.size() > lower_size &&
-			       cross2(hull[hull.size() - 2].p_local, hull.back().p_local,
-			              it->p_local) <= 0) {
-				hull.pop_back();
-			}
-			hull.push_back(*it);
-		}
-		if (hull.size() > 1)
-			hull.pop_back();
-		return hull;
 	}
 
 	bool operator==(const ConnectionSegment &other) const = default;

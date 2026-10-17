@@ -53,7 +53,7 @@ struct SuperEdge {
 	int u{-1};
 	int v{-1};
 	int cap{0};
-	double max_w{-1.0};
+	double max_relaxation{-1.0};
 	std::vector<ConnSegId> conns{};
 };
 
@@ -61,7 +61,7 @@ struct ContractedGraph {
 	int n{};
 	std::vector<SuperEdge> edges{};
 	std::vector<std::vector<int>> adj{};
-	double max_w{-1.0};
+	double max_relaxation{-1.0};
 };
 
 ContractedGraph contract_graph(const TopologyViewCapability auto &view,
@@ -98,7 +98,7 @@ ContractedGraph contract_graph(const TopologyViewCapability auto &view,
 	};
 	using SuperEdgeKey = UnorderedPair<int>;
 	std::unordered_map<SuperEdgeKey, SuperEdge> edges;
-	double global_max_w = -1.0;
+	double global_max_relaxation = -1.0;
 	for (int i = 0; i < sys.num_clutches(); ++i) {
 		double overload = sol.overload(i);
 		if (contractible(overload)) {
@@ -116,13 +116,13 @@ ContractedGraph contract_graph(const TopologyViewCapability auto &view,
 		    edges.try_emplace(key, SuperEdge{.u = key.first, .v = key.second});
 		SuperEdge &edge = it->second;
 		edge.cap++;
-		edge.max_w = std::max(edge.max_w, overload);
-		global_max_w = std::max(global_max_w, overload);
+		edge.max_relaxation = std::max(edge.max_relaxation, overload);
+		global_max_relaxation = std::max(global_max_relaxation, overload);
 		edge.conns.push_back(csid);
 	}
 	ContractedGraph cg;
 	cg.n = num_supernodes;
-	cg.max_w = global_max_w;
+	cg.max_relaxation = global_max_relaxation;
 	cg.adj.resize(cg.n);
 	cg.edges.reserve(edges.size());
 	for (auto &[key, edge] : edges) {
@@ -266,14 +266,14 @@ export std::vector<ConnSegId>
 select_conns_to_break(const TopologyViewCapability auto &view,
                       const BreakageSystem &sys, const BreakageSolution &sol) {
 	ContractedGraph cg = contract_graph(view, sys, sol);
-	// Only slipping clutches form edges.
+	// Only overloaded clutches form edges.
 	if (cg.n <= 1) {
 		return {};
 	}
 	int best_cut = std::numeric_limits<int>::max();
 	std::vector<char> best_side;
 	for (const SuperEdge &e : cg.edges) {
-		if (e.max_w != cg.max_w) {
+		if (e.max_relaxation != cg.max_relaxation) {
 			continue;
 		}
 		CutResult cut = min_cut(cg, e.u, e.v);

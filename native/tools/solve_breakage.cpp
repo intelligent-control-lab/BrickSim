@@ -24,6 +24,9 @@ void print_solution_info(const BreakageSolution &sol) {
 		std::println("overload: {}",
 		             std::span{sol.overload.data(),
 		                       static_cast<std::size_t>(sol.overload.size())});
+		std::println("utilization: {}", std::span{sol.utilization.data(),
+		                                          static_cast<std::size_t>(
+		                                              sol.utilization.size())});
 	}
 }
 
@@ -63,16 +66,16 @@ int main(int argc, char **argv) {
 		print_solution_info(sol);
 	};
 
-	std::println("==== With QP state 1st run ====");
+	std::println("==== Warm start, 1st run ====");
 	run_solve(*dump.prev_state);
-	std::println("==== With QP state 2nd run ====");
+	std::println("==== Warm start, 2nd run ====");
 	run_solve(*dump.prev_state);
 
 	BreakageState dropped_state = *dump.prev_state;
 	dropped_state.clear_solver_state();
-	std::println("==== Without QP state 1st run ====");
+	std::println("==== Cold start, 1st run ====");
 	run_solve(dropped_state);
-	std::println("==== Without QP state 2nd run ====");
+	std::println("==== Cold start, 2nd run ====");
 	run_solve(dropped_state);
 
 	return 0;

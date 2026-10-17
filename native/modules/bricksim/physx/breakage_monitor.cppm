@@ -159,7 +159,8 @@ export class PhysicsBreakageMonitor {
 			physx::PxVec3 F0_W, tau0_W_atP;
 			constraint->getForce(F0_W, tau0_W_atP);
 			// Raw writeback uses preparation geometry. Keep post-step body state
-			// above for the optimizer, but translate with the original mass poses.
+			// above for the breakage solver, but translate with the original mass
+			// poses.
 			// Like the solver, form levers from world anchor points.
 			const physx::PxVec3 parent_anchor =
 			    bA2w.transform(weld_data->parentLocal.p);
@@ -213,12 +214,10 @@ export class PhysicsBreakageMonitor {
 			        .slack_fraction = sol.slack_fraction,
 			        .elapsed = std::chrono::steady_clock::now() - t0,
 			    });
-			if (sol.utilization.size() == 0) {
+			if (!sol.info.converged) {
 				continue;
 			}
-			if (sol.overload.size() > 0) {
-				record.max_overload = sol.overload.maxCoeff();
-			}
+			record.max_overload = sol.overload.maxCoeff();
 			record.max_utilization = sol.utilization.maxCoeff();
 			for (int i = 0; i < sol.utilization.size(); ++i) {
 				ConnSegId csid = sys.clutch_ids()[i];

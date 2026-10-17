@@ -99,8 +99,8 @@ int main(int argc, char **argv) {
 	thr_env("BREAKAGE_SLACK_FRACTION_B_FLOOR", thr.SlackFractionBFloor);
 
 	BreakageSystem sys = checker.build_system(topology_view, rep_part);
-	eprintln("System has {} contact vertices and {} clutches.",
-	         sys.num_contact_vertices(), sys.num_clutches());
+	eprintln("System has {} face vertices and {} clutches.",
+	         sys.num_face_vertices(), sys.num_clutches());
 
 	eprintln("==== Connections ====");
 	for (const auto &cs_entry : cc_rep.connection_segments()) {
@@ -190,13 +190,8 @@ int main(int argc, char **argv) {
 	bool stable;
 	bool solved;
 	if (total_cc_count == 1) {
-		if (sol.utilization.size() > 0) {
-			stable = (sol.overload.array() <= OverloadTolerance).all();
-			solved = true;
-		} else {
-			stable = false;
-			solved = false;
-		}
+		solved = sol.info.converged;
+		stable = solved && (sol.overload.array() <= OverloadTolerance).all();
 	} else {
 		stable = false;
 		solved = true;
@@ -210,7 +205,7 @@ int main(int argc, char **argv) {
 	result["slack_fraction"] = sol.slack_fraction;
 	result["solution_info"] = sol.info;
 	nlohmann::ordered_json utilizations;
-	if (sol.utilization.size() > 0) {
+	if (sol.info.converged) {
 		for (int k = 0; k < sys.num_clutches(); ++k) {
 			ConnSegId csid = sys.clutch_ids().at(k);
 			double utilization = sol.utilization(k);
@@ -219,7 +214,7 @@ int main(int argc, char **argv) {
 	}
 	result["clutch_utilizations"] = utilizations;
 	nlohmann::ordered_json overloads;
-	if (sol.overload.size() > 0) {
+	if (sol.info.converged) {
 		for (int k = 0; k < sys.num_clutches(); ++k) {
 			ConnSegId csid = sys.clutch_ids().at(k);
 			overloads[std::to_string(csid)] = sol.overload(k);

@@ -15,18 +15,19 @@ import bricksim.vendor;
 
 namespace bricksim {
 
-constexpr bool EnableTorqueScaling = true;
 constexpr bool EnableClutchTangentialFriction = true;
 // Clutch friction limit at each contact point: mu times the current normal
 // force F0 + F_r (Coulomb) when true, mu F0 (Tresca) when false. With the
 // current normal force, the solver repeats its solve with the normal forces
 // frozen at the previous result until they stop changing.
-constexpr bool EnableRealisticClutchFriction = true;
+constexpr bool EnableCoulombClutchFriction = true;
 // Iteration limit of the balanced-preload active set (build_system).
 constexpr int MaxPreloadIterations = 100;
 // Regularization of the balanced-preload least squares, relative to its O(1)
 // normal matrix; it pins the displacements no contact point resists.
 constexpr double PreloadRegularization = 1e-9;
+// Lower bound of the rotation scale L0, m
+constexpr double MinRotationScale = 1e-3;
 
 using Eigen::ComputeFullU;
 using Eigen::ComputeFullV;
@@ -46,11 +47,6 @@ using Eigen::Vector2d;
 using Eigen::Vector3d;
 using Eigen::Vector4d;
 using Eigen::VectorXd;
-using Matrix3Xd = Matrix<double, 3, Dynamic>;
-using Matrix4x3d = Matrix<double, 4, 3>;
-using Matrix6d = Matrix<double, 6, 6>;
-using Matrix6x3d = Matrix<double, 6, 3>;
-using Matrix6x12d = Matrix<double, 6, 12>;
 using MatrixX2d = Matrix<double, Dynamic, 2>;
 using MatrixX3d = Matrix<double, Dynamic, 3>;
 using MatrixX4d = Matrix<double, Dynamic, 4>;
@@ -142,8 +138,8 @@ Vector3d so3_log_from_unit_quat(Quaterniond q) {
 	return (theta / s) * v;
 }
 
-// Inverse of the Jacobian corresponding to your report's convention:
-// J(φ) = I + (1-cosθ)/θ^2 [φ]x + (θ-sinθ)/θ^3 [φ]x^2   (the left Jacobian in Barfoot's and Solà's convention)
+// Inverse of the left Jacobian of SO(3) in Barfoot's and Solà's convention,
+// J(φ) = I + (1-cosθ)/θ^2 [φ]x + (θ-sinθ)/θ^3 [φ]x^2
 Matrix3d so3_jacobian_inv(const Vector3d &phi) {
 	// J^{-1} branch threshold on theta = ||phi||
 	constexpr double kSmallTheta = 1e-4;
@@ -164,7 +160,9 @@ Matrix3d so3_jacobian_inv(const Vector3d &phi) {
 	return Matrix3d::Identity() - 0.5 * Phi + c * (Phi * Phi);
 }
 
-Matrix3d compute_Pi(const Quaterniond &qm, const Quaterniond &qp) {
+// Maps world vectors into the component frame of the previous step (rotation
+// qm), corrected by the inverse left Jacobian of the step's rotation qm^-1 qp.
+Matrix3d compute_frame_map(const Quaterniond &qm, const Quaterniond &qp) {
 	// Relative rotation: R_rel = Rm^T Rp
 	return so3_jacobian_inv(so3_log_from_unit_quat(qm.conjugate() * qp)) *
 	       qm.toRotationMatrix().transpose();
@@ -264,7 +262,7 @@ export class BreakageSystem {
 	int num_clutch_points() const {
 		return solver_->geometry().num_clutch_points();
 	}
-	int num_contact_vertices() const {
+	int num_face_vertices() const {
 		return solver_->geometry().num_face_vertices();
 	}
 	std::span<const PartId> part_ids() const {
@@ -325,7 +323,9 @@ export class BreakageSystem {
 	MatrixX3d c_CC_{};
 	// Inertia tensors in the CC frame, num_parts_ x 3 x 3
 	std::vector<Matrix3d> I_CC_{};
-	// Characteristic length for regularization, in m
+	// Radius of gyration of the part centres of mass, m, at least
+	// MinRotationScale: the rotation scale of micro-displacements and loads,
+	// and the weight of the rotation terms in the rigid fits
 	double L0_;
 
 	BreakageContactModel model_{};
@@ -662,10 +662,10 @@ export class BreakageChecker {
 			L0_sq = 0.0;
 		}
 		sys.L0_ = std::sqrt(L0_sq);
-		if (sys.L0_ < 1e-3) {
-			sys.L0_ = 1e-3;
+		if (sys.L0_ < MinRotationScale) {
+			sys.L0_ = MinRotationScale;
 		}
-		double rotation_scale = EnableTorqueScaling ? sys.L0_ : 1.0;
+		double rotation_scale = sys.L0_;
 		double inv_rotation_scale = 1.0 / rotation_scale;
 
 		BreakageGeometry geometry;
@@ -765,16 +765,16 @@ export class BreakageChecker {
 			geometry.links.push_back(
 			    make_link(index_i, index_j, T_CC_centroid));
 
-			for (ConnectionFrictionPoint fp :
-			     cs.friction_points(stud_spec, hole_spec, overlap)) {
-				Vector3d n_f_local{fp.n_local.x(), fp.n_local.y(), 0.0};
-				Vector3d x_f_local{fp.p_local.x(), fp.p_local.y(), 0.0};
+			for (ConnectionContactPoint point :
+			     cs.contact_points(stud_spec, hole_spec, overlap)) {
+				Vector3d n_f_local{point.n_local.x(), point.n_local.y(), 0.0};
+				Vector3d x_f_local{point.p_local.x(), point.p_local.y(), 0.0};
 				clutch_points.push_back(
 				    {index_i, index_j,
 				     q_CC_centroid * x_f_local + t_CC_centroid,
 				     q_CC_centroid * n_f_local});
-				point_positions.push_back(fp.p_local);
-				point_normals.push_back(fp.n_local);
+				point_positions.push_back(point.p_local);
+				point_normals.push_back(point.n_local);
 			}
 			geometry.clutch_point_offsets.push_back(
 			    static_cast<int>(clutch_points.size()));
@@ -829,7 +829,8 @@ export class BreakageChecker {
 		for (int iteration = 0; num_points > 0; ++iteration) {
 			if (iteration == MaxPreloadIterations) {
 				throw std::runtime_error(
-				    "build_breakage_system: balanced preload did not converge");
+				    "BreakageChecker::build_system: balanced preload did not "
+				    "converge");
 			}
 			SparseMatrix<double> B_active = in_contact.asDiagonal() * B;
 			SparseMatrix<double> normal_matrix =
@@ -838,8 +839,8 @@ export class BreakageChecker {
 			SimplicialLDLT<SparseMatrix<double>> ldlt{normal_matrix};
 			if (ldlt.info() != Eigen::Success) {
 				throw std::runtime_error(
-				    "build_breakage_system: balanced preload factorization "
-				    "failed");
+				    "BreakageChecker::build_system: balanced preload "
+				    "factorization failed");
 			}
 			VectorXd q = ldlt.solve(-(B_active.transpose() * in_contact));
 			interference = VectorXd::Ones(num_points) + B * q;
@@ -860,14 +861,14 @@ export class BreakageChecker {
 		    .radial_compliance = thresholds.ClutchRadialCompliance,
 		    .tangential_compliance = thresholds.ClutchTangentialCompliance,
 		    .face_compliance = thresholds.ContactRegularization,
-		    .coulomb = EnableRealisticClutchFriction,
+		    .coulomb = EnableCoulombClutchFriction,
 		    .circumferential = EnableClutchTangentialFriction,
 		};
 		sys.solver_.emplace(std::move(geometry), sys.model_);
 
 		if (!sys.check_shape()) {
 			throw std::runtime_error(
-			    "build_breakage_system: invalid system constructed");
+			    "BreakageChecker::build_system: invalid system constructed");
 		}
 		return sys;
 	}
@@ -875,10 +876,12 @@ export class BreakageChecker {
 	BreakageState build_initial_state(const BreakageSystem &sys,
 	                                  const BreakageInitialInput &in) const {
 		if (!sys.check_shape()) {
-			throw std::runtime_error("solve_breakage: invalid system");
+			throw std::runtime_error(
+			    "BreakageChecker::build_initial_state: invalid system");
 		}
 		if (!in.check_shape(sys)) {
-			throw std::runtime_error("solve_breakage: invalid input");
+			throw std::runtime_error(
+			    "BreakageChecker::build_initial_state: invalid input");
 		}
 		Transformd T_W_CC_curr =
 		    fit_se3(sys.q_CC_, sys.c_CC_, in.q, in.c, sys.mass_,
@@ -896,7 +899,8 @@ export class BreakageChecker {
 		state.L_prev = std::move(L_curr);
 		if (!state.check_shape(sys)) {
 			throw std::runtime_error(
-			    "build_initial_state: invalid state after initialization");
+			    "BreakageChecker::build_initial_state: invalid state after "
+			    "initialization");
 		}
 		return state;
 	}
@@ -904,13 +908,13 @@ export class BreakageChecker {
 	BreakageSolution solve(const BreakageSystem &sys, const BreakageInput &in,
 	                       BreakageState &state) const {
 		if (!sys.check_shape()) {
-			throw std::runtime_error("solve_breakage: invalid system");
+			throw std::runtime_error("BreakageChecker::solve: invalid system");
 		}
 		if (!in.check_shape(sys)) {
-			throw std::runtime_error("solve_breakage: invalid input");
+			throw std::runtime_error("BreakageChecker::solve: invalid input");
 		}
 		if (!state.check_shape(sys)) {
-			throw std::runtime_error("solve_breakage: invalid state");
+			throw std::runtime_error("BreakageChecker::solve: invalid state");
 		}
 		Transformd T_W_CC_curr =
 		    fit_se3(sys.q_CC_, sys.c_CC_, in.q, in.c, sys.mass_,
@@ -929,22 +933,21 @@ export class BreakageChecker {
 		const Quaterniond &q_W_CC_prev = state.q_W_CC_prev;
 		const MatrixX3d &v_W_prev = state.v_W_prev;
 		const MatrixX3d &L_prev = state.L_prev;
-		Matrix3d Pi = compute_Pi(q_W_CC_prev, q_W_CC_curr);
+		Matrix3d frame_map = compute_frame_map(q_W_CC_prev, q_W_CC_curr);
 		b_mat.leftCols<3>() =
 		    (((v_W_curr - v_W_prev).array().colwise() * sys.mass_.array())
 		         .matrix() -
 		     in.J) *
-		    Pi.transpose() / in.dt;
+		    frame_map.transpose() / in.dt;
 		b_mat.rightCols<3>() =
-		    ((L_curr - L_prev - in.H) * Pi.transpose()) / in.dt;
+		    ((L_curr - L_prev - in.H) * frame_map.transpose()) / in.dt;
 
-		if constexpr (EnableTorqueScaling) {
-			b_mat.rightCols<3>() /= sys.L0_;
-		}
+		b_mat.rightCols<3>() /= sys.L0_;
 
+		// A debug dump holds the state before the solve. Without DebugDump only
+		// the first error is dumped, so later solves need no copy.
 		std::unique_ptr<BreakageState> prev_state;
-		if (thresholds.DebugDump || always_dump_prev_state_) {
-			// Only snapshot previous state if manual dump is enabled
+		if (thresholds.DebugDump || !dumped_on_error_) {
 			prev_state = std::make_unique<BreakageState>(state);
 		}
 
@@ -957,7 +960,7 @@ export class BreakageChecker {
 
 		BreakageSolverResult result = sys.solver_->solve(b, state.solver_state);
 		sol.info = result.info;
-		sol.slack_fraction = state.solver_state.s().norm() /
+		sol.slack_fraction = state.solver_state.slack.norm() /
 		                     std::max(b.norm(), thresholds.SlackFractionBFloor);
 
 		state.q_W_CC_prev = q_W_CC_curr;
@@ -965,7 +968,7 @@ export class BreakageChecker {
 		state.L_prev = std::move(L_curr);
 		if (!state.check_shape(sys)) {
 			throw std::runtime_error(
-			    "solve_breakage: invalid state after update");
+			    "BreakageChecker::solve: invalid state after update");
 		}
 
 		if (sol.info.converged) {
@@ -992,7 +995,7 @@ export class BreakageChecker {
 						friction += std::abs(forces(2));
 					}
 					double normal = geometry.preload(f);
-					if constexpr (EnableRealisticClutchFriction) {
+					if constexpr (EnableCoulombClutchFriction) {
 						normal += forces(1);
 					}
 					double limit = std::max(mu * normal, limit_floor);
@@ -1031,13 +1034,8 @@ export class BreakageChecker {
 		debug_dump_dir_ = std::move(dir);
 	}
 
-	void set_always_dump_prev_state(bool enable) {
-		always_dump_prev_state_ = enable;
-	}
-
   private:
 	std::string debug_dump_dir_;
-	bool always_dump_prev_state_{true};
 	mutable bool dumped_on_error_{false};
 
 	void dump_debug_data(const BreakageSystem &sys, const BreakageInput &in,
