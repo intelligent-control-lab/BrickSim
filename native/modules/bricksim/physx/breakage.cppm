@@ -209,14 +209,17 @@ void add_block_triplets(std::vector<Triplet<double>> &out, int row0, int col0,
 
 // Parameters of the breakage model and its runtime. Compliances are inverse
 // contact stiffnesses, m/N; only their ratios change forces, relaxations and
-// verdicts.
+// verdicts. Their scale is fitted to the measured sag of a staircase of 2x4
+// bricks, each offset by two studs, at the ratios w_a : w_r : w_t : w_c =
+// 1 : 1 : 1 : 0.1. The sag measures the tilt stiffness of a connection, to
+// which w_a and w_c contribute in series.
 export struct BreakageParameters {
 	bool Enabled{true};
 	// Compliance w_c of the face contact vertices
-	double FaceCompliance{0.1};
-	double ClutchAxialCompliance{1.0};
-	double ClutchRadialCompliance{1.0};
-	double ClutchTangentialCompliance{1.0};
+	double FaceCompliance{6.7e-6};
+	double ClutchAxialCompliance{6.7e-5};
+	double ClutchRadialCompliance{6.7e-5};
+	double ClutchTangentialCompliance{6.7e-5};
 	double FrictionCoefficient{0.2};
 	// Nominal preload F_0 of a clutch contact point, N
 	double PreloadForce{3.5};

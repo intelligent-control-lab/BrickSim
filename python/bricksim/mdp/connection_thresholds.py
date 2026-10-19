@@ -47,10 +47,10 @@ def configure_assembly_thresholds(
 
 def configure_breakage_parameters(
     enabled: bool = True,
-    face_compliance: float = 0.1,
-    clutch_axial_compliance: float = 1.0,
-    clutch_radial_compliance: float = 1.0,
-    clutch_tangential_compliance: float = 1.0,
+    face_compliance: float = 6.7e-6,
+    clutch_axial_compliance: float = 6.7e-5,
+    clutch_radial_compliance: float = 6.7e-5,
+    clutch_tangential_compliance: float = 6.7e-5,
     friction_coefficient: float = 0.2,
     preload_force: float = 3.5,
     unbalanced_fraction_warn: float = 0.1,
