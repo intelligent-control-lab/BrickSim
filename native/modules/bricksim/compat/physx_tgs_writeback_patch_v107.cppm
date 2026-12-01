@@ -152,6 +152,8 @@ physx::PxVec3 tgs_lane_vector(const float (&v)[3][4], std::uint32_t lane) {
 	return {v[0][lane], v[1][lane], v[2][lane]};
 }
 
+using TgsAxes = std::array<physx::PxVec3, 3>;
+
 // Recover the fixed-geometry angular projection for six-row rigid weld-like
 // constraints. This is local to the private CPU ABI: three shared, full-rank
 // rotational equality bases and three pure linear output targets are required.
@@ -160,8 +162,8 @@ physx::PxVec3 tgs_lane_vector(const float (&v)[3][4], std::uint32_t lane) {
 // omit the angular projection used while solving linear rows. Preparation
 // levers approximate the within-step rotating levers.
 physx::PxVec3 cpu_tgs_projection(std::span<const TgsConstraintRow, 6> rows,
-                                 const physx::PxMat33 &orthoAxes0,
-                                 const physx::PxMat33 &orthoAxes1,
+                                 const TgsAxes &orthoAxes0,
+                                 const TgsAxes &orthoAxes1,
                                  const physx::PxVec3 &rA,
                                  const physx::PxVec3 &rB,
                                  const physx::PxVec3 &linear) {
@@ -170,29 +172,37 @@ physx::PxVec3 cpu_tgs_projection(std::span<const TgsConstraintRow, 6> rows,
 	constexpr std::uint32_t rotationEquality = 1U << 3;
 	constexpr std::uint32_t orthoTarget = 1U << 4;
 	const physx::PxVec3 zero(physx::PxZero);
-	physx::PxMat33 rotationAxes;
+	TgsAxes rotationColumns;
 	std::uint32_t angularCount = 0;
 	for (const TgsConstraintRow &row : rows) {
 		if (!(row.flags & outputForce) || row.lin0 != row.lin1 ||
 		    row.ang0 != row.ang1)
 			return zero;
 		if (row.flags & rotationEquality) {
-			if (angularCount == 3 || !row.lin0.isZero() ||
+			if (angularCount == rotationColumns.size() || !row.lin0.isZero() ||
 			    (row.flags & orthoTarget))
 				return zero;
-			rotationAxes[angularCount++] = row.ang0;
+			rotationColumns[angularCount++] = row.ang0;
 		} else if (!(row.flags & orthoTarget) || !row.ang0.isZero()) {
 			return zero;
 		}
 	}
 	// The other three of the six rows are linear projection targets.
-	if (angularCount != 3 || rotationAxes.getDeterminant() == 0.0f)
+	if (angularCount != rotationColumns.size())
 		return zero;
 	// Matrices store columns. Header axes B = sqrt(K) J at unit inertia scale,
 	// where J holds the rotational row axes and K is world inverse inertia.
+	const auto fromColumns = [](const TgsAxes &columns) -> physx::PxMat33 {
+		return {columns[0], columns[1], columns[2]};
+	};
+	const physx::PxMat33 rotationAxes = fromColumns(rotationColumns);
+	if (rotationAxes.getDeterminant() == 0.0f)
+		return zero;
 	const physx::PxMat33 inverseRotationAxes = rotationAxes.getInverse();
-	const physx::PxMat33 sqrtInverseInertia0 = orthoAxes0 * inverseRotationAxes;
-	const physx::PxMat33 sqrtInverseInertia1 = orthoAxes1 * inverseRotationAxes;
+	const physx::PxMat33 sqrtInverseInertia0 =
+	    fromColumns(orthoAxes0) * inverseRotationAxes;
+	const physx::PxMat33 sqrtInverseInertia1 =
+	    fromColumns(orthoAxes1) * inverseRotationAxes;
 	const physx::PxMat33 inverseInertia0 =
 	    sqrtInverseInertia0 * sqrtInverseInertia0;
 	const physx::PxMat33 inverseInertia1 =
@@ -227,8 +237,8 @@ void writeback_tgs_1d(const physx::PxConstraintBatchHeader &batch,
 		        (desc.tgsBodyA->isKinematic ? 0.0f : 1.0f) &&
 		    -header.angularInvMassScale1 ==
 		        (desc.tgsBodyB->isKinematic ? 0.0f : 1.0f)) {
-			physx::PxMat33 orthoAxes0, orthoAxes1;
-			for (std::uint32_t j = 0; j < 3; ++j) {
+			TgsAxes orthoAxes0, orthoAxes1;
+			for (std::uint32_t j = 0; j < orthoAxes0.size(); ++j) {
 				orthoAxes0[j] = header.angOrthoAxis0_recipResponseW[j].getXYZ();
 				orthoAxes1[j] = header.angOrthoAxis1_Error[j].getXYZ();
 			}
@@ -291,8 +301,8 @@ void writeback_tgs_1d4(const physx::PxConstraintBatchHeader &batch,
 				rows[j].ang1 = tgs_lane_vector(row4.ang1, lane);
 				rows[j].flags = row4.flags[lane];
 			}
-			physx::PxMat33 orthoAxes0, orthoAxes1;
-			for (std::uint32_t j = 0; j < 3; ++j) {
+			TgsAxes orthoAxes0, orthoAxes1;
+			for (std::uint32_t j = 0; j < orthoAxes0.size(); ++j) {
 				orthoAxes0[j] = {header.angOrthoAxis0X[j][lane],
 				                 header.angOrthoAxis0Y[j][lane],
 				                 header.angOrthoAxis0Z[j][lane]};

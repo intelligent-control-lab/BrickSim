@@ -606,24 +606,24 @@ export class BreakageSolver {
 	};
 
 	struct FrictionResponse {
+		// Derivative of the friction force with respect to the slides (e_a, e_t)
+		Matrix2d stiffness{Matrix2d::Zero()};
 		// Friction force (F_a, F_t) on the stud part, N
 		Vector2d force{Vector2d::Zero()};
-		// Its derivative with respect to the slides (e_a, e_t)
-		Matrix2d stiffness{Matrix2d::Zero()};
+		// Derivative of limit_slope with respect to (e_a, e_t)
+		Vector2d limit_gradient{Vector2d::Zero()};
 		// First and second derivatives of the friction potential with respect
 		// to the limit c: the slip work per unit limit and its rate
 		double limit_slope{0.0};
 		double limit_curvature{0.0};
-		// Derivative of limit_slope with respect to (e_a, e_t)
-		Vector2d limit_gradient{Vector2d::Zero()};
-		// The force depends on the limit: the point slips
-		bool slipping{false};
-		// Where the projection lies: 0 inside the triangle, 1 + edge index, or
-		// 4 + vertex index
-		int region{0};
 		// Distance of the elastic force from the triangle, in coordinates
 		// scaled by W^(-1/2)
 		double distance{0.0};
+		// Where the projection lies: 0 inside the triangle, 1 + edge index, or
+		// 4 + vertex index
+		int region{0};
+		// The force depends on the limit: the point slips
+		bool slipping{false};
 	};
 
 	// Per-point and per-clutch results of one evaluation of the gradient
@@ -661,6 +661,18 @@ export class BreakageSolver {
 		VectorXd mechanism{};
 	};
 
+	// Inverse Gram matrix of the component's rigid motions
+	Matrix6d rigid_normal_inverse_{};
+	// Rigid motions of the whole component, num_dofs x 6
+	Matrix<double, Dynamic, 6> rigid_{};
+	std::array<Vector2d, 3> vertices_{};
+	std::array<Edge, 3> edges_{};
+	double s_a_{};
+	double s_t_{};
+	double rho_{};
+	double min_friction_limit_{};
+	double max_stiffness_{};
+
 	BreakageGeometry geometry_;
 	BreakageContactModel model_;
 	int num_dofs_{};
@@ -670,10 +682,6 @@ export class BreakageSolver {
 	std::vector<Matrix3x6d> point_rows_{};
 	// Row of the gap change of each face vertex
 	std::vector<RowVector6d> vertex_rows_{};
-	// Rigid motions of the whole component, num_dofs x 6, and the inverse of
-	// their Gram matrix
-	Matrix<double, Dynamic, 6> rigid_{};
-	Matrix6d rigid_normal_inverse_{};
 	// Offset of each part's degrees of freedom in the Hessian; -1 for the held
 	// part 0
 	std::vector<int> dof_offsets_{};
@@ -682,13 +690,6 @@ export class BreakageSolver {
 	// -1 for entries of the held part or the upper triangle
 	std::vector<std::array<int, 144>> link_positions_{};
 	std::vector<int> diagonal_positions_{};
-	double s_a_{};
-	double s_t_{};
-	std::array<Vector2d, 3> vertices_{};
-	std::array<Edge, 3> edges_{};
-	double rho_{};
-	double min_friction_limit_{};
-	double max_stiffness_{};
 
 	void build_point_rows_() {
 		const BreakageGeometry &g = geometry_;

@@ -590,13 +590,13 @@ export struct BreakageSolveRecord {
 };
 
 export struct BreakageDebugDump {
-	BreakageParameters parameters{};
 	BreakageSystem system{};
-	BreakageInput input{};
 	BreakageState state{};
+	std::optional<BreakageState> prev_state{};
+	BreakageParameters parameters{};
+	BreakageInput input{};
 	BreakageSolution solution{};
 	VectorXd b{};
-	std::optional<BreakageState> prev_state{};
 };
 
 export void to_json(nlohmann::ordered_json &j, const BreakageDebugDump &dump) {
@@ -1048,10 +1048,10 @@ export class BreakageChecker {
 			return;
 		}
 		BreakageDebugDump dump{
-		    .parameters = parameters,
 		    .system = sys,
-		    .input = in,
 		    .state = state,
+		    .parameters = parameters,
+		    .input = in,
 		    .solution = sol,
 		    .b = b,
 		};
