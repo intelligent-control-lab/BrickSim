@@ -117,6 +117,34 @@
         object-fit: contain;
       }
 
+      .results-table th,
+      .results-table td {
+        text-align: center !important;
+      }
+
+      .results-table th:first-child,
+      .results-table td:first-child {
+        text-align: left !important;
+      }
+
+      @media screen and (max-width: 768px) {
+        .content .results-table {
+          font-size: 0.85rem;
+        }
+
+        .content .results-table th,
+        .content .results-table td {
+          padding: 0.5em 0.4em;
+        }
+      }
+
+      .result-video {
+        display: block;
+        width: 100%;
+        height: auto;
+        border-radius: 5px;
+      }
+
     </style>
 
   </head>
@@ -132,13 +160,16 @@
               <h1 class="title is-1 publication-title">BrickSim: A Physics-Based Simulator </br> for Manipulating Interlocking Brick Assemblies </h1>
               <div class="is-size-5 publication-authors">
                 <span class="author-block">
-                  <a href="https://github.com/yushijinhun">Haowei Wen</a> <sup>1</sup> &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-                  <a href="https://waynekyrie.github.io/">Ruixuan Liu</a> <sup>1</sup>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-                  Weiyi Piao <sup>1</sup>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-                  Siyu Li <sup>2</sup>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-                  <a href="http://icontrol.ri.cmu.edu/people/changliu.html">Changliu Liu</a> <sup>1</sup>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-                  <br /><sup>1</sup> Carnegie Mellon University &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;  <sup>2</sup> University of Pennsylvania 
+                  <a href="https://github.com/yushijinhun">Haowei Wen</a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+                  <a href="https://waynekyrie.github.io/">Ruixuan Liu</a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+                  Weiyi Piao&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+                  Siyu Li&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+                  <a href="http://icontrol.ri.cmu.edu/people/changliu.html">Changliu Liu</a>
+                  <br />Robotics Institute, Carnegie Mellon University
                 </span>
+              </div>
+              <div class="is-size-5 publication-venue" style="margin: 0.75rem auto 0;">
+                Accepted to IEEE Robotics and Automation Letters (RA-L)
               </div>
 
               <div class="column has-text-centered">
@@ -229,10 +260,10 @@
               <p>
                 Interlocking brick assemblies provide a standardized yet challenging testbed for contact-rich and long-horizon robotic manipulation, but existing rigid-body simulators do not faithfully capture snap-fit mechanics. 
                 We present BrickSim, the first real-time physics-based simulator for interlocking brick assemblies. 
-                BrickSim introduces a compact force-based mechanics model for snap-fit connections and solves the resulting internal force distribution using a structured convex quadratic program. 
+                BrickSim introduces a compact mechanics model for snap-fit connections, reduced to the micro-displacements of the bricks, and solves the resulting internal force distribution by energy minimization. 
                 Combined with a hybrid architecture that delegates rigid-body dynamics to the underlying physics engine while handling snap-fit mechanics separately, BrickSim enables real-time, high-fidelity simulation of assembly, disassembly, and structural collapse. 
-                On 150 real-world assemblies, BrickSim achieves 100% accuracy in static stability prediction with an average solve time of 5 ms. 
-                In dynamic drop tests, it also faithfully reproduces real-world structural collapse, precisely mirroring both the occurrence of breakage and the specific breakage locations. 
+                On 250 real-world assemblies, BrickSim achieves 97.2% accuracy in static stability prediction with an average solve time of 1.3&nbsp;ms. 
+                In dynamic drop tests, it also closely reproduces real-world structural collapse and breakage patterns. 
                 Built on Isaac Sim, BrickSim further supports seamless integration with a wide variety of robots and existing pipelines. 
                 We demonstrate robotic construction of brick assemblies using BrickSim, highlighting its potential as a foundation for research in dexterous, long-horizon robotic manipulation. 
               </p>
@@ -271,7 +302,7 @@
                         </figure>
                         <figure>
                           <img src="./resources/mujoco_fail.gif" />
-                          <figcaption>(b) The struture simulated by MuJoCo. </figcaption>
+                          <figcaption>(b) The structure simulated by MuJoCo. </figcaption>
                         </figure>
                       </div>
                     </div>
@@ -311,7 +342,7 @@
                       The ASM and BRD then update the topology, and the updated BTG is synchronized back to PhysX for the next step.
                     </p>
                     </div>
-                  <img src="./resources/BrickSim_Architecture.svg" alt="Overview" style="width:100%"/>
+                  <img src="./resources/BrickSim_Architecture.svg" alt="BrickSim architecture" style="width:100%"/>
                 </div>
           </div>
       </div>
@@ -319,31 +350,68 @@
 
     <section class="section">
       <div class="container">
-        <div id="method_video" class="columns is-centered has-text-centered">
-                <div class="column is-two-thirds">
-                  <h2 class="title is-2" style="text-align: center;">
-                    High-fidelity Physical Simulation</h2> 
-                  <div class="content has-text-justified">
-                      <p>
-                        BrickSim enables real-time, high-fidelity simulation of assembly, disassembly, and structural collapse. 
-                        It faithfully reproduces real-world structural behavior, precisely mirroring both the occurrence of breakage and the specific breakage locations.
-                      </p>
-                    </div>
-                    <div class="column is-full-width">
-                      <div class="image-grid">
-                        <figure>
-                          <img src="./resources/drop1.gif" />
-                        </figure>
-                        <figure>
-                          <img src="./resources/drop2.gif" />
-                        </figure>
-                        <figure>
-                          <img src="./resources/drop3.gif" />
-                        </figure>
-                      </div>
-                    </div>
-                </div>
+        <div class="columns is-centered has-text-centered">
+          <div class="column is-two-thirds">
+            <h2 class="title is-2" style="text-align: center;">
+              High-fidelity Physical Simulation</h2>
+            <div class="content has-text-justified">
+              <p>
+                BrickSim enables real-time, high-fidelity simulation of assembly, disassembly, and structural collapse.
+                We validate it against real-world brick assemblies in both static and dynamic scenarios.
+              </p>
+            </div>
+
+            <h3 class="title is-4">Static Stability Analysis</h3>
+            <div class="content has-text-justified">
+              <p>
+                We compare the static stability predicted by BrickSim with BrickFEM and StableLego on 250 assemblies of up to 50 bricks from StableText2Brick.
+                Ground truth is established by physically building each assembly and observing whether it collapses without external support.
+                BrickSim correctly classifies all 232 stable assemblies and achieves the highest accuracy and F1 score with the lowest average solve time.
+                The 7 unstable assemblies it misses have stability scores close to the failure threshold of 1.
+                With the threshold lowered to 0.8, BrickSim detects all 18 unstable assemblies while flagging 15 stable assemblies as unstable, compared with 36 for StableLego at the same threshold.
+              </p>
+              <div class="table-container">
+              <table class="table is-fullwidth is-hoverable results-table">
+                <thead>
+                  <tr>
+                    <th></th>
+                    <th>BrickFEM</th>
+                    <th>StableLego</th>
+                    <th>BrickSim</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td>Solved (of 250)</td><td>129</td><td><b>250</b></td><td><b>250</b></td></tr>
+                  <tr><td>Stable Correct (of 232)</td><td>128</td><td>205</td><td><b>232</b></td></tr>
+                  <tr><td>Unstable Correct (of 18)</td><td>0</td><td><b>16</b></td><td>11</td></tr>
+                  <tr><td>Accuracy</td><td>51.2%</td><td>88.4%</td><td><b>97.2%</b></td></tr>
+                  <tr><td>F1 (Unstable)</td><td>0.000</td><td>0.525</td><td><b>0.759</b></td></tr>
+                  <tr><td>Avg. Solve Time (s)</td><td>637.9</td><td>0.037</td><td><b>0.0013</b></td></tr>
+                </tbody>
+              </table>
+              </div>
+              <p class="is-size-7 has-text-centered">
+                Each solve has a 20-minute time limit. Accuracy counts unsolved assemblies as incorrect. Solve time is averaged over solved assemblies.
+              </p>
+            </div>
+
+            <h3 class="title is-4">Dynamic Drop Tests</h3>
+            <div class="content has-text-justified">
+              <p>
+                We drop three assemblies onto a rigid table from a height of approximately 15 bricks, marked by the red stick.
+                In the real world, the bookshelf remains intact, while the bench and the guitar each split into two pieces.
+                BrickSim reproduces these outcomes at the same breakage locations, with minor differences in how the split pieces move after breakage.
+                Every simulation frame, including those with breakage, completes within the 16.7&nbsp;ms budget for 60&nbsp;FPS.
+              </p>
+            </div>
+            <figure>
+              <video class="result-video" width="1448" height="916" poster="./resources/drop_tests.jpg" autoplay controls muted loop playsinline>
+                <source src="./resources/drop_tests.mp4" type="video/mp4">
+              </video>
+              <figcaption>Real (top) and BrickSim (bottom), shown in real time and in 0.25&times; slow motion.</figcaption>
+            </figure>
           </div>
+        </div>
       </div>
     </section>
 
@@ -372,6 +440,31 @@
                         </figure>
                       </div>
                     </div>
+                  <div class="content has-text-justified">
+                    <p>
+                      We also evaluate robot policies on a single-brick assembly task in Isaac Lab, in which a Franka robot picks up a 2&times;4 brick at a random pose on the table and assembles it onto a baseplate at a commanded target position.
+                      We compare a scripted expert with an MLP policy trained with DAgger, first on 1,000 successful expert trajectories and then for 50 DAgger rounds.
+                      Behavior cloning on the same demonstrations succeeds in none of the trials.
+                    </p>
+                    <div class="table-container">
+                    <table class="table is-fullwidth is-hoverable results-table">
+                      <thead>
+                        <tr>
+                          <th></th>
+                          <th>Scripted Expert</th>
+                          <th>DAgger</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr><td>Success Rate</td><td>92.5%</td><td>39.5%</td></tr>
+                        <tr><td>Completion Time (s)</td><td>3.4 &plusmn; 1.1</td><td>4.1 &plusmn; 1.5</td></tr>
+                      </tbody>
+                    </table>
+                    </div>
+                    <p class="is-size-7 has-text-centered">
+                      Results over 200 trials, each with a random initial brick pose and target connection. Completion time (mean &plusmn; std) is computed over successful trials only.
+                    </p>
+                  </div>
                 </div>      
           </div>
       </div>
@@ -419,7 +512,7 @@
                   <p>
                     Ruixuan Liu*, Philip Huang*, Ava Pun, Kangle Deng, Shobhit Agarwal, Zhenran Tang, Michelle Liu, Deva Ramanan, Jun-Yan Zhu, Jiaoyang Li, Changliu Liu
                     <br />
-                    ArXiv, 2025
+                    IEEE Robotics and Automation Magazine, 2026
                   </p>
                   <p>
                     <a href="https://arxiv.org/abs/2508.21063"
