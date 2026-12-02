@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bricksim-domain-randomization-assets-expanded"
+version = "0.1.0"
+description = "Expanded assets for visual domain randomization."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+
+[project.urls]
+Repository = "https://github.com/intelligent-control-lab/BrickSim"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+bricksim_domain_randomization_expanded = ["assets/domain_randomization/**/*"]

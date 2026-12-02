@@ -51,6 +51,11 @@ def main():
         help="(Kit) show verbose log output in console.",
     )
     parser.add_argument(
+        "--no-window",
+        action="store_true",
+        help="(Kit) disable the application window for scripted non-window launches.",
+    )
+    parser.add_argument(
         "--enable", action="append", metavar="EXT_ID", help="(Kit) Enable extension."
     )
     parser.add_argument(
@@ -92,6 +97,8 @@ def main():
         kit_args.append("--info")
     if args.verbose:
         kit_args.append("--verbose")
+    if args.no_window:
+        kit_args.append("--/app/window/enabled=false")
     for ext_id in args.enable or []:
         kit_args.extend(["--enable", ext_id])
     for path in args.ext_folder or []:

@@ -34,3 +34,5 @@ override-dependencies = [
 
 [tool.uv.sources]
 bricksim = { path = "python", editable = true }
+bricksim-domain-randomization-assets-starter = { path = "packages/bricksim-domain-randomization-assets-starter", editable = true }
+bricksim-domain-randomization-assets-expanded = { path = "packages/bricksim-domain-randomization-assets-expanded", editable = true }
