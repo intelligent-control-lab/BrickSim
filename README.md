@@ -132,15 +132,11 @@ pixi run test-native-release
 If you use BrickSim in your research, please cite:
 ```
 @article{wen2026bricksim,
-    title = {BrickSim: A Physics-Based Simulator for Manipulating Interlocking Brick Assemblies},
+    title = {{BrickSim}: A Physics-Based Simulator for Manipulating Interlocking Brick Assemblies},
     author = {Wen, Haowei and Liu, Ruixuan and Piao, Weiyi and Li, Siyu and Liu, Changliu},
     journal = {IEEE Robotics and Automation Letters},
-    doi = {10.1109/LRA.2026.3760699},
     year = {2026},
-    eprint = {2603.16853},
-    archiveprefix = {arXiv},
-    primaryclass = {cs.RO},
-    url = {https://arxiv.org/abs/2603.16853}
+    doi = {10.1109/LRA.2026.3760699}
 }
 ```
 
