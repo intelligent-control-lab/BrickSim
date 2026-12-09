@@ -42,6 +42,7 @@ from bricksim.topology.stabletext2brick import (
 from bricksim.utils.brick_usd import parse_brick_prim_dimensions
 from bricksim.utils.env_paths import get_env_path
 
+from .domain_randomization import LiveDomainRandomizationController
 from .file_picker import show_file_picker_dialog
 
 _HOT_RELOAD_SETTING = "/app/bricksim/kit_runner/has_target"
@@ -59,6 +60,8 @@ class LegoUI:
         self._hot_reload_sub = self._settings.subscribe_to_node_change_events(
             _HOT_RELOAD_SETTING, self._on_hot_reload_setting_changed
         )
+        self._domain_randomization_controller = LiveDomainRandomizationController()
+        self._domain_randomization_buttons = {}
         with self._window.frame:
             with omni.ui.HStack(height=0, spacing=15):
                 with omni.ui.VStack(height=0, spacing=5):
@@ -316,9 +319,25 @@ class LegoUI:
                         "Dump ID Mappings", clicked_fn=self._dump_id_mappings
                     )
 
+                with omni.ui.VStack(width=220, height=0, spacing=5):
+                    omni.ui.Label("Domain randomization")
+                    for name in (
+                        "dome_light",
+                        "table_material",
+                        "background_material",
+                        "scene_background",
+                    ):
+                        self._domain_randomization_buttons[name] = omni.ui.Button(
+                            self._domain_randomization_button_label(name),
+                            clicked_fn=lambda effect=name: (
+                                self._toggle_domain_randomization(effect)
+                            ),
+                        )
+
     def destroy(self):
         """Destroy the BrickSim settings window."""
         # self._monitor.destroy()
+        self._domain_randomization_controller.restore_all()
         self._window.destroy()
         self._hot_reload_button = None
 
@@ -333,6 +352,52 @@ class LegoUI:
             self._color_combo.model.get_item_value_model().as_int
         ]
         return parse_color(color)
+
+    def _domain_randomization_button_label(self, name: str) -> str:
+        """Build the text label for one domain-randomization button.
+
+        Args:
+            name: Effect name matching one of the controller toggles.
+
+        Returns:
+            Button label showing the effect name and active state.
+        """
+        state = (
+            "on" if self._domain_randomization_controller.is_active(name) else "off"
+        )
+        return f"{name}: {state}"
+
+    def _toggle_domain_randomization(self, name: str) -> None:
+        """Toggle one live domain-randomization effect from the UI.
+
+        Args:
+            name: Effect name matching the clicked button.
+        """
+        try:
+            if name == "dome_light":
+                active = self._domain_randomization_controller.toggle_dome_light()
+            elif name == "table_material":
+                active = self._domain_randomization_controller.toggle_table_material()
+            elif name == "background_material":
+                active = (
+                    self._domain_randomization_controller.toggle_background_material()
+                )
+            elif name == "scene_background":
+                active = (
+                    self._domain_randomization_controller.toggle_scene_background()
+                )
+            else:
+                raise ValueError(f"Unknown domain randomization effect: {name}")
+        except Exception as exc:
+            carb.log_error(f"Domain randomization '{name}' failed: {exc}")
+            return
+
+        button = self._domain_randomization_buttons.get(name)
+        if button is not None:
+            button.text = self._domain_randomization_button_label(name)
+        carb.log_info(
+            f"Domain randomization '{name}' {'enabled' if active else 'disabled'}"
+        )
 
     def _add_brick_clicked(self):
         width = self._dim_x_field.model.as_int

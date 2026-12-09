@@ -10,3 +10,7 @@ build/
 logs/
 outputs/
 ty.toml
+packages/bricksim-domain-randomization-assets-starter/src/bricksim_domain_randomization_starter/assets/domain_randomization/hdris/
+packages/bricksim-domain-randomization-assets-starter/src/bricksim_domain_randomization_starter/assets/domain_randomization/materials/
+packages/bricksim-domain-randomization-assets-expanded/src/bricksim_domain_randomization_expanded/assets/domain_randomization/hdris/
+packages/bricksim-domain-randomization-assets-expanded/src/bricksim_domain_randomization_expanded/assets/domain_randomization/materials/

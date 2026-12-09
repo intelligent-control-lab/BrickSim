@@ -128,6 +128,11 @@ if [ "${#native_outputs[@]}" -ne 1 ]; then
   die "Expected exactly one core.*.so shared library in $BUILD"
 fi
 
+patchelf --remove-rpath "${native_outputs[0]}"
+if [[ -n "$(patchelf --print-rpath "${native_outputs[0]}")" ]]; then
+  die "Native module retains an RPATH or RUNPATH: ${native_outputs[0]}"
+fi
+
 if [ -n "$BRICKSIM_NATIVE_OUTPUT" ]; then
   mkdir -p "$(dirname "$BRICKSIM_NATIVE_OUTPUT")"
   cp -v "${native_outputs[0]}" "$BRICKSIM_NATIVE_OUTPUT"

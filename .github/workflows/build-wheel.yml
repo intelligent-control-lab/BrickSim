@@ -10,22 +10,34 @@ on:
       - "native/**"
       - "pixi.lock"
       - "pixi.toml"
+      - "packages/bricksim-domain-randomization-assets-starter/**"
+      - "packages/bricksim-domain-randomization-assets-expanded/**"
       - "python/**"
       - "scripts/build.sh"
+      - "scripts/materialize_domain_randomization_assets.py"
+      - "scripts/set_domain_randomization_wheel_version.py"
+  pull_request:
+    paths:
+      - ".github/actions/**"
+      - ".github/workflows/build-wheel.yml"
+      - "native/**"
+      - "pixi.lock"
+      - "pixi.toml"
+      - "packages/bricksim-domain-randomization-assets-starter/**"
+      - "packages/bricksim-domain-randomization-assets-expanded/**"
+      - "python/**"
+      - "scripts/build.sh"
+      - "scripts/materialize_domain_randomization_assets.py"
+      - "scripts/set_domain_randomization_wheel_version.py"
   workflow_dispatch:
 
 permissions:
-  id-token: write
   contents: read
 
 jobs:
-  build-wheel:
-    if: github.repository == 'intelligent-control-lab/BrickSim'
+  build-wheels:
     name: cp311_amd64_linux
     runs-on: ubuntu-22.04
-    env:
-      CLOUDSMITH_NAMESPACE: bricksim
-      CLOUDSMITH_REPOSITORY: bricksim
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -50,14 +62,10 @@ jobs:
       - name: Cache BrickSim artifacts
         uses: ./.github/actions/cache-bricksim-artifacts
 
-      - name: Build native extension
-        run: pixi run build-native
-
       - name: Compute wheel version
         id: version
         run: |
-          base_version=$(
-          python - <<'PY'
+          base_version=$(python - <<'PY'
           from pathlib import Path
           import tomllib
 
@@ -68,52 +76,60 @@ jobs:
           sequence=$(git rev-list --count --first-parent HEAD)
           short_sha=$(git rev-parse --short HEAD)
           wheel_version="${base_version}.dev${sequence}+g${short_sha}"
-
           echo "wheel_version=$wheel_version" >> "$GITHUB_OUTPUT"
 
       - name: Apply wheel version
         env:
           WHEEL_VERSION: ${{ steps.version.outputs.wheel_version }}
+        run: python scripts/set_domain_randomization_wheel_version.py "$WHEEL_VERSION"
+
+      - name: Materialize locked asset payloads
         run: |
-          python - <<'PY'
-          import os
-          import re
-          from pathlib import Path
+          python scripts/materialize_domain_randomization_assets.py --package starter
+          python scripts/materialize_domain_randomization_assets.py --package expanded
 
-          path = Path("python/pyproject.toml")
-          lines = path.read_text().splitlines()
-          wheel_version = os.environ["WHEEL_VERSION"]
+      - name: Build starter asset wheel
+        working-directory: packages/bricksim-domain-randomization-assets-starter
+        run: uv build --wheel --out-dir "$GITHUB_WORKSPACE/dist"
 
-          in_project = False
-          updated = False
-          for index, line in enumerate(lines):
-              stripped = line.strip()
-              if stripped == "[project]":
-                  in_project = True
-                  continue
-              if in_project and stripped.startswith("["):
-                  break
-              if in_project and re.match(r"version\s*=", stripped):
-                  lines[index] = f'version = "{wheel_version}"'
-                  updated = True
-                  break
+      - name: Build expanded asset wheel
+        working-directory: packages/bricksim-domain-randomization-assets-expanded
+        run: uv build --wheel --out-dir "$GITHUB_WORKSPACE/dist"
 
-          if not updated:
-              raise SystemExit("Failed to update [project].version in python/pyproject.toml")
+      - name: Build native extension
+        run: pixi run build-native
 
-          path.write_text("\n".join(lines) + "\n")
-          PY
-
-      - name: Build wheel
+      - name: Build runtime wheel
         working-directory: python
-        run: uv build --wheel
+        run: uv build --wheel --out-dir "$GITHUB_WORKSPACE/dist"
 
-      - name: Upload wheel artifact to GitHub Actions
+      - name: Upload wheel artifacts to GitHub Actions
         uses: actions/upload-artifact@v4
         with:
-          name: wheel
-          path: python/dist/*.whl
+          name: wheels-cp311-linux-amd64
+          path: dist/*.whl
           if-no-files-found: error
+          compression-level: 0
+
+  publish-wheels:
+    needs: build-wheels
+    if: >-
+      github.repository == 'intelligent-control-lab/BrickSim' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'push'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CLOUDSMITH_NAMESPACE: bricksim
+      CLOUDSMITH_REPOSITORY: bricksim
+    steps:
+      - name: Download wheel artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: wheels-cp311-linux-amd64
+          path: dist
 
       - name: Authenticate with Cloudsmith via OIDC
         uses: cloudsmith-io/cloudsmith-cli-action@v2
@@ -121,25 +137,20 @@ jobs:
           oidc-namespace: ${{ env.CLOUDSMITH_NAMESPACE }}
           oidc-service-slug: bricksim-github-actions
 
-      - name: Upload wheel to Cloudsmith
-        working-directory: python
-        run: |
-          cloudsmith push python "$CLOUDSMITH_NAMESPACE/$CLOUDSMITH_REPOSITORY" dist/*.whl --republish
+      - name: Upload starter asset wheel to Cloudsmith
+        run: cloudsmith push python "$CLOUDSMITH_NAMESPACE/$CLOUDSMITH_REPOSITORY" dist/bricksim_domain_randomization_assets_starter-*.whl --republish
+
+      - name: Upload expanded asset wheel to Cloudsmith
+        run: cloudsmith push python "$CLOUDSMITH_NAMESPACE/$CLOUDSMITH_REPOSITORY" dist/bricksim_domain_randomization_assets_expanded-*.whl --republish
+
+      - name: Upload runtime wheel to Cloudsmith
+        run: cloudsmith push python "$CLOUDSMITH_NAMESPACE/$CLOUDSMITH_REPOSITORY" dist/bricksim-*.whl --republish
 
       - name: Upload wheel pointer to Cloudsmith
-        working-directory: python
         run: |
-          wheel_file=$(basename dist/*.whl)
-          wheel_url=$(
-            cloudsmith list packages "$CLOUDSMITH_NAMESPACE/$CLOUDSMITH_REPOSITORY" -F json \
-              -q "format:python AND filename:^${wheel_file}$" \
-            | python -c 'import json, sys; payload = json.load(sys.stdin); data = payload["data"] if isinstance(payload, dict) and "data" in payload else payload; len(data) == 1 or (_ for _ in ()).throw(SystemExit(f"Expected exactly one Cloudsmith package match, got {len(data)}")); print(data[0]["cdn_url"])'
-          )
-
+          wheel_file=$(basename dist/bricksim-*.whl)
+          wheel_url=$(cloudsmith list packages "$CLOUDSMITH_NAMESPACE/$CLOUDSMITH_REPOSITORY" -F json -q "format:python AND filename:^${wheel_file}$" | python -c 'import json, sys; payload = json.load(sys.stdin); data = payload["data"] if isinstance(payload, dict) and "data" in payload else payload; len(data) == 1 or (_ for _ in ()).throw(SystemExit(f"Expected exactly one Cloudsmith package match, got {len(data)}")); print(data[0]["cdn_url"])')
           pointer_dir=$(mktemp -d)
           pointer_file="$pointer_dir/wheel-url.txt"
           printf '%s\n' "$wheel_url" > "$pointer_file"
-
-          cloudsmith push generic "$CLOUDSMITH_NAMESPACE/$CLOUDSMITH_REPOSITORY" "$pointer_file" \
-            --filepath "commits/${GITHUB_SHA}/wheel-url.txt" \
-            --republish
+          cloudsmith push generic "$CLOUDSMITH_NAMESPACE/$CLOUDSMITH_REPOSITORY" "$pointer_file" --filepath "commits/${GITHUB_SHA}/wheel-url.txt" --republish
